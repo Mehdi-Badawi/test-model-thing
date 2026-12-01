@@ -146,6 +146,8 @@ def test_titans_outer_gradients(model_init):
     bias = params['gates']['bias']
     for index in range(bias.size):
         # A wider central difference avoids fp32 cancellation on Metal.
+        # The original 0.02 perturbation left too little separation between the losses.
+        # Keep the 2% relative tolerance and 1e-7 absolute tolerance for the slope check.
         epsilon = 0.06
         plus = loss({**params, 'gates': {'bias': bias.at[index].add(epsilon)}}).item()
         minus = loss({**params, 'gates': {'bias': bias.at[index].add(-epsilon)}}).item()

@@ -13,6 +13,7 @@ from time import perf_counter
 import mlx.core as mx
 from mlx.utils import tree_flatten, tree_map
 
+from tmt.model.blocks import CEOnlyLoss
 from tmt.model.model import Model
 from tmt.runtime import benchmark, checkpoint, cl_benchmark as cl, scaled_archs as scaled
 from tmt.runtime.consolidation import ConsolidationConfig, replay_schedule
@@ -63,6 +64,8 @@ def episode_bytes(episodes):
 
 
 def train_method(model, state, corpus, seed, method, updates, adapter):
+    if method == METHODS[2] and type(model.loss) is not CEOnlyLoss:
+        raise ValueError('Wake-to-Sleep requires ceonly loss for cross-entropy cancellation')
     shift = tuple(scaled.batches(corpus.shift, stop=True))
     replay = ()
     if method == METHODS[1]:
@@ -139,6 +142,28 @@ def train_method(model, state, corpus, seed, method, updates, adapter):
             'peak_mlx_active_bytes': mx.get_peak_memory()}
 
 
+def check_detach_parity(model, warmup_params, corpus):
+    """Run the base decoder alone and verify exact warmup logits and parameters."""
+    # Exact comparison of all logits on held-out query prompts and all base parameters.
+    prompts = [list(f'Rave code -> {f.name}{f.target}'.encode('ascii'))
+               for part in cl.PARTITIONS for f in getattr(corpus, part)]
+    reference = Model(model.config)
+    reference.update(warmup_params)
+    for offset in range(0, len(prompts), scaled.BATCH):
+        rows = prompts[offset:offset + scaled.BATCH]
+        _, a = model.rollout_window(rows, reset=True, fast=False)
+        _, b = reference.rollout_window(rows, reset=True, fast=False)
+        difference = mx.max(mx.abs(a - b)).item()
+        if difference != 0.0:
+            raise RuntimeError('adapter detach changed baseline logits')
+    actual = tree_flatten(model.trainable_parameters())
+    expected = tree_flatten(warmup_params)
+    if any(name != key or not mx.array_equal(a, b).item()
+           for (name, a), (key, b) in zip(actual, expected, strict=True)):
+        raise RuntimeError('adapter detach changed baseline parameters')
+    return 0.0
+
+
 def run_one(dim, arch, seed, warmup, updates):
     cfg = config(arch, dim)
     checkpoint.seed(seed)
@@ -161,21 +186,7 @@ def run_one(dim, arch, seed, warmup, updates):
         after = scaled.evaluate(model, corpus, adapter)
         result = cl.arm_result(training, *before, *after)
         if adapter is not None:
-            # Exact comparison of all logits on held-out query prompts and all base parameters.
-            prompts = [list(f'Rave code -> {f.name}{f.target}'.encode('ascii'))
-                       for part in cl.PARTITIONS for f in getattr(corpus, part)]
-            reference = Model(cfg)
-            reference.update(state[0])
-            max_diff = 0.0
-            for offset in range(0, len(prompts), scaled.BATCH):
-                rows = prompts[offset:offset + scaled.BATCH]
-                _, a = model.rollout_window(rows, reset=True, fast=False)
-                _, b = reference.rollout_window(rows, reset=True, fast=False)
-                max_diff = max(max_diff, mx.max(mx.abs(a - b)).item())
-            if max_diff != 0.0 or any(not mx.array_equal(a, b).item() for (_, a), (_, b) in
-                                      zip(tree_flatten(model.trainable_parameters()), tree_flatten(state[0]), strict=True)):
-                raise RuntimeError('adapter detach changed baseline')
-            result['detach_max_abs_logit_difference'] = max_diff
+            result['detach_max_abs_logit_difference'] = check_detach_parity(model, state[0], corpus)
         arms[method] = result
     return {'dim': dim, 'architecture': arch, 'seed': seed, 'parameters': params, 'lm': lm,
             'before': before[0], 'arms': arms}
