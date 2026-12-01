@@ -233,6 +233,12 @@ def _runtime_fields(m: model.Model, tensors: dict[str, Any]) -> list[blocks.Fiel
         for index, block in enumerate(m.blocks)
     ]
 
+def _validate_finite_tensors(tensors: dict[str, Any]) -> None:
+    import mlx.core as mx
+    checks = [mx.all(mx.isfinite(value)) for value in tensors.values()]
+    if checks:
+        validation.require(bool(mx.all(mx.stack(checks)).item()), 'checkpoint tensors must be finite')
+
 def save(path: validation.FilePath, m: model.Model, config: blocks.Config, merges: tokenizers.Merges | None):
     import mlx.core as mx
 
@@ -252,6 +258,7 @@ def save(path: validation.FilePath, m: model.Model, config: blocks.Config, merge
     if m.consolidation is not None:
         parameters.update(flatten(m.consolidation.checkpoint_tensors(), 'c'))
     m.optimizer.evaluate(m)
+    _validate_finite_tensors(parameters)
 
     path = Path(path)
     validation.file_parent(path)
@@ -292,6 +299,7 @@ def load(
 
         with validation.trycatch(Exception, 'invalid checkpoint', True):
             tensors = mx.load(path)
+        _validate_finite_tensors(tensors)
 
         dynamic = {
             f'm.blocks.{index}.{name}'

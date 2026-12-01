@@ -13,6 +13,7 @@ from tmt.model.block_base import (
     FwdOutput, GradTree, GradValue, Window, ffn_width, sum_sparse_rows, window_sizes,
 )
 from tmt.model.modern_blocks import ContinuumMemoryBlock, GatedDeltaNetBlock
+from tmt.model.moe_trace import RoutedTraceBlock
 
 class Loss:
     nll: str | None = None  # name of the metric that holds next-token cross-entropy in nats, or None
@@ -519,6 +520,8 @@ BLOCKS: dict[str, Any] = {
     'tmt1': TMT1Block,
     'gdn': GatedDeltaNetBlock,
     'cms': ContinuumMemoryBlock,
+    'moe_trace': RoutedTraceBlock,
+    'moe_trace_cms': RoutedTraceBlock,
     'titans': TitansBlock,
 }
 

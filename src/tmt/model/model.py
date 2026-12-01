@@ -208,6 +208,10 @@ class Model(nn.Module):
                 'target': tgt, 'target_emb': mx.stop_gradient(self.encoder(tgt))
             }, terms)
 
+            for block, aux in zip(self.blocks, auxiliary):
+                regularizer = block.regularizer(aux)
+                if regularizer is not None: loss = loss + regularizer
+
             if logit_loss is not None:
                 extra = logit_loss(output)
                 loss = loss + sum(extra.values())
@@ -338,6 +342,9 @@ class Model(nn.Module):
                 'x': x, 'output': output,
                 'target': dest, 'target_emb': target_emb
             }, terms)
+            for block, aux in zip(self.blocks, auxiliary):
+                regularizer = block.regularizer(aux)
+                if regularizer is not None: losses = losses + regularizer
             if logit_loss is not None:
                 extra = logit_loss(output)
                 for term in extra.values():

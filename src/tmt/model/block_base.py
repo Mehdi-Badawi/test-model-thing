@@ -124,6 +124,8 @@ class Block(nn.Module):
     def grads(self, output: FwdOutput, grads: GradTree, probegrad: mx.array) -> BwdOutput:
         return grads, {}, {}
 
+    def regularizer(self, auxiliary: Fields) -> mx.array | None: return None
+
     def validate_runtime(self, fields: Fields) -> None: return None
 
     def forward_window(self, inputs: Fields, probe: mx.array, window: Window) -> FwdOutput:

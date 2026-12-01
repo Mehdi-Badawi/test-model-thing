@@ -37,6 +37,9 @@ def test_held_out_marker_rejects_a_second_attempt(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
     monkeypatch.chdir(tmp_path)
+    # All experiment work is stubbed below; no GPU is used by this marker test.
+    monkeypatch.setattr(strong.mx, 'default_device', lambda: mx.gpu)
+    monkeypatch.setattr(strong.mx.metal, 'is_available', lambda: True)
     monkeypatch.setattr(strong.wiki, 'check_freeze', lambda value: 'f' * 40)
     monkeypatch.setattr(strong.subprocess, 'run', lambda *args, **kwargs: SimpleNamespace(returncode=0))
     monkeypatch.setattr(strong, 'HELD_CONFIGS', ((256, 'tmt0'),))
