@@ -12,6 +12,7 @@ import argparse
 import glob
 import json
 from pathlib import Path
+import sys
 
 # handlers
 
@@ -158,6 +159,28 @@ def handle_cl_benchmark(args: argparse.Namespace, _: argparse.ArgumentParser) ->
         warmup_updates = args.warmup_updates, updates = args.updates,
         wall_clock_seconds = args.wall_clock_seconds, rank = args.rank,
     ))
+
+
+def handle_cl_suite(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    from tmt.runtime import cl_suite
+
+    if args.markdown is not None and args.markdown.resolve() == args.json.resolve():
+        parser.error('--json and --markdown require distinct paths')
+    validation.file_parent(args.json)
+    if args.markdown is not None:
+        validation.file_parent(args.markdown)
+    report = cl_suite.run(
+        seeds=cl_suite.SEEDS if args.seeds is None else args.seeds,
+        warmup_updates=cl_suite.WARMUP_UPDATES if args.warmup_updates is None else args.warmup_updates,
+        shift_updates=cl_suite.SHIFT_UPDATES if args.shift_updates is None else args.shift_updates,
+        progress=lambda line: print(line, file=sys.stderr, flush=True),
+    )
+    output = cl_suite.json_report(report)
+    table = cl_suite.markdown(report)
+    args.json.write_text(output, encoding='utf-8')
+    if args.markdown is not None:
+        args.markdown.write_text(table, encoding='utf-8')
+    print(table, end='')
 
 def handle_generate(args: argparse.Namespace, _: argparse.ArgumentParser) -> None:
     validation.seed(args.seed)

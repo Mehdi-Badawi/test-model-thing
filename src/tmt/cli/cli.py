@@ -11,9 +11,12 @@ import json
 from typing import Sequence
 
 def version() -> str:
-    from importlib.metadata import distribution
+    from importlib.metadata import PackageNotFoundError, distribution
 
-    dist = distribution('test-model-thing')
+    try:
+        dist = distribution('test-model-thing')
+    except PackageNotFoundError:
+        return 'tmt (source checkout)'
     direct_url = dist.read_text('direct_url.json')
 
     commit = None
@@ -89,6 +92,7 @@ HANDLERS: dict[str, commands.Handler] = {
     'evaluate': handlers.handle_evaluate,
     'benchmark': handlers.handle_benchmark,
     'cl-benchmark': handlers.handle_cl_benchmark,
+    'cl-suite': handlers.handle_cl_suite,
     'generate': handlers.handle_generate,
     'sweep': handlers.handle_sweep,
     'inspect': handlers.handle_inspect,

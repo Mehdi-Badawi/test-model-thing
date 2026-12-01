@@ -17,6 +17,16 @@ if TYPE_CHECKING:
     from tmt.model.model import Model, ModelInputs
 
 
+def log_probs(logits: mx.array) -> mx.array:
+    logits = logits.astype(mx.float32)
+    return logits - mx.logsumexp(logits, axis=-1, keepdims=True)
+
+
+def kl_divergence(student: mx.array, teacher: mx.array) -> mx.array:
+    """KL(teacher || student) from log probabilities, reduced over vocabulary."""
+    return mx.sum(mx.exp(teacher) * (teacher - student), axis=-1)
+
+
 @dataclass(frozen = True)
 class ConsolidationConfig:
     capacity: int = 128
@@ -249,25 +259,19 @@ class Consolidation:
         loss, _ = model.train_window(
             [[episode.context[-1]] for episode in episodes],
             [[episode.target] for episode in episodes], metrics,
-            logit_loss = lambda logits: self._distill_logits(logits, teacher, arrival),
+            logit_loss = lambda logits: self.distill_logits(logits, teacher, arrival),
             check_finite = True,
         )
         return loss, metrics.components
 
     def _distill(self, logits: mx.array, episode: Episode) -> dict[str, mx.array]:
-        return self._distill_logits(logits, episode.teacher, episode.arrival)
+        return self.distill_logits(logits, episode.teacher, episode.arrival)
 
-    def _distill_logits(self, logits: mx.array, teacher: mx.array, arrival: mx.array) -> dict[str, mx.array]:
-        student = logits - mx.logsumexp(logits, axis = -1, keepdims = True)
-
-        def kl(logits: mx.array) -> mx.array:
-            logits = logits.astype(mx.float32)
-            target = logits - mx.logsumexp(logits, axis = -1, keepdims = True)
-            return mx.sum(mx.exp(target) * (target - student), axis = -1)
-
+    def distill_logits(self, logits: mx.array, teacher: mx.array, arrival: mx.array) -> dict[str, mx.array]:
+        student = log_probs(logits)
         return {
-            'teacher_kl': self.config.teacher_weight * kl(teacher),
-            'anchor_kl': self.config.anchor_weight * kl(arrival),
+            'teacher_kl': self.config.teacher_weight * kl_divergence(student, log_probs(teacher)),
+            'anchor_kl': self.config.anchor_weight * kl_divergence(student, log_probs(arrival)),
         }
 
     def checkpoint_tensors(self) -> dict[str, mx.array]:

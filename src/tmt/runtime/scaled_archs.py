@@ -29,6 +29,7 @@ LM_UPDATES = 16
 WARMUP_UPDATES = 32
 SHIFT_UPDATES = 16
 CHOICES = '1234'
+PROBE_FORMAT = 'Rave code -> {}'
 ARMS = ('Online', '1:1 CE Replay', 'FormatControl')
 SLEEP_STEP = 'Wake-to-Sleep (step-matched)'
 SLEEP_TOKEN = 'Wake-to-Sleep (token-matched)'
@@ -146,7 +147,7 @@ def evaluate(model: Model, corpus: cl.Corpus, adapter: cl.DecoderAdapter | None 
     choices = mx.array(list(CHOICES.encode('ascii')))
     for partition in cl.PARTITIONS:
         facts = getattr(corpus, partition)
-        prompts = [f'Rave code -> {fact.name}'.encode('ascii') for fact in facts]
+        prompts = [PROBE_FORMAT.format(fact.name).encode('ascii') for fact in facts]
         spans = mx.array([ord(fact.target) for fact in facts])
         obsolete = mx.array([ord(fact.alternative) for fact in facts])
         source = [list(prompt + fact.target.encode()) for prompt, fact in zip(prompts, facts)]

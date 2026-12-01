@@ -85,6 +85,28 @@ FormatControl Δ BPB subtracts the paired control's forgetting Δ from the arm's
 
 Arm timing includes synchronized post-warmup adaptation and excludes held-out evaluation and shared warmup. For each sleep arm this includes 304 prior wake arrivals, one shift wake arrival per budgeted update, and the slow optimizer steps. The parameter column counts weights updated by the optimizer. Each sleep arm also adapts a temporary 16,448-parameter fast decoder during wake. The JSON records both counts and the wake and sleep timings. The Markdown reports sample standard deviations and marks any reversal rate with fewer contributing seeds.
 
+## cl-suite
+
+```sh
+PYTHONPATH=./src python -m tmt cl-suite --json cl-suite.json --markdown cl-suite.md
+```
+
+Runs a fixed-budget synthetic fact-shift comparison at dimension 128, two layers, and `(B, T) = (16, 8)`.
+All five architectures run Online, 1:1 CE Replay, Wake-to-Sleep Uniform KL, Plain LwF, and Selective Conflict-Masked LwF.
+TMT0 also runs K=8 TBPTT and a rank-8 detachable adapter from the same warmup reference.
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--seeds N [N ...]` | `11 22 33 44 55` | Use distinct seeds for paired trials. |
+| `--warmup-updates N` | `32` | Prior-stream optimizer updates per architecture and seed. |
+| `--shift-updates N` | `16` | Adaptation optimizer updates per method and seed. |
+| `--json PATH` | `cl-suite.json` | Save strict JSON with per-seed rows, accounting checks, and summary statistics. |
+| `--markdown PATH` | Unset | Also save the Markdown table printed to standard output. |
+
+Both update counts must be positive and even so each run consumes complete two-window documents.
+Every adaptation update optimizes 128 real targets, including stop targets, and the JSON records wake arrivals separately.
+The Markdown table uses sample standard deviation across seeds. See [the suite protocol and results](../../docs/integrated-cl-suite-v2.md).
+
 ## generate
 
 (WIP)

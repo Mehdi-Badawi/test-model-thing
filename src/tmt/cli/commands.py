@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
 
 # setup
@@ -263,6 +264,14 @@ CL_BENCHMARK: Arguments = {
     **UPDATES,
 }
 
+CL_SUITE: Arguments = {
+    '--json': {'type': Path, 'default': Path('cl-suite.json'), 'help': 'JSON report path; default: cl-suite.json'},
+    '--markdown': {'type': Path, 'help': 'also save the Markdown table to this path'},
+    '--seeds': {'type': int, 'nargs': '+', 'help': 'distinct seeds; default: 11 22 33 44 55'},
+    '--warmup-updates': {'type': int, 'help': 'positive even warmup updates per architecture; default: 32'},
+    '--shift-updates': {'type': int, 'help': 'positive even adaptation updates per method; default: 16'},
+}
+
 CL_MODEL: Arguments = {
     '--checkpoint': {'help': 'warm-start from a strict checkpoint; uses its byte or BPE tokenizer'},
     '--config': {'help': 'model JSON for a fresh byte model; defaults to the bundled model settings'},
@@ -330,6 +339,7 @@ COMMANDS: list[Command] = [
     Command('evaluate', 'score next-token predictions', (EVAL, )),
     Command('benchmark', 'run byte and CoLA benchmarks', (BENCHMARK, ), (BENCHMARK_SEEDS, )),
     Command('cl-benchmark', 'run continual-learning baselines', (CL_BENCHMARK, ), (BENCHMARK_SEEDS, CL_MODEL)),
+    Command('cl-suite', 'run the matched multi-seed continual-learning matrix', (CL_SUITE, )),
     Command('generate', 'generate bytes until stop or byte limit', (GENERATE, )),
     Command('sweep', 'run a sequential model grid', (SWEEP, )),
     Command('inspect', 'show checkpoint state and run status', (INSPECT, )),

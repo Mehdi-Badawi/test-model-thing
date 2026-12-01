@@ -99,6 +99,10 @@ class DecoderAdapter(nn.Module):
     def optimizer_step(self) -> int:
         return self._optimizer.state['step'].item()
 
+    @property
+    def optimizer_state(self) -> dict:
+        return self._optimizer.state
+
     def train_window(self, model: Model, current, target, *, reset: bool, logit_loss=None) -> mx.array:
         """Optimize the adapter over a full window, using frozen base features."""
         batch, width = len(current), len(current[0]) if current else 0
