@@ -122,17 +122,21 @@ Set `session_stratified` to `true` to divide the fixed buffer among observed ses
 
 Set `origin_anchored` to `true` to freeze a retained episode's slow logits immediately after its first sleep. Its first sleep uses the wake teacher and arrival logits. Later sleeps use the frozen origin prediction for both KL terms and, when gated, compute surprise from the original pre-adaptation arrival. The checkpoint carries the per-session arrival counts and boundary when stratification is enabled, and the locked origin logits and pending locks when origin anchoring is enabled. Both options default to `false`.
 
+Set `recency_current_steps` to reserve that many sleep updates for the latest session. This requires session stratification and a value between 1 and `sleep_steps - 1`. The remaining updates are split evenly across prior sessions, with remainder updates going to the earliest sessions. Sleep shuffles within each bucket, cycling over a bucket if its quota exceeds its size, then shuffles the combined schedule. The first sleep uses all updates on its only session. Buffer quotas stay tied to `session_stratified`.
+
+Set `dual_anchor` to `true` with origin anchoring and a recency split to use the pre-sleep slow logits as the anchor for the most recent prior session. That session keeps its wake teacher. Older sessions use their frozen origin logits for both KL terms, and newly arrived episodes use their wake teacher and arrival anchor.
+
 For test-time adaptation from Python, call `model.consolidation.wake_step(model, (token, observed_target, end), prefix)`. Ordinary inference uses the residual when enabled. Pass `fast=False` to `model.step` to score slow weights directly. Replayed prefixes reconstruct recurrent state with gradients detached at the scored token's context boundary.
 
 Capture `control = model.consolidation.format_control()` before a new session to run the prior-stream ablation. On that control arm, call `model.consolidation.sleep(model, control=control)` after wake to use the same step budget and loss on prior clauses. The synthetic comparison runs five arms and three seeds with 64 slow updates per arm. It tests both the original disjoint subjects and a scoped stream that reuses four subjects with reversed labels. It scores factual labels separately from punctuation probability.
 
 ```bash
-PYTHONPATH=./src pytest -q -s test/runtime/test_sleep_consolidation.py -k sequential_forgetting_comparison
+python -m pytest -q -s test/runtime/test_sleep_consolidation.py -k sequential_forgetting_comparison
 ```
 
 ### Four-night continual learning benchmark
 
-Run the standalone MLX benchmark with seeds 11, 22, and 33. Each seed starts all seven learning arms and the S1-only control from the same 160-update punctuation warmup on disjoint scopes and entities. Session 1 introduces eight facts. Each later session introduces four new entities and reverses four earlier values under a new scope. Each arm takes 64 slow optimizer steps per night for 256 after warmup.
+Run the standalone MLX benchmark with seeds 11, 22, and 33. Each seed starts ten learning arms and the S1-only control from the same 160-update punctuation warmup on disjoint scopes and entities. Session 1 introduces eight facts. Each later session introduces four new entities and reverses four earlier values under a new scope. Each arm takes 64 slow optimizer steps per night for 256 after warmup.
 
 | Arm | Update schedule |
 | --- | --- |
@@ -143,21 +147,19 @@ Run the standalone MLX benchmark with seeds 11, 22, and 33. Each seed starts all
 | Sleep Surprise-Gated KL (reservoir) | Use the same wake and replay schedule with surprise-gated arrival KL. |
 | Sleep Origin-Anchored Uniform KL (stratified) | Use the stratified reservoir and lock origin predictions after each episode's first sleep. |
 | Sleep Origin-Anchored Surprise-Gated KL (stratified) | Use origin targets with the surprise gate from the episode's first wake. |
+| `ce_replay_recency_50_50` | Use CE with 32 updates for the current session and 32 split across prior sessions. |
+| `sleep_origin_kl_recency_50_50` | Use the same recency schedule with uniform origin-anchored KL. |
+| `sleep_dual_anchor_kl_recency_50_50` | Use the same recency schedule with the previous night's slow anchor and the wake teacher for the most recent prior session. Keep origin targets for older sessions. |
 | FormatControl | Encode S1 during the first wake, then run four uniform-KL sleeps on those same S1 episodes. |
 
-For a given reservoir policy, CE Replay and the two corresponding sleep arms retain the same episode identities and use the same replay order for each seed and night. Each night evaluates every session on two held-out wrappers, with the fast residual disabled. Accuracy compares the two possible values. Punctuation confidence averages the full-vocabulary probability of `.` after the true value on the held-out wrappers. Even future sessions are scored, so below-chance accuracy can reflect the reversed labels on shared entities.
+For a given replay schedule, CE Replay and the two corresponding sleep arms retain the same episode identities and use the same replay order for each seed and night. Each night evaluates every session on two held-out wrappers, with the fast residual disabled. Accuracy compares the two possible values. Punctuation confidence averages the full-vocabulary probability of `.` after the true value on the held-out wrappers. Even future sessions are scored, so below-chance accuracy can reflect the reversed labels on shared entities.
 
 ```bash
-# On Host R WSL1, use the existing MLX CPU environment and isolated compiler.
-export PATH=/var/tmp/tmt-gated-gxx-74c392b3/bin:$PATH
-export MLX_CPU_CACHE_DIR=/var/tmp/tmt-mlx-cache
-export TMPDIR=/var/tmp
 mkdir -p runs
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=./src ~/tmt-venv-cpu/bin/python \
-    -m tmt.runtime.multisession --output runs/multisession-results.json
+python -m tmt.runtime.multisession --output runs/multisession-results.json
 ```
 
-Use `--checkpoint-dir runs/multisession-checkpoints --through-night 2` to save all arms through Night 2. Rerun with the same checkpoint directory and `--resume` to continue with Session 3. The optional JSON includes per-seed and per-session scores and reservoir counts by session. The printed tables use sample standard deviations across seeds.
+Use `--checkpoint-dir runs/multisession-checkpoints --through-night 2` to save all arms through Night 2. Rerun with the same checkpoint directory and `--resume` to continue with Session 3. The optional JSON includes per-seed probe scores, reservoir counts, and actual optimizer updates by session. The printed tables use sample standard deviations across seeds. See the [recency benchmark results](docs/multisession-recency-results.md) for the full comparison.
 
 Backward transfer is Night 4 accuracy minus accuracy on the session's first night. Forgetting is the best accuracy from the session's first night through Night 3 minus Night 4 accuracy. Both metrics average S1–S3 within each seed. For FormatControl, these same calculations include accuracy drift on the untrained S2 and S3 probes. Arm times include updates and probe scoring. Matrix wall-clock measures the current invocation, including shared warmup, arm setup, and checkpoint I/O when enabled.
 

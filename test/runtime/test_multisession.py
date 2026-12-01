@@ -103,7 +103,7 @@ def test_matched_budget_and_replay_reservoir_across_four_nights(warmup_snapshot,
 
     monkeypatch.setattr(consolidation, 'replay_schedule', inspect)
     monkeypatch.setattr(cl, 'replay_schedule', inspect)
-    runs = [ArmRun.start(arm, 11, warmup_snapshot) for arm in Arm]
+    runs = [ArmRun.start(arm, 11, warmup_snapshot) for arm in Arm if arm not in cl.RECENCY_ARMS]
     for night in range(1, cl.NIGHTS + 1):
         schedules.clear()
         for run in runs:
@@ -127,8 +127,51 @@ def test_matched_budget_and_replay_reservoir_across_four_nights(warmup_snapshot,
         assert {context[0] for context, _ in ce} == {scope for scope, _ in cl.CURRICULUM[:night]}
         quota, remainder = divmod(cl.CAPACITY, night)
         expected = tuple(quota + (i < remainder) if i < night else 0 for i in range(cl.NIGHTS))
-        for arm in (Arm.CE_STRATIFIED, *cl.ORIGIN_ARMS):
+        for arm in (Arm.CE_STRATIFIED, Arm.ORIGIN_UNIFORM, Arm.ORIGIN_GATED):
             assert next(run for run in runs if run.arm == arm).nights[-1].reservoir_by_session == expected
+
+
+def test_recency_arms_use_the_same_exact_stratified_updates(warmup_snapshot, monkeypatch):
+    schedule = consolidation.recency_replay_schedule
+    schedules = []
+
+    def inspect(buckets, steps, current_steps, seed):
+        order = tuple(schedule(buckets, steps, current_steps, seed))
+        schedules.append(tuple((ep.context, ep.target) if isinstance(ep, consolidation.Episode) else ep
+                               for ep in order))
+        return iter(order)
+
+    monkeypatch.setattr(consolidation, 'recency_replay_schedule', inspect)
+    monkeypatch.setattr(cl, 'recency_replay_schedule', inspect)
+    runs = [ArmRun.start(arm, 11, warmup_snapshot) for arm in cl.RECENCY_ARMS]
+    counts = [(64, 0, 0, 0), (32, 32, 0, 0), (16, 16, 32, 0), (11, 11, 10, 32)]
+    for night, expected in enumerate(counts, 1):
+        schedules.clear()
+        for run in runs:
+            row = run.advance()
+            assert row.updates_by_session == expected
+            assert row.slow_updates == cl.NIGHT_STEPS
+            assert cl.optimizer_step(run.model) == cl.WARMUP_STEPS + night * cl.NIGHT_STEPS
+            assert row.reservoir_size == cl.CAPACITY and row.reservoir_seen == night * cl.NIGHT_STEPS
+        ce, origin, dual = schedules
+        assert ce == origin == dual
+        assert len(ce) == cl.NIGHT_STEPS
+        allowed = {example for session in range(1, night + 1) for example in cl.session_stream(session, 11)}
+        assert set(ce) <= allowed
+
+
+@pytest.mark.parametrize('arm', cl.RECENCY_ARMS)
+def test_wrapper_leak_fails_before_training(arm, warmup_snapshot, monkeypatch):
+    run = ArmRun.start(arm, 11, warmup_snapshot)
+    allowed = cl.session_stream(1, 11)
+    with monkeypatch.context() as patch:
+        patch.setattr(cl, 'session_stream', lambda *args: [*allowed, ((ord('['), ord('A'), ord(':')), ord('0'))])
+        with pytest.raises(ValidationError, match='held-out wrapper marker'):
+            run.advance()
+    assert cl.optimizer_step(run.model) == cl.WARMUP_STEPS
+    memory = run.replay if run.replay is not None else run.model.consolidation.memory
+    assert memory.seen == 0
+    assert run.advance().updates_by_session == (64, 0, 0, 0)
 
 
 def test_format_control_never_requests_later_streams(warmup_snapshot, monkeypatch, tmp_path):

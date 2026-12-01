@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import random
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, fields, replace
 from typing import TYPE_CHECKING
 
@@ -30,6 +30,8 @@ class ConsolidationConfig:
     anchor_temperature: float = 1.0
     session_stratified: bool = False
     origin_anchored: bool = False
+    recency_current_steps: int | None = None
+    dual_anchor: bool = False
 
     def __post_init__(self) -> None:
         for name in ('capacity', 'context_length', 'sleep_steps'):
@@ -40,8 +42,18 @@ class ConsolidationConfig:
             validation.finite(value, name)
             validation.positive(value, name)
         validation.require(self.anchor_mode in ('uniform', 'surprise_gated'), 'invalid anchor_mode')
-        for name in ('session_stratified', 'origin_anchored'):
+        for name in ('session_stratified', 'origin_anchored', 'dual_anchor'):
             validation.require(type(getattr(self, name)) is bool, f'{name} must be a boolean')
+        if self.recency_current_steps is not None:
+            validation.require(
+                self.session_stratified and type(self.recency_current_steps) is int
+                and 0 < self.recency_current_steps < self.sleep_steps,
+                'recency_current_steps requires session stratification and a split within sleep_steps',
+            )
+        validation.require(
+            not self.dual_anchor or (self.origin_anchored and self.recency_current_steps is not None),
+            'dual_anchor requires origin anchoring and a recency split',
+        )
         validation.seed(self.seed, 'consolidation seed')
 
     @classmethod
@@ -82,6 +94,10 @@ class EpisodicMemory[T]:
     @property
     def episodes(self) -> tuple[T, ...]:
         return tuple(episode for bucket in self._sessions for episode in bucket)
+
+    @property
+    def episodes_by_session(self) -> tuple[tuple[T, ...], ...]:
+        return tuple(tuple(bucket) for bucket in self._sessions)
 
     def _quotas(self, sessions: int) -> tuple[int, ...]:
         if sessions == 0: return ()
@@ -161,6 +177,29 @@ def replay_schedule[T](episodes: tuple[T, ...], steps: int, seed: int) -> Iterat
         yield episodes[order[offset]]
 
 
+def recency_update_counts(sessions: int, steps: int, current_steps: int) -> tuple[int, ...]:
+    if sessions == 0: return ()
+    if sessions == 1: return (steps,)
+    quota, remainder = divmod(steps - current_steps, sessions - 1)
+    return tuple(quota + (index < remainder) for index in range(sessions - 1)) + (current_steps,)
+
+
+def recency_replay_schedule[T](
+    sessions: tuple[tuple[T, ...], ...], steps: int, current_steps: int, seed: int,
+) -> Iterator[T]:
+    validation.require(all(sessions), 'recency replay requires nonempty session buckets')
+    if len(sessions) == 1:
+        yield from replay_schedule(sessions[0], steps, seed)
+        return
+    rng = random.Random(seed)
+    counts = recency_update_counts(len(sessions), steps, current_steps)
+    schedule = []
+    for bucket, count in zip(sessions, counts, strict = True):
+        schedule.extend(replay_schedule(bucket, count, rng.getrandbits(64)))
+    rng.shuffle(schedule)
+    yield from schedule
+
+
 def replay_prefix(model: Model, prefix: tuple[int, ...]) -> None:
     # Reconstruct the recurrent features with detached prefix state.
     model.reset()
@@ -229,7 +268,8 @@ class Consolidation:
         return FormatControl(self, prior)
 
     def sleep(
-        self, model: Model, *, control: FormatControl | None = None, replay_seed: int | None = None
+        self, model: Model, *, control: FormatControl | None = None, replay_seed: int | None = None,
+        on_replay: Callable[[Episode], None] | None = None,
     ) -> SleepReport:
         """Train slow weights on a bounded replay schedule and clear the fast residual."""
         validation.require(model.consolidation is self, 'memory belongs to another model')
@@ -245,12 +285,22 @@ class Consolidation:
         steps = self.config.sleep_steps
         try:
             seed = self.config.seed if replay_seed is None else replay_seed
-            for episode in replay_schedule(episodes, steps, seed):
+            schedule = replay_schedule(episodes, steps, seed)
+            recent_anchors: dict[int, mx.array] = {}
+            if control is None and self.config.recency_current_steps is not None:
+                sessions = self.memory.episodes_by_session
+                schedule = recency_replay_schedule(sessions, steps, self.config.recency_current_steps, seed)
+                if self.config.dual_anchor and len(sessions) > 1:
+                    recent_anchors = {id(episode): self._slow_logits(model, episode.context)
+                                      for episode in sessions[-2]}
+            for episode in schedule:
+                if on_replay is not None: on_replay(episode)
                 replay_prefix(model, episode.context[:-1])
                 terms: dict[str, float] = {}
+                previous_anchor = recent_anchors.get(id(episode))
                 loss, _ = model.train_step(
                     (episode.context[-1], episode.target, episode.target == 256),
-                    terms, logit_loss = lambda logits: self._distill(logits, episode)
+                    terms, logit_loss = lambda logits: self._distill(logits, episode, previous_anchor)
                 )
                 total_loss += float(loss.item())
                 teacher_kl += terms['teacher_kl'] / self.config.teacher_weight
@@ -276,13 +326,18 @@ class Consolidation:
 
     def _capture_origin(self, model: Model, episode: Episode) -> Episode:
         if episode.origin is not None: return episode
-        replay_prefix(model, episode.context[:-1])
-        _, (logits, _) = model.step(mx.array(episode.context[-1]), frozen = True, fast = False)
-        origin = logits.astype(mx.float16)
-        mx.eval(origin)
-        return replace(episode, origin = origin)
+        return replace(episode, origin = self._slow_logits(model, episode.context))
 
-    def _distill(self, logits: mx.array, episode: Episode) -> dict[str, mx.array]:
+    def _slow_logits(self, model: Model, context: tuple[int, ...]) -> mx.array:
+        replay_prefix(model, context[:-1])
+        _, (logits, _) = model.step(mx.array(context[-1]), frozen = True, fast = False)
+        logits = logits.astype(mx.float16)
+        mx.eval(logits)
+        return logits
+
+    def _distill(
+        self, logits: mx.array, episode: Episode, previous_anchor: mx.array | None = None,
+    ) -> dict[str, mx.array]:
         student = logits - mx.logsumexp(logits)
 
         def log_probs(logits: mx.array) -> mx.array:
@@ -293,10 +348,15 @@ class Consolidation:
             return mx.sum(mx.exp(teacher) * (teacher - student))
 
         arrival = log_probs(episode.arrival)
-        # Settled episodes distill the slow model from their first completed sleep.
-        # Keep surprise tied to the first wake prediction in either case.
-        anchor = arrival if episode.origin is None else log_probs(episode.origin)
-        teacher = log_probs(episode.teacher) if episode.origin is None else anchor
+        # Keep the wake teacher on the recent tier and consolidate older episodes to their origin.
+        if previous_anchor is not None:
+            anchor = log_probs(previous_anchor)
+            teacher = log_probs(episode.teacher)
+        elif episode.origin is not None:
+            anchor = teacher = log_probs(episode.origin)
+        else:
+            anchor = arrival
+            teacher = log_probs(episode.teacher)
         anchor_weight = self.config.anchor_weight
         if self.config.anchor_mode == 'surprise_gated':
             # Surprise uses the pre-adaptation prediction stored with the episode.

@@ -18,7 +18,9 @@ from mlx.utils import tree_map
 from tmt.model.blocks import Config
 from tmt.model.model import Model
 from tmt.runtime import checkpoint
-from tmt.runtime.consolidation import EpisodicMemory, replay_prefix, replay_schedule
+from tmt.runtime.consolidation import (
+    Episode, EpisodicMemory, recency_replay_schedule, recency_update_counts, replay_prefix, replay_schedule,
+)
 from tmt.util.validation import require
 
 
@@ -26,12 +28,14 @@ type Example = tuple[tuple[int, ...], int]
 
 SEEDS = (11, 22, 33)
 CAPACITY = NIGHT_STEPS = 64
+RECENCY_CURRENT_STEPS = NIGHT_STEPS // 2
 WARMUP_STEPS = 160
 CHECKPOINT_VERSION = 1
 PUNCTUATION = ord('.')
 LABEL_SUM = ord('0') + ord('1')
 TRAIN_DELIMITERS = b':='
 HELD_WRAPPERS = ((ord('['), ord(':')), (ord('{'), ord('=')))
+HELD_MARKERS = frozenset(marker for marker, _ in HELD_WRAPPERS)
 
 # Each post-S1 session flips four labels in a new scope and adds four new keys.
 # S3 draws overlaps from S1/S2, and S4 draws them from all three earlier sessions.
@@ -52,18 +56,22 @@ class Arm(StrEnum):
     GATED = 'Sleep Surprise-Gated KL'
     ORIGIN_UNIFORM = 'Sleep Origin-Anchored Uniform KL'
     ORIGIN_GATED = 'Sleep Origin-Anchored Surprise-Gated KL'
+    CE_RECENCY = 'ce_replay_recency_50_50'
+    ORIGIN_RECENCY = 'sleep_origin_kl_recency_50_50'
+    DUAL_ANCHOR_RECENCY = 'sleep_dual_anchor_kl_recency_50_50'
     FORMAT_CONTROL = 'FormatControl'
 
     @property
     def label(self) -> str:
         if self in (Arm.CE_REPLAY, Arm.UNIFORM, Arm.GATED):
             return f'{self.value} (reservoir)'
-        if self in ORIGIN_ARMS:
+        if self in (Arm.ORIGIN_UNIFORM, Arm.ORIGIN_GATED):
             return f'{self.value} (stratified)'
         return self.value
 
 
-ORIGIN_ARMS = (Arm.ORIGIN_UNIFORM, Arm.ORIGIN_GATED)
+RECENCY_ARMS = (Arm.CE_RECENCY, Arm.ORIGIN_RECENCY, Arm.DUAL_ANCHOR_RECENCY)
+ORIGIN_ARMS = (Arm.ORIGIN_UNIFORM, Arm.ORIGIN_GATED, Arm.ORIGIN_RECENCY, Arm.DUAL_ANCHOR_RECENCY)
 SLEEP_ARMS = (Arm.UNIFORM, Arm.GATED, *ORIGIN_ARMS, Arm.FORMAT_CONTROL)
 
 
@@ -96,12 +104,20 @@ def model_config(arm: Arm, seed: int) -> Config:
         }
         if arm in ORIGIN_ARMS:
             config['consolidation'].update(session_stratified=True, origin_anchored=True)
+        if arm in RECENCY_ARMS:
+            config['consolidation']['recency_current_steps'] = RECENCY_CURRENT_STEPS
+        if arm == Arm.DUAL_ANCHOR_RECENCY:
+            config['consolidation']['dual_anchor'] = True
     return config
 
 
 def learn(model: Model, context: tuple[int, ...], target: int) -> None:
     replay_prefix(model, context[:-1])
     model.train_step((context[-1], target, False))
+
+
+def check_training_example(context: tuple[int, ...], target: int) -> None:
+    require(HELD_MARKERS.isdisjoint((*context, target)), 'held-out wrapper marker in training')
 
 
 def warmup(seed: int) -> Model:
@@ -121,6 +137,7 @@ def warmup(seed: int) -> Model:
         ]
         rng.shuffle(prompts)
         for prompt in prompts:
+            check_training_example(prompt, PUNCTUATION)
             learn(model, prompt, PUNCTUATION)
     model.reset()
     return model
@@ -163,6 +180,7 @@ class NightResult:
     reservoir_size: int
     seconds: float
     reservoir_by_session: tuple[int, ...] = ()
+    updates_by_session: tuple[int, ...] = ()
 
 
 def optimizer_step(model: Model) -> int:
@@ -176,8 +194,8 @@ class ArmRun:
         self.model = model
         self.nights: list[NightResult] = []
         self.replay = None
-        if arm in (Arm.CE_REPLAY, Arm.CE_STRATIFIED):
-            self.replay = EpisodicMemory[Example](CAPACITY, seed, session_stratified=arm == Arm.CE_STRATIFIED)
+        if arm in (Arm.CE_REPLAY, Arm.CE_STRATIFIED, Arm.CE_RECENCY):
+            self.replay = EpisodicMemory[Example](CAPACITY, seed, session_stratified=arm != Arm.CE_REPLAY)
 
     @classmethod
     def start(cls, arm: Arm, seed: int, snapshot: Model) -> ArmRun:
@@ -198,34 +216,55 @@ class ArmRun:
         sleep = self.model.consolidation
         seen = stored = 0
         distribution: Counter[int] = Counter()
+        trained: Counter[int] = Counter()
+
+        def record_update(context: tuple[int, ...], target: int) -> None:
+            check_training_example(context, target)
+            trained[context[0]] += 1
+
+        def record_replay(episode: Episode) -> None:
+            record_update(episode.context, episode.target)
+
+        # The control encodes S1 once, then sleeps on those same S1 episodes each night.
+        arrivals = session_stream(night, self.seed) if self.arm != Arm.FORMAT_CONTROL or night == 1 else []
+        for context, target in arrivals:
+            check_training_example(context, target)
 
         if sleep is not None:
-            # The control encodes S1 once, then sleeps on those same S1 episodes each night.
-            if self.arm != Arm.FORMAT_CONTROL or night == 1:
-                for context, target in session_stream(night, self.seed):
-                    sleep.wake_step(self.model, (context[-1], target, False), context[:-1])
+            for context, target in arrivals:
+                sleep.wake_step(self.model, (context[-1], target, False), context[:-1])
             require(optimizer_step(self.model) == prior_step, 'wake updated the slow optimizer')
-            sleep.sleep(self.model, replay_seed=replay_seed)
+            sleep.sleep(self.model, replay_seed=replay_seed, on_replay=record_replay)
             seen, stored = sleep.memory.seen, len(sleep.memory.episodes)
             distribution.update(episode.context[0] for episode in sleep.memory.episodes)
         else:
-            arrivals = session_stream(night, self.seed)
             examples = iter(arrivals)
             if self.replay is not None:
                 for example in arrivals:
                     self.replay.add(example, session=night if self.replay.session_stratified else 1)
-                examples = replay_schedule(self.replay.episodes, NIGHT_STEPS, replay_seed)
+                if self.arm == Arm.CE_RECENCY:
+                    examples = recency_replay_schedule(
+                        self.replay.episodes_by_session, NIGHT_STEPS, RECENCY_CURRENT_STEPS, replay_seed,
+                    )
+                else:
+                    examples = replay_schedule(self.replay.episodes, NIGHT_STEPS, replay_seed)
                 seen, stored = self.replay.seen, len(self.replay.episodes)
                 distribution.update(context[0] for context, _ in self.replay.episodes)
             for context, target in examples:
+                record_update(context, target)
                 learn(self.model, context, target)
 
         updates = optimizer_step(self.model) - prior_step
         require(updates == NIGHT_STEPS, 'night did not use the matched slow-update budget')
+        by_session = tuple(trained[scope] for scope, _ in CURRICULUM)
+        require(sum(by_session) == updates and not any(by_session[night:]), 'invalid training session counts')
+        if self.arm in RECENCY_ARMS:
+            require(by_session[:night] == recency_update_counts(night, NIGHT_STEPS, RECENCY_CURRENT_STEPS),
+                    'night recency split differs from protocol')
         self.model.reset()
         probes = score(self.model)
         result = NightResult(night, probes, updates, seen, stored, perf_counter() - started,
-                             tuple(distribution[scope] for scope, _ in CURRICULUM))
+                             tuple(distribution[scope] for scope, _ in CURRICULUM), by_session)
         self.nights.append(result)
         return result
 
@@ -266,6 +305,14 @@ class ArmRun:
             require(row.night == night and len(row.probes) == NIGHTS and row.slow_updates == NIGHT_STEPS
                     and row.reservoir_seen == seen and row.reservoir_size == min(seen, CAPACITY),
                     'invalid checkpoint night history')
+            counts = row.updates_by_session
+            if counts or arm in RECENCY_ARMS:
+                require(len(counts) == NIGHTS and all(type(count) is int and count >= 0 for count in counts)
+                        and sum(counts) == NIGHT_STEPS and not any(counts[night:]),
+                        'invalid checkpoint session update counts')
+            if arm in RECENCY_ARMS:
+                require(counts[:night] == recency_update_counts(night, NIGHT_STEPS, RECENCY_CURRENT_STEPS),
+                        'checkpoint recency split differs from protocol')
         require(optimizer_step(model) == WARMUP_STEPS + len(run.nights) * NIGHT_STEPS,
                 'checkpoint optimizer step differs from night history')
 
@@ -337,10 +384,12 @@ def markdown_report(runs: list[ArmRun], wall_seconds: float) -> str:
     ]
     sections = ['### Held-out accuracy (%)', table(['Arm', 'Probe', *night_headers], accuracy)]
     if nights == NIGHTS:
-        outcome = [[arm.label, *[stat(values) for values in zip(*(final_metrics(run) for run in arms))]]
+        outcome = [[arm.label, *[stat(values) for values in zip(*(final_metrics(run) for run in arms))],
+                    stat(mean(probe.accuracy for probe in run.nights[-1].probes) for run in arms)]
                    for arm, arms in grouped.items()]
         sections.extend(['### Night 4 outcomes', table(
-            ['Arm', 'S1–S3 retention (%)', 'S4 plasticity (%)', 'Backward transfer (pp)', 'Forgetting (pp)'], outcome
+            ['Arm', 'S1–S3 retention (%)', 'S4 plasticity (%)', 'Backward transfer (pp)', 'Forgetting (pp)',
+             'All-4 mean (%)'], outcome
         )])
     surface = [
         [arm.label, *[stat(mean(probe.format_probability for probe in run.nights[n].probes) for run in arms)
@@ -371,6 +420,7 @@ def main() -> None:
     if args.output is not None:
         checkpoint.write_json(args.output, {
             'seeds': SEEDS, 'slow_updates_per_night': NIGHT_STEPS, 'reservoir_capacity': CAPACITY,
+            'recency_current_steps': RECENCY_CURRENT_STEPS, 'held_out_wrapper_leaks': 0,
             'shared_warmup_steps': WARMUP_STEPS, 'wall_seconds': wall_seconds,
             'runs': [{'arm': run.arm.label, 'seed': run.seed, 'nights': [asdict(row) for row in run.nights]}
                      for run in runs],

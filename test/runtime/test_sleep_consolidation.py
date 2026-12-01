@@ -8,7 +8,9 @@ import mlx.core as mx
 import pytest
 
 from tmt.runtime import checkpoint
-from tmt.runtime.consolidation import ConsolidationConfig, Episode, EpisodicMemory, FormatControl, replay_schedule
+from tmt.runtime.consolidation import (
+    ConsolidationConfig, Episode, EpisodicMemory, FormatControl, recency_replay_schedule, replay_schedule,
+)
 from tmt.runtime.runtime import TrainingRun
 from tmt.util.validation import ValidationError
 
@@ -95,6 +97,21 @@ def test_stratified_reservoir_rebalances_without_cross_session_replacement():
         assert tuple(sum(s == i for s, _ in reservoir.episodes) for i in range(1, session + 1)) == counts
         assert {entry for entry in reservoir.episodes if entry[0] < session} <= previous
         assert reservoir.seen == 2 + (session - 1) * 20
+
+
+def test_recency_replay_shuffles_within_each_bucket_before_repeating():
+    sessions = ((0, 1), (2, 3, 4, 5), (6, 7))
+    assert list(recency_replay_schedule((), 9, 4, 11)) == []
+    with pytest.raises(ValidationError, match='nonempty session buckets'):
+        list(recency_replay_schedule((sessions[0], ()), 9, 4, 11))
+    assert list(recency_replay_schedule(sessions[:1], 9, 4, 11)) == list(replay_schedule(sessions[0], 9, 11))
+    order = list(recency_replay_schedule(sessions, 9, 4, 11))
+    assert order == list(recency_replay_schedule(sessions, 9, 4, 11))
+    assert order != list(recency_replay_schedule(sessions, 9, 4, 22))
+    first, second, current = ([item for item in order if item in bucket] for bucket in sessions)
+    assert len(first) == 3 and set(first) == set(sessions[0])
+    assert len(second) == len(set(second)) == 2
+    assert len(current) == 4 and sorted(current) == [6, 6, 7, 7]
 
 
 def test_origin_logits_freeze_after_first_sleep_and_survive_checkpoint(memory_model, tmp_path):
@@ -191,6 +208,36 @@ def test_origin_targets_drive_both_kl_terms_with_original_arrival_gate(memory_mo
     assert shifted_terms['anchor_kl'].item() == pytest.approx(teacher_kl * gate * memory.config.anchor_weight)
 
 
+def test_dual_anchor_targets_the_previous_slow_model_and_keeps_the_wake_teacher(memory_model, monkeypatch):
+    model = memory_model(session_stratified=True, origin_anchored=True, recency_current_steps=2, dual_anchor=True)
+    memory = model.consolidation
+    # A context can occur in multiple sessions. Only the most recent prior episode gets the new anchor.
+    context = (2, 3)
+    for target in (4, 5):
+        remember(model, [(context, target)])
+        memory.sleep(model)
+    previous = logits(model, context).astype(mx.float16)
+    remember(model, [(context, 6)])
+    route = {}
+    distill = memory._distill
+
+    def inspect(student, episode, previous_anchor):
+        route[episode.target] = previous_anchor
+        return distill(student, episode, previous_anchor)
+
+    monkeypatch.setattr(memory, '_distill', inspect)
+    memory.sleep(model)
+    assert route.keys() == {4, 5, 6}
+    assert route[4] is route[6] is None
+    assert mx.array_equal(route[5], previous).item()
+
+    recent = memory.memory.episodes_by_session[-2][0]
+    terms = distill(previous.astype(mx.float32), recent, previous)
+    wake_terms = distill(previous.astype(mx.float32), Episode(context, 5, recent.arrival, recent.teacher))
+    assert terms['anchor_kl'].item() == pytest.approx(0.0, abs=1e-6)
+    assert terms['teacher_kl'].item() == wake_terms['teacher_kl'].item() > 0
+
+
 @pytest.mark.parametrize('options', [
     {'anchor_mode': 'unknown'},
     {'anchor_temperature': 0.0},
@@ -198,6 +245,18 @@ def test_origin_targets_drive_both_kl_terms_with_original_arrival_gate(memory_mo
 ])
 def test_invalid_anchor_config(options):
     with pytest.raises(ValidationError, match='anchor'):
+        ConsolidationConfig(**options)
+
+
+@pytest.mark.parametrize('options, error', [
+    ({'recency_current_steps': 32}, 'recency_current_steps'),
+    ({'session_stratified': True, 'recency_current_steps': 64}, 'recency_current_steps'),
+    ({'session_stratified': True, 'recency_current_steps': True}, 'recency_current_steps'),
+    ({'session_stratified': True, 'recency_current_steps': 32, 'dual_anchor': True}, 'dual_anchor'),
+    ({'session_stratified': True, 'origin_anchored': True, 'dual_anchor': True}, 'dual_anchor'),
+])
+def test_invalid_recency_config(options, error):
+    with pytest.raises(ValidationError, match=error):
         ConsolidationConfig(**options)
 
 
