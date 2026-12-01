@@ -145,7 +145,8 @@ def test_titans_outer_gradients(model_init):
 
     bias = params['gates']['bias']
     for index in range(bias.size):
-        epsilon = 0.02
+        # A wider central difference avoids fp32 cancellation on Metal.
+        epsilon = 0.06
         plus = loss({**params, 'gates': {'bias': bias.at[index].add(epsilon)}}).item()
         minus = loss({**params, 'gates': {'bias': bias.at[index].add(-epsilon)}}).item()
         derivative = grads['gates']['bias'][index].item()
