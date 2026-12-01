@@ -326,8 +326,44 @@ Negative and null results are preserved honestly.
 | `Decoupled EWC` | `79.17 / 10.42` | `60.00 +/- 5.59` | `8.75 +/- 3.42` | — |
 | `FormatControl` | `81.25 / 4.17` | `73.75 +/- 11.18` | `7.50 +/- 5.23` | Prior-only control |
 
-## Active 15-Thread Cluster Roster (Wake #19: 6 Host R + 6 VPS + 2 MacBook Air Metal MLX + 1 Host L)
-- **Host R (6):** `R-W12-CODEX-R9-UNIFIED-GATE`, `R-W12-CODEX-TEMPORAL-WIKI-ARCH-128`, `R-W13-CODEX-SELECTIVE-LWF-ONLINE-BEAT`, `R-W13-CODEX-MODULAR-ADAPTER-ROUTER`, `R-W13-CODEX-INTEGRATED-CL-MATRIX`, `R-W13-CODEX-TITANS-COMPILATION-PERF`
-- **VPS (6):** `VPS-W13-CODEX-HARD-SELF-LOCALIZED`, `VPS-W13-CODEX-TEMPORAL-WIKI-TRAINED`, `VPS-W13-CODEX-3TIER-LWF-SCALED`, `VPS-W14-CODEX-16NIGHT-LWF-DRIFT`, `VPS-W14-CODEX-TITANS-CONFLICT-MULTISESSION`, `VPS-W14-CODEX-DISTRACTION-REAL-BPE`
+### Dim-128 Natural-Language BPE Mini-TemporalWiki 5-Arch + Modular Adapter (`feat/temporal-wiki-arch-dim128`, `6de0756`, freeze `d339dd8`, pushed on `origin`, pending Claude audit `R-AUDIT-CLAUDE-TEMPORAL-WIKI-128`)
+- **Held-Out Results (`239` tests passed on Host R WSL1, `126` held-out trials across `6` configs x `7` arms, `swarm/TEMPORAL-WIKI-DIM128.md` + `swarm/TEMPORAL-WIKI-DIM128-RESULTS.jsonl`):**
+  - **Honest negative:** Titans-only `Plain LwF` did **not** carry over (`8.3%` revised recall under both `Online` and `Plain LwF`).
+  - `Full Sleep` led unchanged recall on `5/6` configs while favoring obsolete `T1` on all `6`.
+
+### Label-Free R9 Gate Unifying Standard, Hard Adversarial & Mixed Regimes (`feat/jack-r9-unified-gate`, `c302f0e`, freeze `83958ae`, pushed on `origin`, pending Claude audit `R-AUDIT-CLAUDE-R9-UNIFIED-GATE`)
+- **Held-Out Results (`103` tests passed on Host R WSL1, `docs/distraction-unified-eval.md`):**
+  - **Mixed `5x/10x`:** `100%` revision, novel-fact & Standard chatter rejection.
+  - **Honest misses:** `Hard` held-out `10x` IFR fell `0.9689 -> 0.7610` despite higher unchanged & familiar chatter rejection; `Standard 5x` unchanged fell `-2.08 pp` vs `R7`. Report explicitly discloses the prefix score relies on observable style difference in fixtures.
+
+### Adaptive Scale-Invariant Conflict-Masked LwF vs Online Across 8 Nights (`feat/selective-lwf-beat-online`, `9d0bbac`, freeze `7242998`, pushed on `origin`, pending Gemini audit `R-AUDIT-GEMINI-SELECTIVE-BEAT-ONLINE`)
+- **Held-Out `(44..88 + 99, 111, 122)` Results (`190 passed in 237.81s` on Host R WSL1, `docs/selective-lwf-beat-online.md`, `384` test arm-nights, `64` slow updates, `0` prior-buffer reads):**
+  - **`Gradient Budget`:** **`99.41 +/- 1.66%`** disjoint & **`100.00 +/- 0.00%`** revised latest (`0.00 +/- 0.00%` obsolete across `128/128` probes).
+  - **Honest negative:** Scored **`71.32 +/- 8.23%`** N8 rev overall (`-6.25 +/- 10.21 pp` vs `Online` `77.57 +/- 9.62%`, `-2.90 +/- 9.81 pp` vs `Selective Rolling` `74.22 +/- 6.16%`) driven by `S3/S4` (`47.66 +/- 25.65% / 50.78 +/- 36.36%`, `-15.62 pp` S4 loss vs `Online` `66.41 +/- 31.33%`).
+
+### Label-Free Self-Routed Modular Adapter (`feat/modular-adapter-routing-cl`, `b981292`, freeze `c20b1c2`, pushed on `origin`, pending Grok audit `R-AUDIT-GROK-MODULAR-ROUTER`)
+- **Held-Out Results (`239` tests passed on Host R WSL1, `docs/modular-adapter-routing.md`):**
+  - **`Self-Routed Adapter`:** **`100%`** unchanged recall across all `25/25` held-out evaluations and exact **`0.000`** detach BPB delta (report explicitly explains why `Self-Routed` and `Oracle-Routed` agree: observed keys coincide with oracle active keys by scoring time).
+
+### Hard Shared-Vocab Variable-Count Self-Localized Sleep — M1–M3 Closed (`feat/self-localized-shared-vocab`, `35194ac`, freeze `76a6343`, VPS local, pending Claude audit `VPS-AUDIT-CLAUDE-HARD-SELF-LOCALIZED`)
+- **Breakthrough Closing Prior `M1–M3` (`134 passed in 231.00s` on VPS CPU, `docs/self-localized-shared-vocab.md`):**
+  - Matched nonzero `1.786%` pretraining DF for entities & wrappers, shuffled `8/12/16/20`-fact nights, disjoint dev `(11..33)` vs held-out `(44..88)` entity IDs & wrappers (note: inherited query format still places entity last).
+
+| Held-Out (`44..88`) Arm | Precision (%) | Recall (%) | F1 (%) | Peak Prior Drift | Disjoint N4 (%) | Shared N4 (%) | S3 Rev / Obs (%) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **`Adaptive (x 0.75 dev winner)`** | **`97.56`** | **`95.94`** | **`96.48`** | **`0.087`** | `33.84` | `34.07` | `31.25 / 30.00` |
+| `Fixed top-16` | `80.78` | `94.53` | `84.85` | `0.384` | — | — | — |
+| `DF threshold` | `33.33` | `100.00` | `50.00` | `0.308` | — | — | — |
+| `Unlocalized` | — | — | — | `62.617` | — | — | — |
+| `Oracle` (skyline) | — | — | `100.00` | `0.000` | `33.30` | `33.69` | `31.88 / 28.75` |
+
+### 3-Tier Scaled Capacity Pareto & Conflict-Masked Sleep (`feat/three-tier-capacity-pareto`, `572869b`, freeze `9724a11`, VPS local, pending Claude audit `VPS-AUDIT-CLAUDE-3TIER-CAPACITY`)
+- **Held-Out Results (`173 passed in 96.54s` on VPS CPU, `docs/three-tier-capacity-pareto.md`, payloads `0 / 3,156 / 33,664 B`):**
+  - **Honest 1-night Pareto negative:** `Dim-64 CE 94/34` `83.93% / 66.96%`; `Dim-64 full masked` `83.93% / 66.07%`; widening to `dim=128` reduced Night-1 admissions (`158 -> 132/224`); decoder-only sleep gave no 1-night gains.
+  - **2-night stress `(44, 55, 66)` (overlapping 1-night seeds):** `Dim-64 full masked` hit **`100%`** M2 prior & **`100%`** M2 revised, `0/48` Night-2 rare writes, `50.00%` unchanged vs `Dim-12 CE 72/56` (`65.18 / 85.71%` 1-night; `62.50 -> 100%` prior, `91.67 -> 41.67%` unch, `16.67 -> 100%` rev, `0/48` N2 rare).
+
+## Active 15-Thread Cluster Roster (Wake #20: 6 Host R + 6 VPS + 2 MacBook Air Metal MLX + 1 Host L)
+- **Host R (6):** `R-W13-CODEX-INTEGRATED-CL-MATRIX` (`completed` check pending), `R-W13-CODEX-TITANS-COMPILATION-PERF`, `R-AUDIT-CLAUDE-TEMPORAL-WIKI-128`, `R-AUDIT-CLAUDE-R9-UNIFIED-GATE`, `R-AUDIT-GEMINI-SELECTIVE-BEAT-ONLINE`, `R-AUDIT-GROK-MODULAR-ROUTER`
+- **VPS (6):** `VPS-W13-CODEX-TEMPORAL-WIKI-TRAINED`, `VPS-W14-CODEX-16NIGHT-LWF-DRIFT`, `VPS-W14-CODEX-TITANS-CONFLICT-MULTISESSION`, `VPS-W14-CODEX-DISTRACTION-REAL-BPE`, `VPS-AUDIT-CLAUDE-HARD-SELF-LOCALIZED`, `VPS-AUDIT-CLAUDE-3TIER-CAPACITY`
 - **MacBook Air (2, `darwin/arm64` Metal GPU):** `MAC-W13-CODEX-MLX-SCALED-DIM256`, `MAC-W13-CODEX-MLX-TITANS-METAL`
-- **Host L (1/3 active, `3.65 GB` free RAM):** `L-W14-FIX-JACK-WAKE-GATE-M1`
+- **Host L (1/3 active, `3.75 GB` free RAM):** `L-W14-FIX-JACK-WAKE-GATE-M1`
