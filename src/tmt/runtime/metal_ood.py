@@ -26,8 +26,9 @@ class OODRouter:
     Each row contains one symbol followed by a target and optional final period.
     Base negatives are known non-slot training documents, never held-out queries.
     """
-    def __init__(self, model, slots, rows, negatives):
+    def __init__(self, model, slots, rows, negatives, threshold=THRESHOLD):
         self.model, self.slots = model, slots
+        self.threshold = threshold
         self.prototypes = self.embed(rows)
         self.negatives = self.embed(negatives)
         centers = [self.prototypes[0]]
@@ -55,7 +56,7 @@ class OODRouter:
         similarity = vectors @ self.prototypes.T
         best = mx.max(similarity, axis=1)
         background = mx.max(vectors @ self.negatives.T, axis=1)
-        active = (best >= THRESHOLD) & (best > background + MARGIN)
+        active = (best >= self.threshold) & (best > background + MARGIN)
         assignments = self.assignments[mx.argmax(similarity, axis=1)]
         return (active[:, None] & (assignments[:, None] == mx.arange(self.slots))).astype(mx.float32)
 
@@ -108,12 +109,35 @@ def stress(router, corpus):
                         'correct_slot': sum(row[slot] == 1 for row, slot in zip(gates, expected, strict=True))}
     seen = {f.name for f in facts}
     warm = {f.name for f in corpus.unchanged}
-    off = [chr(k) for k in range(65, 123) if chr(k).isalpha() and chr(k) not in seen]
+    # A name is one ASCII character. Include printable nonletters so the
+    # never-enrolled and never-warmup set is not limited to four letters.
+    off = [chr(k) for k in range(33, 127) if chr(k) != '?' and chr(k) not in seen]
     for name, keys in [('off_key', off), ('warmup_only', [k for k in off if k in warm]),
                        ('never_seen', [k for k in off if k not in warm])]:
         result[name] = {'total': len(keys), 'active': int(mx.sum(router.gates(
             [f'Rave code -> {key}1'.encode() for key in keys])).item())}
     return result
+
+
+def assert_detached(model, reference, rows):
+    """Reject either parameter drift or changed logits after removing an adapter."""
+    actual = dict(tree_flatten(model.trainable_parameters()))
+    expected = dict(tree_flatten(reference.trainable_parameters()))
+    if actual.keys() != expected.keys() or any(
+            not mx.array_equal(actual[key], expected[key]).item() for key in actual):
+        raise RuntimeError('detached model parameters differ from reference')
+    diff = 0.0
+    for offset in range(0, len(rows), scaled.BATCH):
+        batch = rows[offset:offset + scaled.BATCH]
+        _, a = model.rollout_window(batch, reset=True, fast=False)
+        _, b = reference.rollout_window(batch, reset=True, fast=False)
+        batch_diff = mx.max(mx.abs(a - b)).item()
+        if not math.isfinite(batch_diff):
+            raise RuntimeError('detached model logits are non-finite')
+        diff = max(diff, batch_diff)
+    if diff != 0.0:
+        raise RuntimeError('detached model logits differ from reference')
+    return diff
 
 
 def run_one(dim, seed, slots, warmup=32, updates=16):
@@ -147,16 +171,7 @@ def run_one(dim, seed, slots, warmup=32, updates=16):
         if adapter:
             training['adapter_active_targets'] = adapter._active_targets
             prompts = [list(f'Rave code -> {f.name}{f.target}'.encode()) for part in cl.PARTITIONS for f in getattr(corpus, part)]
-            diff = 0.0
-            for offset in range(0, len(prompts), scaled.BATCH):
-                rows = prompts[offset:offset + scaled.BATCH]
-                _, a = model.rollout_window(rows, reset=True, fast=False)
-                _, b = reference.rollout_window(rows, reset=True, fast=False)
-                diff = max(diff, mx.max(mx.abs(a - b)).item())
-            if diff != 0.0 or any(not mx.array_equal(a, b).item() for (_, a), (_, b) in zip(
-                    tree_flatten(model.trainable_parameters()), tree_flatten(state[0]), strict=True)):
-                raise RuntimeError('detached model differs from reference')
-            training['detach_max_abs_logit_difference'] = diff
+            training['detach_max_abs_logit_difference'] = assert_detached(model, reference, prompts)
         arms[name] = cl.arm_result(training, *before, *frontier.evaluate(model, corpus, adapter))
     return {'dim': dim, 'seed': seed, 'slots': slots, 'stress': route_metrics, 'arms': arms,
             'prototype_bytes': router.prototypes.nbytes + router.negatives.nbytes + router.assignments.nbytes}
