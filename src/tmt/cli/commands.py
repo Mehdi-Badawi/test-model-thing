@@ -256,6 +256,7 @@ TITANS_MULTISESSION: Arguments = {
     name: TITANS_CONSOLIDATE[name] for name in ('output', '--seeds', '--pretrain-steps', '--batch-size')
 }
 TITANS_MULTISESSION.update({
+    '--arms': {'nargs': '+', 'help': 'run only the named arms (default: all)'},
     '--through-night': {'type': int, 'choices': range(1, 5), 'help': 'last night to run (default: 4)'},
     '--checkpoint-dir': {'help': 'directory for per-arm checkpoints at completed night boundaries'},
     '--resume': {'action': 'store_true', 'help': 'continue the arms saved in --checkpoint-dir'},

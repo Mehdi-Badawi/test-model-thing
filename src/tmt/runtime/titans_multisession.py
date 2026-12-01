@@ -1,6 +1,7 @@
 """Four nights of synthetic Wake-to-Sleep consolidation with fresh morning state."""
 
 from dataclasses import dataclass
+from math import log
 from pathlib import Path
 import random
 
@@ -15,8 +16,10 @@ from tmt.util.validation import require, seed as validate_seed
 
 NIGHTS = 4
 SLEEP_STEPS = bench.DEFAULT_SLEEP_STEPS
-ARMS = ('wake_reset', 'online', 'ce_replay', 'sleep_kl', 'sleep_kl_anchor', 'sleep_kl_scoped', 'format_control')
+SCOPED_ARMS = ('sleep_kl_scoped', 'sleep_kl_scoped_rolling_lwf')
+ARMS = ('wake_reset', 'online', 'ce_replay', 'sleep_kl', 'sleep_kl_anchor', *SCOPED_ARMS, 'format_control')
 SCENARIOS = ('disjoint', 'shared')
+ROLLING_ANCHOR_WEIGHT = 0.10
 CHECKPOINT_KEY = 'titans_multisession'
 CHECKPOINT_VERSION = 1
 
@@ -29,6 +32,14 @@ def sessions(seed: int) -> dict[str, tuple[bench.Session, ...]]:
         bench.session(rng, pool[start : start + bench.FACTS_PER_NIGHT])
         for start in range(0, NIGHTS * bench.FACTS_PER_NIGHT, bench.FACTS_PER_NIGHT)
     )
+    seen = set(bench.SPLITS['train'][0])
+    for records in disjoint:
+        keys = {key for key, _ in records.facts}
+        require(
+            len(keys) == bench.FACTS_PER_NIGHT and seen.isdisjoint(keys),
+            'disjoint sessions must have unique entity IDs outside pretraining',
+        )
+        seen.update(keys)
     first, second, third, fourth = disjoint
     # Match the labels and presentation positions in S3 while replacing half
     # its entities with S1 entities that previously had a different value.
@@ -38,6 +49,12 @@ def sessions(seed: int) -> dict[str, tuple[bench.Session, ...]]:
         key_by_value = {value: key for key, value in old_group}
         revised.append(tuple((key_by_value[shifted[value]], value) for _, value in new_group))
     shared = (first, second, bench.Session((*revised, *third.groups[2:])), fourth)
+    original, current = dict(first.facts), dict(shared[2].facts)
+    overlap = original.keys() & current.keys()
+    require(
+        len(overlap) == bench.FACTS_PER_NIGHT // 2 and all(original[key] != current[key] for key in overlap),
+        'shared S3 must revise exactly half a session from S1',
+    )
     return {'disjoint': disjoint, 'shared': shared}
 
 
@@ -56,6 +73,32 @@ def _wake_metrics(replay, current: bench.Session, prior: tuple[bench.Session, ..
         indices = mx.array(overlap)
         result['revised'] = bench._metrics(logits[:, indices].flatten(0, 1), mx.tile(labels[indices], len(replay)))
     return result
+
+
+def _rolling_targets(
+    model: Model, replay: tuple[consolidation.ReplayBatch, ...],
+    current: bench.Session, prior: tuple[bench.Session, ...],
+) -> tuple[consolidation.ReplayBatch, ...]:
+    prior_keys = {key for records in prior for key, _ in records.facts}
+    shared = [index for index, (key, _) in enumerate(current.facts) if key in prior_keys]
+    if not shared:
+        return replay
+
+    indices = mx.array(shared)
+    targets = []
+    for batch in replay:
+        live = batch.targets[indices]
+        anchor = consolidation.morning(model, batch.query[indices])
+        # KL to this mixture has the same student gradient as the weighted sum
+        # of the two teacher KLs. Keep both query batches and their row weights.
+        log_live = live - mx.logsumexp(live, axis = -1, keepdims = True)
+        log_anchor = anchor - mx.logsumexp(anchor, axis = -1, keepdims = True)
+        logits = mx.array(batch.targets)
+        logits[indices] = mx.logaddexp(
+            log_live + log(1.0 - ROLLING_ANCHOR_WEIGHT), log_anchor + log(ROLLING_ANCHOR_WEIGHT),
+        )
+        targets.append(consolidation.ReplayBatch(batch.query, logits))
+    return tuple(targets)
 
 
 def _train(
@@ -90,8 +133,10 @@ def _train(
                 ) for batch in _batches(records, wrappers))
                 for records in prior
             )
-        if arm == 'sleep_kl_scoped':
+        if arm in SCOPED_ARMS:
             scope = tuple(key for key, _ in current.facts)
+        if arm == 'sleep_kl_scoped_rolling_lwf':
+            primary = _rolling_targets(model, primary, current, prior)
 
     for step, (first, second) in enumerate(bench.replay_schedule(SLEEP_STEPS)):
         other = primary[second]
@@ -166,7 +211,7 @@ def _night(source: Model, arm: str, seen: tuple[bench.Session, ...], seed: int) 
     require(updates == (0 if arm == 'wake_reset' else SLEEP_STEPS), 'slow update budget mismatch')
     after = consolidation.morning(model, probe.batch.query)
     unchanged_drift = probe.drift(before, after, probe.prior)
-    if arm == 'sleep_kl_scoped':
+    if arm in SCOPED_ARMS:
         # A revised entity is inside the update scope. Only untouched prior
         # entities have a structural guarantee of exact logit equality.
         require(unchanged_drift in (None, 0.0), 'scoped Sleep changed untouched prior logits')
@@ -224,12 +269,13 @@ def _summarize(rows: list[dict]) -> dict:
 def run(
     seeds = bench.SEEDS, *, pretrain_steps: int = bench.DEFAULT_PRETRAIN_STEPS,
     batch_size: int = bench.DEFAULT_PRETRAIN_BATCH, through_night: int = NIGHTS,
-    directory: Path | None = None, resume: bool = False, progress = None,
+    directory: Path | None = None, resume: bool = False, arms = ARMS, progress = None,
 ) -> dict:
     for name, value in (('pretrain steps', pretrain_steps), ('batch size', batch_size)):
         require(type(value) is int and value > 0, f'{name} must be a positive integer')
     require(type(through_night) is int and 1 <= through_night <= NIGHTS, 'invalid final night')
     require(bool(seeds) and len(set(seeds)) == len(seeds), 'seeds must be nonempty and unique')
+    require(arms and set(arms) <= set(ARMS) and len(set(arms)) == len(arms), 'invalid or repeated benchmark arms')
     for seed in seeds:
         validate_seed(seed)
     require(not resume or directory is not None, '--resume requires --checkpoint-dir')
@@ -245,9 +291,9 @@ def run(
         source = None
         results[str(seed)] = {}
         for scenario, stream in sessions(seed).items():
-            arms = {}
-            results[str(seed)][scenario] = arms
-            for arm in ARMS:
+            scenario_results = {}
+            results[str(seed)][scenario] = scenario_results
+            for arm in arms:
                 identity = [CHECKPOINT_VERSION, seed, pretrain_steps, batch_size, scenario, arm]
                 path = directory / f'{seed}-{scenario}-{arm}.safetensors' if directory is not None else None
                 if resume and path is not None and path.exists():
@@ -266,7 +312,7 @@ def run(
                         checkpoint.save(path, model, config, None)
                     if progress:
                         progress(f'seed {seed} {scenario} {arm} N{night}: {row["updates"]} slow updates')
-                arms[arm] = history
+                scenario_results[arm] = history
 
     return {
         'settings': {
@@ -274,13 +320,14 @@ def run(
             'batch_size': batch_size, 'through_night': through_night, 'slow_updates_per_night': SLEEP_STEPS,
             'rows_per_update': 2 * bench.FACTS_PER_NIGHT, 'facts_per_session': bench.FACTS_PER_NIGHT,
             'distractors': bench.DISTRACTORS, 'morning_wrappers': bench.MORNING_WRAPPERS,
+            'rolling_lwf_anchor_weight': ROLLING_ANCHOR_WEIGHT if SCOPED_ARMS[1] in arms else None,
         },
         'seeds': results,
         'summary': {
             scenario: {
                 arm: [_summarize([result[scenario][arm][night] for result in results.values()])
                       for night in range(through_night)]
-                for arm in ARMS
+                for arm in arms
             }
             for scenario in SCENARIOS
         },

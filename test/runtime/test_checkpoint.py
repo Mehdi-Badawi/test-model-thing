@@ -1,10 +1,57 @@
+import mlx.core as mx
 import pytest
 
 from pathlib import Path
 import json
 
+from tmt.runtime import checkpoint
 from tmt.runtime.checkpoint import DEFAULT_CONFIG, load_config, group_config, ungroup_config
 from tmt.util.validation import ValidationError, tuplify
+
+@pytest.mark.parametrize('key', ['m.encoder.embed.weight', 'o.encoder.embed.weight.v'])
+def test_checkpoint_rejects_nonfinite_slow_and_optimizer_tensors(tmp_path, model_init, key):
+    model = model_init({'block': 'titans'})
+    model.train_step((65, 66, False))
+    path = tmp_path / 'good.safetensors'
+    checkpoint.save(path, model, model.config, None)
+    original = path.read_bytes()
+    tensors, metadata = mx.load(path, return_metadata = True)
+    tensors[key] = tensors[key].at[0, 0].add(float('nan'))
+    if key.startswith('m.'):
+        model.update(checkpoint.unflatten(tensors, 'm'))
+    else:
+        model.optimizer.opt.state = checkpoint.unflatten(tensors, 'o')
+
+    with pytest.raises(ValidationError, match = 'checkpoint tensor is non-finite'):
+        checkpoint.save(path, model, model.config, None)
+    assert path.read_bytes() == original
+    assert list(tmp_path.iterdir()) == [path]
+
+    corrupt = tmp_path / 'corrupt.safetensors'
+    mx.save_safetensors(corrupt, tensors, metadata = metadata)
+    with pytest.raises(ValidationError, match = 'checkpoint tensor is non-finite'):
+        checkpoint.load(corrupt)
+
+
+def test_checkpoint_replace_failure_keeps_previous_snapshot(tmp_path, model_init, monkeypatch):
+    model = model_init({'block': 'titans'})
+    path = tmp_path / 'model.safetensors'
+    checkpoint.save(path, model, model.config, None)
+    original = path.read_bytes()
+    model.train_step((65, 66, False))
+
+    def fail(temp, destination):
+        assert temp.parent == destination.parent == tmp_path
+        assert path.read_bytes() == original
+        assert mx.load(temp)['o.step'].item() == 1
+        raise OSError('interrupted replacement')
+
+    monkeypatch.setattr(checkpoint.os, 'replace', fail)
+    with pytest.raises(OSError, match = 'interrupted replacement'):
+        checkpoint.save(path, model, model.config, None)
+    assert path.read_bytes() == original
+    assert list(tmp_path.iterdir()) == [path]
+
 
 def test_config_grouping():
     assert group_config(DEFAULT_CONFIG) == {
@@ -112,5 +159,3 @@ def test_config_reject_malgrouped(tmp_path, contents, message):
 
     with pytest.raises(ValidationError, match = message):
         load_config(path)
-
-    

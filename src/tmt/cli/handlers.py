@@ -41,7 +41,7 @@ def handle_titans_multisession(args: argparse.Namespace, _: argparse.ArgumentPar
 
     validation.file_parent(Path(args.output))
     overrides = {
-        name: getattr(args, name) for name in ('seeds', 'pretrain_steps', 'batch_size', 'through_night')
+        name: getattr(args, name) for name in ('seeds', 'pretrain_steps', 'batch_size', 'through_night', 'arms')
         if getattr(args, name) is not None
     }
     mx.set_default_device(mx.cpu)

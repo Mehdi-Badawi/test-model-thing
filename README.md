@@ -109,6 +109,15 @@ Both Titans arms start with identical 32-dimensional models, including learned k
 
 Evaluation keeps slow parameters fixed. The reset arm zeros only `M` immediately before the query wrapper and preserves `S` and `prevkey`. The query can still write to `M`. The slow-only arm bypasses fast-memory reads throughout the query. The chatter test warms up a repeating two-token pattern, then interleaves the pattern with the facts. It pairs the learned gate with a zero-threshold override on the same model and reports fact and chatter surprise as the norm of the associative gradient before gating. The aggregates use sample standard deviation across seeds.
 
+Titans projects each layer's episode inputs in batches and advances the fast state in compiled eight-token chunks, with a shorter chunk for any remainder. Meta-training differentiates across chunk boundaries. The online language-model path still applies one optimizer update per token.
+
+For warmed CPU token throughput, compare with the episodic baseline.
+
+```bash
+git worktree add --detach ../titans-baseline 9ca1ced
+python scripts/benchmark_titans_throughput.py ../titans-baseline
+```
+
 ### Three-tier Titans wake-to-sleep consolidation
 
 ```bash
@@ -142,7 +151,7 @@ python -m tmt titans-multisession results.json
 python -m pytest -q -p no:cacheprovider
 ```
 
-The benchmark pairs seven arms over seeds 11, 22, and 33. Each seed starts from the same clipped Meta-Titans pretraining across both curricula and all arms. Session S1 arrives before night N1, S2 before N2, and so on. Each session presents 16 facts in four-fact episodes with 32 distractor tokens. Sleep students and morning probes start with fresh recurrent state and `M = 0`, with Titans reads and writes disabled. Each trained arm takes exactly 64 slow updates per night, with 32 query rows per update. Only slow weights carry from one night to the next, and each night starts a fresh AdamW schedule.
+The benchmark pairs eight arms over seeds 11, 22, and 33 by default. Each seed starts from the same clipped Meta-Titans pretraining across both curricula and all arms. Session S1 arrives before night N1, S2 before N2, and so on. Each session presents 16 facts in four-fact episodes with 32 distractor tokens. Sleep students and morning probes start with fresh recurrent state and `M = 0`, with Titans reads and writes disabled. Each trained arm takes exactly 64 slow updates per night, with 32 query rows per update. Only slow weights carry from one night to the next, and each night starts a fresh AdamW schedule.
 
 | Arm | Update targets |
 | --- | --- |
@@ -152,17 +161,18 @@ The benchmark pairs seven arms over seeds 11, 22, and 33. Each seed starts from 
 | Unrestricted Sleep KL | Cached live-Wake logits for current facts. |
 | Sleep KL + Prior Replay Anchor | Current live-Wake logits and frozen pre-night slow predictions on rotating historical queries. |
 | Scoped Entity-Embedding Sleep KL | Current live-Wake logits, with updates restricted to the current entity embedding rows. |
+| Scoped + Rolling-LwF Sleep KL | Scoped Sleep with 10% of the target probability mass on shared rows from frozen pre-night slow predictions on the same training queries. |
 | FormatControl | Hard labels from an independent format-matched session on N1, then S1 labels on N2–N4. |
 
 CE Replay and anchored Sleep KL use two current batches on N1. The historical replay stream subsequently rotates evenly across prior sessions. Historical hard labels include superseded assignments in the shared curriculum.
 
-The disjoint curriculum uses 64 unique entities. The shared curriculum keeps S1, S2, and S4 fixed and replaces eight S3 entities with S1 entities whose values all change. The starts of N1 and N2 are identical across curricula. Morning probes score every session seen so far with four wrapper pairs that appear only in those probes. The JSON includes four-choice accuracy and negative log-likelihood, the latest value per entity, and pre- and post-night scores for both versions of revised entities. Since the two versions use identical queries, the model can predict only one value for each query. The scoped arm checks exact full-vocabulary logit equality on untouched prior entities, and the report measures drift separately for revised entities.
+The disjoint curriculum uses 64 unique entities outside the pretraining entity set. The shared curriculum keeps S1, S2, and S4 fixed and replaces eight S3 entities with S1 entities whose values all change. The starts of N1 and N2 are identical across curricula. Morning probes score every session seen so far with four wrapper pairs that appear only in those probes. The JSON includes four-choice accuracy and negative log-likelihood, the latest value per entity, and pre- and post-night scores for both versions of revised entities. Since the two versions use identical queries, the model can predict only one value for each query. Both scoped arms check exact full-vocabulary logit equality on untouched prior entities, and the report measures drift separately for revised entities.
 
-To save after N1 and resume at N2, use the same seeds and pretraining settings in both invocations.
+To save after N1 and resume at N2, use the same arm selection, seeds, and pretraining settings in both invocations.
 
 ```bash
-python -m tmt titans-multisession night-1.json --checkpoint-dir runs/titans --through-night 1
-python -m tmt titans-multisession results.json --checkpoint-dir runs/titans --resume
+python -m tmt titans-multisession night-1.json --checkpoint-dir checkpoints --through-night 1
+python -m tmt titans-multisession results.json --checkpoint-dir checkpoints --through-night 2 --resume
 ```
 
 Each checkpoint atomically stores the arm's model, optimizer state, and metric history from its last completed night. An interrupted night reruns from that boundary.

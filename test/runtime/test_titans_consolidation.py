@@ -1,4 +1,4 @@
-﻿import random
+import random
 
 import mlx.core as mx
 from mlx.utils import tree_flatten
@@ -26,16 +26,17 @@ def test_frozen_wake_and_fresh_morning(model_init, model_snapshot, monkeypatch):
     for token in (64, 223):
         model.step(mx.array(token), frozen = True)
     before = model_snapshot(model)
-    original = model.blocks[0].transition
+    original = model.blocks[0].sequence
     incoming = []
 
     def record(x, state, **kwargs):
         incoming.append(state)
         return original(x, state, **kwargs)
 
-    monkeypatch.setattr(model.blocks[0], 'transition', record)
+    monkeypatch.setattr(model.blocks[0], 'sequence', record)
     scores = consolidation.wake(model, context, query)
-    live, reset = incoming[context.shape[1]], incoming[context.shape[1] + query.shape[1]]
+    fresh, live, reset = incoming
+    assert all(mx.all(value == 0).item() for value in fresh.values())
     assert mx.any(live['M'] != 0).item()
     assert mx.all(reset['M'] == 0).item()
     for name in ('S', 'prevkey'):

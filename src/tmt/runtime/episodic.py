@@ -34,6 +34,24 @@ def rollout(
     trace: list[list[Fields]] | None = None,
 ) -> tuple[mx.array, list[Fields]]:
     encoded = model.encoder(tokens)
+    if trace is None and fast and tokens.shape[1] and model.config['block'] == 'titans':
+        outputs = encoded
+        next_state = []
+        for block, fields in zip(model.blocks, state, strict = True):
+            if isinstance(block, TitansBlock):
+                outputs, fields = block.sequence(outputs, fields, detach = detach, ungated = ungated)
+            else:
+                # TMT0 reads the original embeddings alongside the Titans residual stream.
+                working = fields['states']
+                reads = []
+                for index in range(tokens.shape[1]):
+                    read, fields, _ = block.transition(outputs[:, index], working, encoded[:, index])
+                    working = mx.stop_gradient(fields['states']) if detach else fields['states']
+                    reads.append(read)
+                outputs, fields = mx.stack(reads, axis = 1), {'states': working}
+            next_state.append(fields)
+        return outputs, next_state
+
     outputs = []
     for index in range(tokens.shape[1]):
         x = enc = encoded[:, index]

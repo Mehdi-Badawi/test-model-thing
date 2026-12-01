@@ -1,4 +1,4 @@
-﻿"""A paired, synthetic benchmark for three-tier Titans consolidation."""
+"""A paired, synthetic benchmark for three-tier Titans consolidation."""
 
 from dataclasses import dataclass
 import random
@@ -138,6 +138,14 @@ def trial(source: Model, seed: int, steps: int) -> dict:
     rng = random.Random(seed + 90_000)
     prior = session(rng, SPLITS['development'][0])
     novel = session(rng, SPLITS['test'][0])
+    prior_ids = {key for key, _ in prior.facts}
+    novel_ids = {key for key, _ in novel.facts}
+    require(
+        len(prior_ids) == len(novel_ids) == FACTS_PER_NIGHT
+        and prior_ids.isdisjoint(novel_ids)
+        and (prior_ids | novel_ids).isdisjoint(SPLITS['train'][0]),
+        'prior and novel sessions must have disjoint entity IDs outside pretraining',
+    )
     wrappers = training_wrappers(seed + 100_000)
     eval_wrappers = tuple(pair for pair in MORNING_WRAPPERS for _ in range(FACTS_PER_NIGHT))
     old_probe, _ = presentations(prior, eval_wrappers)

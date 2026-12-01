@@ -1,6 +1,78 @@
 # Four-night Meta-Titans consolidation results
 
-The [four-night protocol](../README.md#four-night-meta-titans-consolidation) used seeds 11, 22, and 33, 192 clipped pretraining updates of 48 episodes per seed, and 64 slow updates per night for each trained arm. Wake-only used zero slow updates. Each accuracy cell is the mean ± sample standard deviation across seeds. Queries reuse the same facts across four held-out wrapper pairs. Four-choice chance is 25%.
+## Compiled Titans and Scoped + Rolling-LwF Sleep KL
+
+The compiled recurrence advances eight tokens at a time with exact-length remainders. Wake runs the fast recurrence alongside TMT0 working memory. Sleep and morning queries start with fresh state and keep Titans reads and writes disabled.
+
+Both scoped arms update only the current entity embedding rows for 64 steps per night. The rolling arm uses frozen pre-night slow predictions on the shared entities' training queries. On those rows the student matches a mixture of 90% live-Wake and 10% pre-night probabilities. This gives the same student gradient as the corresponding weighted KL terms. The anchor adds no replay rows or optimizer steps. Its weight was fixed before running the five seeds.
+
+```bash
+python -m tmt titans-multisession scoped-results.json --seeds 11 22 33 44 55 \
+  --arms sleep_kl_scoped sleep_kl_scoped_rolling_lwf
+```
+
+Morning evaluation uses four held-out wrapper pairs. The split audit covered all 46,080 pretraining episodes and 5,120 Wake/Sleep source rows in the paired comparison. The session entity IDs are disjoint from pretraining. The disjoint curriculum also checks that every session uses new entity IDs.
+
+### Five-seed morning accuracy
+
+N4 overall accuracy scores the latest value of each entity. The S3 revision columns score only the eight changed values. Those scores were identical at N3 and N4.
+
+| Seed | N4 disjoint, both (%) | N4 shared, scoped (%) | N4 shared, rolling (%) | S3 revised, scoped (%) | S3 revised, rolling (%) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 11 | 98.44 | 92.86 | 87.50 | 62.50 | 25.00 |
+| 22 | 98.44 | 91.07 | 89.29 | 50.00 | 37.50 |
+| 33 | 65.62 | 64.29 | 64.29 | 62.50 | 62.50 |
+| 44 | 92.19 | 85.71 | 85.71 | 62.50 | 62.50 |
+| 55 | 92.19 | 83.93 | 83.93 | 37.50 | 37.50 |
+| Mean ± SD | 89.38 ± 13.64 | 83.57 ± 11.39 | 82.14 ± 10.18 | 55.00 ± 11.18 | 45.00 ± 16.77 |
+
+The 10% rolling anchor lowered paired revised-value accuracy by 10.00 percentage points and N4 shared overall accuracy by 1.43 points. It fell below the original three-seed 58.33% revision result. The disjoint arms produced identical reports because no rows received an anchor. Every one of the 80 arm-nights used exactly 64 slow updates. All 60 applicable untouched-prior checks measured exactly 0.0 maximum absolute logit drift.
+
+### CPU wall time
+
+The timing compared the seven original arms on seed 11 under both curricula. It included clipped pretraining, all four nights, CLI startup, and JSON output. Checkpoint writes were disabled.
+
+```bash
+git worktree add --detach ../titans-multisession-baseline 9ed8bc6
+(cd ../titans-multisession-baseline && time env PYTHONPATH=src python -m tmt titans-multisession baseline.json --seeds 11)
+time env PYTHONPATH=src python -m tmt titans-multisession compiled.json --seeds 11 \
+  --arms wake_reset online ce_replay sleep_kl sleep_kl_anchor sleep_kl_scoped format_control
+```
+
+| Baseline | Compiled | Baseline / compiled |
+| ---: | ---: | ---: |
+| 70.76 s | 107.19 s | 0.6601× |
+
+A reversed-order repeat timed the benchmark function directly with the compiler cache populated. It showed the same direction under higher shared CPU load. Wall times varied between comparisons.
+
+| Phase | Baseline | Compiled | Baseline / compiled |
+| --- | ---: | ---: | ---: |
+| Clipped pretraining | 80.905 s | 102.087 s | 0.7925× |
+| Four nights | 144.705 s | 225.166 s | 0.6427× |
+| Total | 225.610 s | 327.253 s | 0.6894× |
+
+### Numerical and checkpoint verification
+
+The maximum absolute error against the original uncompiled recurrence was `4.76837158203e-7` across 825 compared tensors. The comparison included logits, recurrent state, loss, and gradients, with and without TMT0 working memory.
+
+Checkpoint tests reject non-finite runtime, model, and optimizer tensors on save and load. An injected replacement failure left the previous checkpoint intact and cleaned up the temporary file.
+
+With seed 11 and the default pretraining budget, a direct N2 run matched an N1 run followed by `--resume` through N2. The reports were byte-identical. All 816 saved tensors matched exactly and were finite across 16 checkpoints. All 16 saved fast matrices were zero.
+
+```bash
+python -m pytest -q -p no:cacheprovider
+```
+
+```text
+........................................................................ [ 39%]
+........................................................................ [ 79%]
+......................................                                   [100%]
+182 passed in 311.76s (0:05:11)
+```
+
+## Original uncompiled benchmark
+
+The original [four-night protocol](../README.md#four-night-meta-titans-consolidation) at `9ed8bc6` used seeds 11, 22, and 33, 192 clipped pretraining updates of 48 episodes per seed, and 64 slow updates per night for each trained arm. Wake-only used zero slow updates. Each accuracy cell is the mean ± sample standard deviation across seeds. Queries reuse the same facts across four held-out wrapper pairs. Four-choice chance is 25%.
 
 ## Morning accuracy by historical session (%)
 
@@ -167,9 +239,9 @@ python -m pytest -q -p no:cacheprovider
 ```
 
 ```bash
-python -m tmt titans-multisession direct.json --seeds 11 --through-night 2 --checkpoint-dir runs/direct
-python -m tmt titans-multisession night-1.json --seeds 11 --through-night 1 --checkpoint-dir runs/split
-python -m tmt titans-multisession resumed.json --seeds 11 --through-night 2 --checkpoint-dir runs/split --resume
+python -m tmt titans-multisession direct.json --seeds 11 --through-night 2 --checkpoint-dir direct-checkpoints
+python -m tmt titans-multisession night-1.json --seeds 11 --through-night 1 --checkpoint-dir split-checkpoints
+python -m tmt titans-multisession resumed.json --seeds 11 --through-night 2 --checkpoint-dir split-checkpoints --resume
 ```
 
 With seed 11 and the default pretraining budget, a direct N1–N2 CLI run matched an N1 run followed by `--resume` through N2. JSON reports matched byte for byte. All 714 model, optimizer, and runtime tensors matched exactly across 14 checkpoints. Every checkpointed fast matrix was zero. Tests instrumented the actual pretraining, Wake, Sleep, and morning paths to check wrapper isolation and fresh morning state. Rollback tests verified exact restoration after non-finite optimizer updates and rejected non-finite replay targets.

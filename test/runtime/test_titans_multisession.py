@@ -1,3 +1,4 @@
+from itertools import combinations
 from pathlib import Path
 
 import mlx.core as mx
@@ -12,11 +13,14 @@ from tmt.util.validation import ValidationError
 
 
 def test_shared_curriculum_revises_exactly_eight_values():
-    for seed in bench.SEEDS:
+    for seed in (11, 22, 33, 44, 55):
         streams = multi.sessions(seed)
         disjoint, shared = streams.values()
         assert disjoint[:2] == shared[:2] and disjoint[3] == shared[3]
-        assert len({key for records in disjoint for key, _ in records.facts}) == 64
+        entity_sets = [{key for key, _ in records.facts} for records in disjoint]
+        assert all(len(keys) == bench.FACTS_PER_NIGHT for keys in entity_sets)
+        assert all(left.isdisjoint(right) for left, right in combinations(entity_sets, 2))
+        assert all(keys.isdisjoint(bench.SPLITS['train'][0]) for keys in entity_sets)
         old, third = dict(shared[0].facts), dict(shared[2].facts)
         overlap = old.keys() & third.keys()
         assert len(overlap) == 8
@@ -36,7 +40,10 @@ def test_multisession_keeps_heldout_wrappers_in_fresh_morning_probes(monkeypatch
     rollout = episodic.rollout
     train_episode = titans_pretraining.episodic.train_episode_batch
     sleep_step = consolidation.sleep_step
-    calls = {'pretrain': 0, 'probe': 0, 'sleep': 0, 'wake': 0}
+    morning = consolidation.morning
+    first, _, third, _ = multi.sessions(11)['shared']
+    revised_ids = dict(first.facts).keys() & dict(third.facts).keys()
+    calls = {'pretrain': 0, 'probe': 0, 'sleep': 0, 'wake': 0, 'rolling_anchor': 0}
 
     def check_rollout(model, tokens, state, **options):
         rows = tokens.tolist()
@@ -70,17 +77,29 @@ def test_multisession_keeps_heldout_wrappers_in_fresh_morning_probes(monkeypatch
                 assert heldout.isdisjoint(batch.targets.tolist())
         return sleep_step(model, *batches, **options)
 
+    def check_morning(model, query):
+        if len(query) == len(revised_ids) and tuple(query[0, :2].tolist()) in bench.TRAIN_WRAPPERS:
+            calls['rolling_anchor'] += 1
+            assert model.optimizer.opt.step.item() == 0
+            assert {row[-1] for row in query.tolist()} == revised_ids
+            assert all(tuple(row[:2]) in bench.TRAIN_WRAPPERS for row in query.tolist())
+        return morning(model, query)
+
     monkeypatch.setattr(episodic, 'rollout', check_rollout)
     monkeypatch.setattr(episodic, 'train_episode_batch', check_pretrain)
     monkeypatch.setattr(consolidation, 'sleep_step', check_sleep)
+    monkeypatch.setattr(consolidation, 'morning', check_morning)
     report = multi.run((11,), pretrain_steps = 2, batch_size = 2)
-    assert calls == {'pretrain': 2, 'probe': 112, 'sleep': 96, 'wake': 256}
+    assert calls == {'pretrain': 2, 'probe': 128, 'sleep': 112, 'wake': 320, 'rolling_anchor': 8}
     for scenario in multi.SCENARIOS:
         arms = report['seeds']['11'][scenario]
         assert {arm: [row['updates'] for row in rows] for arm, rows in arms.items()} == {
             arm: [0 if arm == 'wake_reset' else 2] * 4 for arm in multi.ARMS
         }
-        assert [row['unchanged_prior_logit_drift'] for row in arms['sleep_kl_scoped']] == [None, 0.0, 0.0, 0.0]
+        for arm in multi.SCOPED_ARMS:
+            assert [row['unchanged_prior_logit_drift'] for row in arms[arm]] == [None, 0.0, 0.0, 0.0]
+        if scenario == 'disjoint':
+            assert arms[multi.SCOPED_ARMS[0]] == arms[multi.SCOPED_ARMS[1]]
     shared = report['seeds']['11']['shared']['sleep_kl_scoped']
     assert shared[2]['revision']['logit_drift'] > 0
     assert shared[3]['revision']['logit_drift'] == 0
@@ -104,6 +123,26 @@ def test_cli_entering_night_two_preserves_every_tensor_and_metric(tmp_path: Path
         assert left.keys() == right.keys()
         for tensor in left:
             assert mx.array_equal(left[tensor], right[tensor]).item(), (name, tensor)
+
+
+def test_rolling_lwf_mixes_probabilities_only_for_shared_rows(monkeypatch):
+    prior = bench.Session((((144, 220),),))
+    current = bench.Session((((145, 220), (144, 221)),))
+    queries = mx.array([[32, 33, 145], [32, 33, 144]])
+    live = mx.array([[0.1, -0.3], [0.5, 2.0]])
+    anchor = mx.array([[3.0, -1.0]])
+
+    def check_anchor(_model, query):
+        assert mx.array_equal(query, queries[1:]).item()
+        return anchor
+
+    monkeypatch.setattr(consolidation, 'morning', check_anchor)
+    (batch,) = multi._rolling_targets(None, (consolidation.ReplayBatch(queries, live),), current, (prior,))
+    assert mx.array_equal(batch.targets[0], live[0]).item()
+    assert mx.array_equal(live[1], mx.array([0.5, 2.0])).item()
+    expected = (1 - multi.ROLLING_ANCHOR_WEIGHT) * mx.softmax(live[1:], axis = -1)
+    expected += multi.ROLLING_ANCHOR_WEIGHT * mx.softmax(anchor, axis = -1)
+    assert mx.allclose(mx.softmax(batch.targets[1:], axis = -1), expected, atol = 1e-7, rtol = 0).item()
 
 
 def test_scoped_sleep_rolls_back_a_nonfinite_optimizer_moment(model_init, model_snapshot, monkeypatch):

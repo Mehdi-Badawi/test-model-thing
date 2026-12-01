@@ -221,6 +221,13 @@ def _runtime_fields(m: model.Model, tensors: dict[str, Any]) -> list[blocks.Fiel
         for index, block in enumerate(m.blocks)
     ]
 
+def _validate_finite(tensors: dict[str, Any]) -> None:
+    import mlx.core as mx
+
+    checks = mx.stack([mx.all(mx.isfinite(value)) for value in tensors.values()]).tolist()
+    for name, finite in zip(tensors, checks, strict = True):
+        validation.require(finite, f'checkpoint tensor is non-finite: {name}')
+
 def save(path: validation.FilePath, m: model.Model, config: blocks.Config, merges: tokenizers.Merges | None):
     import mlx.core as mx
 
@@ -235,6 +242,7 @@ def save(path: validation.FilePath, m: model.Model, config: blocks.Config, merge
     m.optimizer.opt.init(m.trainable_parameters())
     parameters.update(flatten(m.optimizer.opt.state, 'o'))
     m.optimizer.evaluate(m)
+    _validate_finite(parameters)
 
     path = Path(path)
     validation.file_parent(path)
@@ -287,6 +295,7 @@ def load(path: validation.FilePath) -> tuple[model.Model, blocks.Config]:
 
         m.update(unflatten(tensors, 'm'))
         m.restore(_runtime_fields(m, tensors))
+        _validate_finite(tensors)
         m.optimizer.opt.state = unflatten(tensors, 'o')
         m.optimizer.compiled = None
 
