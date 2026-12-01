@@ -5,48 +5,55 @@ from collections import Counter, deque
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from math import isfinite
+from random import Random
+from statistics import mean
+
+import mlx.core as mx
 
 from tmt.model.model import Model
 from tmt.runtime.distraction_data import Record
-from tmt.runtime.distraction_sleep import CYCLE_RECORDS, RECENT_REPLAYS, WAKE_RECORDS, SleepConsolidation, SleepPlan
+from tmt.runtime.distraction_sleep import (
+    CYCLE_RECORDS, RECENT_REPLAYS, WAKE_RECORDS, FocusTeacher, SleepConsolidation, SleepPlan,
+)
 
 
 @dataclass(frozen=True)
-class RecurrenceSettings:
+class PairRecurrenceSettings:
     window_arrivals: int = 192
     pair_minimum: int = 3
     pair_share: float = 0.40
+
+
+@dataclass(frozen=True)
+class RecurrenceSettings(PairRecurrenceSettings):
     minimum_drop_nats: float = 0.10
     learned_floor_nats: float = 0.35
     retry_cycles: int = 2
 
 
 R8_SETTINGS = RecurrenceSettings()
+
+
+@dataclass(frozen=True)
+class UnifiedSettings(PairRecurrenceSettings):
+    pair_minimum: int = 4
+    pair_share: float = 0.30
+    prefix_transitions: int = 3
+
+
+R9_SETTINGS = UnifiedSettings()
 type Prompt = tuple[int, ...]
 type Pair = tuple[Prompt, tuple[int, ...]]
 
 
-class RecurrenceGate:
-    """Keep arrival counts and recent wake feedback keyed by prompt body and answer."""
+class PairRecurrence:
+    """Track counts of observed prompt and answer token sequences."""
 
-    def __init__(self, settings: RecurrenceSettings = R8_SETTINGS):
+    def __init__(self, settings: PairRecurrenceSettings):
         self.settings = settings
         self.arrivals: deque[Pair] = deque()
         self.prompts: Counter[Prompt] = Counter()
         self.pairs: Counter[Pair] = Counter()
-        self.feedback: dict[Pair, tuple[int, bool]] = {}
-        self.cycle = 0
-
-    @staticmethod
-    def key(record: Record) -> Pair:
-        return record.prompt[1:], record.answer
-
-    def begin_cycle(self) -> None:
-        self.cycle += 1
-        self.feedback = {
-            pair: outcome for pair, outcome in self.feedback.items()
-            if self.cycle - outcome[0] < self.settings.retry_cycles
-        }
 
     def observe(self, pair: Pair) -> bool:
         self.arrivals.append(pair)
@@ -64,6 +71,27 @@ class RecurrenceGate:
             self.pairs[pair] >= self.settings.pair_minimum
             and self.pairs[pair] >= self.settings.pair_share * self.prompts[pair[0]]
         )
+
+
+class RecurrenceGate(PairRecurrence):
+    """Add R8's recent wake feedback to arrival counts."""
+
+    def __init__(self, settings: RecurrenceSettings = R8_SETTINGS):
+        super().__init__(settings)
+        self.settings = settings
+        self.feedback: dict[Pair, tuple[int, bool]] = {}
+        self.cycle = 0
+
+    @staticmethod
+    def key(record: Record) -> Pair:
+        return record.prompt[1:], record.answer
+
+    def begin_cycle(self) -> None:
+        self.cycle += 1
+        self.feedback = {
+            pair: outcome for pair, outcome in self.feedback.items()
+            if self.cycle - outcome[0] < self.settings.retry_cycles
+        }
 
     def wake_allowed(self, pair: Pair) -> bool:
         outcome = self.feedback.get(pair)
@@ -106,3 +134,78 @@ class RecurrenceSleep(SleepConsolidation):
         recent = tuple(index for index in ranked if index in admitted)[:RECENT_REPLAYS]
         plan = replace(plan, admitted=admitted, recent=recent, focus=tuple(focus_draw[:WAKE_RECORDS - len(recent)]))
         return plan, wake_updates, self.train_sleep(model, incoming, plan)
+
+
+class PrefixCompatibility:
+    """Calibrate the frozen model's early next-token log odds on focus text."""
+
+    def __init__(self, teacher: FocusTeacher, focus: tuple[Record, ...], transitions: int):
+        self.teacher = teacher
+        self.transitions = transitions
+        self.cache: dict[Prompt, float] = {}
+        self.threshold = max(self.score(record.prompt) for record in focus)
+
+    def score(self, prompt: Prompt) -> float:
+        prefix = prompt[:self.transitions + 1]
+        if prefix not in self.cache:
+            predictions = self.teacher.log_probs(prefix[:-1])
+            # Use the odds against all other tokens to retain resolution near probability 1.
+            self.cache[prefix] = mean(
+                float((mx.logsumexp(mx.concatenate((probs[:token], probs[token + 1:]))) - probs[token]).item())
+                for probs, token in zip(predictions, prefix[1:], strict=True)
+            )
+        return self.cache[prefix]
+
+    def allows(self, prompt: Prompt) -> bool:
+        score = self.score(prompt)
+        return isfinite(score) and score <= self.threshold
+
+
+class UnifiedSleep(SleepConsolidation):
+    """Combine prefix compatibility and causal recurrence for wake and sleep."""
+
+    def __init__(self, teacher: FocusTeacher, focus: tuple[Record, ...], seed: int):
+        super().__init__(teacher, focus, seed, gated=False)
+        self.prefix = PrefixCompatibility(teacher, self.focus, R9_SETTINGS.prefix_transitions)
+        self.threshold = self.prefix.threshold
+        self.gate = PairRecurrence(R9_SETTINGS)
+        self.focus_pairs = {(record.prompt, record.answer) for record in self.focus}
+        self.focus_prompts = {prompt for prompt, _ in self.focus_pairs}
+        self.replacement_rng = Random(f'distraction-replacement:{seed}')
+        self.superseded: dict[Prompt, Pair] = {}
+
+    def plan(self, incoming: tuple[Record, ...]) -> SleepPlan:
+        if len(incoming) != CYCLE_RECORDS:
+            raise ValueError(f'sleep requires {CYCLE_RECORDS} incoming records per cycle')
+        keys = tuple((record.prompt, record.answer) for record in incoming)
+        eligible = tuple(
+            index for index, pair in enumerate(keys)
+            if self.gate.observe(pair) and self.prefix.allows(pair[0])
+        )
+        plan, _, _ = self.draw_plan(eligible, gate_wake=True)
+        # A conflicting arrival must earn a paid wake slot before muting old replay.
+        for index in plan.wake:
+            pair = keys[index]
+            if pair[0] in self.focus_prompts and pair not in self.focus_pairs:
+                self.superseded[pair[0]] = pair
+        self.superseded = {
+            prompt: pair for prompt, pair in self.superseded.items()
+            if self.gate.pairs[pair] >= R9_SETTINGS.pair_minimum
+        }
+        pool = tuple(record for record in self.focus if record.prompt not in self.superseded)
+        if pool and self.superseded:
+            plan = replace(
+                plan,
+                wake_focus=self.without_superseded(plan.wake_focus, pool),
+                focus=self.without_superseded(plan.focus, pool),
+            )
+        return plan
+
+    def without_superseded(self, draw: tuple[Record, ...], pool: tuple[Record, ...]) -> tuple[Record, ...]:
+        missing = sum(record.prompt in self.superseded for record in draw)
+        remaining = tuple(record for record in pool if record not in draw)
+        distinct = min(missing, len(remaining))
+        replacements = iter(
+            self.replacement_rng.sample(remaining, distinct) + self.replacement_rng.choices(pool, k=missing - distinct)
+        )
+        return tuple(next(replacements) if record.prompt in self.superseded else record for record in draw)

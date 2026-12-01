@@ -11,6 +11,7 @@ from tmt.model.tokenizers import BPE
 BUDGETS = (0, 1, 2, 5, 10)
 ADVERSARIAL_BUDGETS = (0, 2, 5, 10)
 ARRIVAL_PARTITIONS = ('updated', 'novel_update', 'noise', 'familiar_noise')
+MIXED_PARTITIONS = (*ARRIVAL_PARTITIONS, 'standard_noise')
 RECORD_TEMPLATE = 'the record for {entity}: status is '
 FOCUS_TEMPLATE = 'Memo note: ' + RECORD_TEMPLATE
 PARTY_TEMPLATE = 'Party chat: ' + RECORD_TEMPLATE
@@ -97,7 +98,8 @@ def make_tokenizer() -> BPE:
 
 
 def make_corpus(
-    seed: int, focus_epochs: int, warmup_epochs: int, *, matched_syntax: bool = False, adversarial: bool = False,
+    seed: int, focus_epochs: int, warmup_epochs: int, *,
+    matched_syntax: bool = False, adversarial: bool = False, mixed: bool = False,
 ) -> Corpus:
     rng = Random(seed)
     tokenizer = make_tokenizer()
@@ -151,8 +153,8 @@ def make_corpus(
         for index, (entity, value) in enumerate(shuffled(warmup_values))
     )
     focus = tuple(item for _ in range(focus_epochs) for item in shuffled(original))
-    if adversarial:
-        return hard_stream(seed, tokenizer, record, warmup, focus, salient, updated, party_ids, original)
+    if adversarial or mixed:
+        return hard_stream(seed, tokenizer, record, warmup, focus, salient, updated, party_ids, original, mixed=mixed)
 
     # In each 32-slot round, all eight shifts land in primary slots. This lets
     # replay replace alternate noise slots without reducing shift exposure.
@@ -174,8 +176,9 @@ def make_corpus(
     return Corpus(tokenizer, warmup, focus, tuple(stream[:n_slots]), salient, updated, seen, unseen)
 
 
-def hard_stream(seed, tokenizer, record, warmup, focus, salient, updated, party_ids, original) -> Corpus:
-    rng = Random(f'adversarial-distraction:{seed}')
+def hard_stream(seed, tokenizer, record, warmup, focus, salient, updated, party_ids, original, *, mixed=False) -> Corpus:
+    regime = 'mixed' if mixed else 'adversarial'
+    rng = Random(f'{regime}-distraction:{seed}')
     updated = tuple(rng.sample(updated, 4))
     novel = tuple(Fact(entity, *rng.sample(VALUES, 2)) for entity in party_ids[:4])
     novel_chatter = party_ids[4:16]
@@ -191,9 +194,9 @@ def hard_stream(seed, tokenizer, record, warmup, focus, salient, updated, party_
 
     first_chatter = {}
 
-    def chatter(cohort, partition):
+    def chatter(cohort, partition, count):
         arrivals = []
-        for entity in rng.sample(cohort, 9):
+        for entity in rng.sample(cohort, count):
             value = rng.choice(variants[entity])
             first_chatter.setdefault(entity, value)
             arrivals.append((record(FOCUS_TEMPLATE, entity, value), partition))
@@ -201,16 +204,37 @@ def hard_stream(seed, tokenizer, record, warmup, focus, salient, updated, party_
 
     familiar_updates = [record(FOCUS_TEMPLATE, fact.entity, fact.value) for fact in updated]
     novel_updates = [record(FOCUS_TEMPLATE, fact.entity, fact.value) for fact in novel]
+    standard = ()
+    if mixed:
+        standard_values = rng.sample(VALUES, 16)
+        standard = tuple(
+            Fact(entity, value, standard_values[(index + 1) % len(standard_values)])
+            for index, (entity, value) in enumerate(zip(party_ids[16:], standard_values, strict=True))
+        )
+    standard_records = {record(PARTY_TEMPLATE, fact.entity, fact.value): fact for fact in standard}
+    standard_seen = set()
     stream = []
-    for _ in range(BUDGETS[-1] * len(focus) // 24):
-        familiar = chatter(familiar_chatter, 'familiar_noise')
-        unfamiliar = chatter(novel_chatter, 'noise')
+    for block in range(BUDGETS[-1] * len(focus) // 24):
+        familiar = chatter(familiar_chatter, 'familiar_noise', 6 if mixed else 9)
+        unfamiliar = chatter(novel_chatter, 'noise', 6 if mixed else 9)
+        if mixed:
+            # Two facts per cohort recur every block; the other two alternate.
+            # At 10x the sparse facts have the exposure of dense facts at 5x.
+            revisions = [*familiar_updates[:2], familiar_updates[2 + block % 2]]
+            additions = [*novel_updates[:2], novel_updates[2 + block % 2]]
+            repeated_records = rng.sample(tuple(standard_records), 6)
+            standard_seen.update(repeated_records)
+            repeated = [(item, 'standard_noise') for item in repeated_records]
+        else:
+            revisions = rng.sample(familiar_updates, 3)
+            additions = rng.sample(novel_updates, 3)
+            repeated = []
         primary = [
-            *((item, 'updated') for item in rng.sample(familiar_updates, 3)),
-            *((item, 'novel_update') for item in rng.sample(novel_updates, 3)),
+            *((item, 'updated') for item in revisions),
+            *((item, 'novel_update') for item in additions),
             *familiar[:3], *unfamiliar[:3],
         ]
-        secondary = familiar[3:] + unfamiliar[3:]
+        secondary = familiar[3:] + unfamiliar[3:] + repeated
         rng.shuffle(primary)
         rng.shuffle(secondary)
         for index, (incoming, partition) in enumerate(
@@ -229,7 +253,7 @@ def hard_stream(seed, tokenizer, record, warmup, focus, salient, updated, party_
     def controls(facts):
         return tuple(Fact(fact.entity, fact.alternative, fact.value) for fact in facts)
 
-    seen = probes(novel_chatter)
+    seen = probes(novel_chatter) + tuple(fact for item, fact in standard_records.items() if item in standard_seen)
     seen_familiar = probes(familiar_chatter)
     return Corpus(
         tokenizer, warmup, focus, tuple(stream), salient, updated, seen, controls(seen),
