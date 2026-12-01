@@ -88,6 +88,7 @@ class ProseCorpus:
     focus: tuple[Record, ...]
     panels: dict[str, tuple[Fact, ...]]
     stream: tuple[Slot, ...]
+    revisions: tuple[int | None, ...] = ()
 
 
 def make_prose_corpus(seed: int, regime: str, warmup_epochs: int, *, stream: bool = True) -> ProseCorpus:
@@ -139,9 +140,9 @@ def make_prose_corpus(seed: int, regime: str, warmup_epochs: int, *, stream: boo
             familiar_index, novel_index = (order[index] for order in orders)
             edit = panels['revised'][familiar_index]
             addition = novel[novel_index]
-            for fact, partition, count in zip(
+            for fact, partition, count, revision in zip(
                 (edit, addition, novel_chatter[novel_index], familiar_chatter[familiar_index]),
-                ARRIVAL_PARTITIONS, counts, strict=True,
+                ARRIVAL_PARTITIONS, counts, (1, 1, None, None), strict=True,
             ):
                 noisy = partition in ('familiar_noise', 'noise')
                 template = CHATTER if noisy and regime == 'standard' else FOCUS
@@ -155,11 +156,12 @@ def make_prose_corpus(seed: int, regime: str, warmup_epochs: int, *, stream: boo
                     values = (fact.value, *draws) if keep_first else tuple(draws)
                 for value in values:
                     control = neutral_rng.choice(neutral)
-                    batch.append(Slot(
+                    batch.append((Slot(
                         prose_record(template, fact.entity, value), partition,
                         prose_record(template, control.entity, neutral_rng.choice(VALUES)),
-                    ))
+                    ), revision))
                 if noisy:
                     visits[fact.entity] += 1
         evidence.extend(order_rng.sample(batch, len(batch)))
-    return ProseCorpus(warmup, focus, panels, tuple(evidence))
+    arrivals, revisions = zip(*evidence, strict=True)
+    return ProseCorpus(warmup, focus, panels, arrivals, revisions)

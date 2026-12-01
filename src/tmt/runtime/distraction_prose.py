@@ -136,6 +136,19 @@ def train_cycle(model, scheduler, slots: tuple[Slot, ...], audit):
 
 def check_label_invariance(arm, seed, settings, state, teacher, corpus):
     slots = corpus.stream[:SCHEDULER_AUDIT_CYCLES * CYCLE_RECORDS]
+
+    def schedule(model, stream):
+        scheduler = make_scheduler(arm, teacher, corpus.focus, seed)
+        audit = SleepAudit(ARRIVAL_PARTITIONS)
+        return tuple(
+            train_cycle(model, scheduler, stream[index:index + CYCLE_RECORDS], audit)
+            for index in range(0, len(stream), CYCLE_RECORDS)
+        )
+
+    return check_stream_invariance(arm, seed, settings, state, slots, schedule)
+
+
+def check_stream_invariance(arm, seed, settings, state, slots, schedule):
     labels = [slot.partition for slot in slots]
     shuffled = Random(f'prose-label-audit:{seed}').sample(labels, len(labels))
     if labels == shuffled:
@@ -145,12 +158,7 @@ def check_label_invariance(arm, seed, settings, state, teacher, corpus):
     def execute(stream):
         model = new_prose_model(seed, settings)
         state.restore(model)
-        scheduler = make_scheduler(arm, teacher, corpus.focus, seed)
-        audit = SleepAudit(ARRIVAL_PARTITIONS)
-        trace = tuple(
-            train_cycle(model, scheduler, stream[index:index + CYCLE_RECORDS], audit)
-            for index in range(0, len(stream), CYCLE_RECORDS)
-        )
+        trace = schedule(model, stream)
         snapshot = ModelState.capture(model)
         return trace, tree_flatten((snapshot.parameters, snapshot.optimizer, snapshot.runtime))
 
@@ -161,7 +169,7 @@ def check_label_invariance(arm, seed, settings, state, teacher, corpus):
         for (name, value), (other_name, other_value) in zip(original_state, relabeled_state, strict=True)
     ):
         raise RuntimeError(f'{arm} schedule or model state changed after shuffling partition labels')
-    return {'cycles': SCHEDULER_AUDIT_CYCLES, 'changed_labels': sum(a != b for a, b in zip(labels, shuffled, strict=True))}
+    return {'cycles': len(slots) // CYCLE_RECORDS, 'changed_labels': sum(a != b for a, b in zip(labels, shuffled, strict=True))}
 
 
 def evaluate_panels(model, corpus, regime):
