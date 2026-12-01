@@ -215,14 +215,24 @@ def unflatten(tensors: dict[str, Any], key: str) -> Any:
 
 # save load
 
+def _runtime_fields(m: model.Model, tensors: dict[str, Any]) -> list[blocks.Fields]:
+    return [
+        {name: tensors[f'm.blocks.{index}.{name}'] for name in block.fields()}
+        for index, block in enumerate(m.blocks)
+    ]
+
 def save(path: validation.FilePath, m: model.Model, config: blocks.Config, merges: tokenizers.Merges | None):
     import mlx.core as mx
 
     validate_config(config)
     meta = dump_headers(config, merges)
 
-    m.optimizer.opt.init(m.trainable_parameters())
     parameters = flatten(m.parameters(), 'm')
+    for block, fields in zip(m.blocks, _runtime_fields(m, parameters)):
+        block.validate(block.fields(), fields)
+        block.validate_runtime(fields)
+
+    m.optimizer.opt.init(m.trainable_parameters())
     parameters.update(flatten(m.optimizer.opt.state, 'o'))
     m.optimizer.evaluate(m)
 
@@ -275,13 +285,8 @@ def load(path: validation.FilePath) -> tuple[model.Model, blocks.Config]:
             else:
                 validation.array_match(tensors[key], value, f'checkpoint tensors: {key}')
 
-        runtime = [
-            {name: tensors[f'm.blocks.{index}.{name}'] for name in block.fields()}
-            for index, block in enumerate(m.blocks)
-        ]
-
         m.update(unflatten(tensors, 'm'))
-        m.restore(runtime)
+        m.restore(_runtime_fields(m, tensors))
         m.optimizer.opt.state = unflatten(tensors, 'o')
         m.optimizer.compiled = None
 

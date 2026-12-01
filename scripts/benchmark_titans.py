@@ -1,4 +1,11 @@
-"""Run a seed-paired CPU comparison on synthetic byte associations."""
+"""Compare synthetic byte associations with a held-out query wrapper.
+
+Shift trains both slow weights and recurrent state. Its live accuracy cannot
+attribute learning to either component on its own. The reset-M probe removes
+the stored matrix before each query, holding the incoming S, prevkey, slow
+weights, and query tokens fixed. The query may still write to M. The slow-only
+probe holds the entire fast read at zero, including query-local writes.
+"""
 
 import json
 import random
@@ -53,15 +60,30 @@ def train(model: Model, records: list[Record]) -> dict[str, float]:
     return {'updates': len(tokens), 'wall_s': elapsed, 'tokens_per_s': len(tokens) / elapsed}
 
 
-def probe(model: Model, keys: Facts) -> dict[int, list[float]]:
+def probe_arms(model: Model, keys: Facts) -> dict[str, dict[int, list[float]]]:
     saved = model.snapshot()
-    scores = {}
-    for key in keys:
+    states = {'live': saved}
+    if model.config['block'] == 'titans':
+        states['reset_M'] = [{**fields, 'M': mx.zeros_like(fields['M'])} for fields in saved]
+    choices = mx.array(VALUES)
+    scores = {arm: {} for arm in states}
+    try:
+        for arm, snapshot in states.items():
+            for key in keys:
+                model.restore(snapshot)
+                model.step(mx.array(PROBE), frozen = True)
+                _, (logits, _) = model.step(mx.array(key))
+                scores[arm][key] = logits[choices].tolist()
+
+        if 'reset_M' in states:
+            # With every Titans memory read held at zero, its residual stack is
+            # exactly the encoder output. The query wrapper has no fast path.
+            scores['slow_only'] = {
+                key: model.decoder(model.encoder(mx.array(key)))[0][choices].tolist()
+                for key in keys
+            }
+    finally:
         model.restore(saved)
-        model.step(mx.array(PROBE), frozen = True)
-        _, (logits, _) = model.step(mx.array(key))
-        scores[key] = logits[mx.array(VALUES)].tolist()
-    model.restore(saved)
     return scores
 
 
@@ -72,26 +94,60 @@ def accuracy(scores: dict[int, list[float]], expected: Facts) -> float:
     )
 
 
-def episodic_recall(model: Model, seed: int) -> dict[str, float]:
+def accuracy_arms(model: Model, mapping: Facts) -> dict[str, float]:
+    return {arm: accuracy(scores, mapping) for arm, scores in probe_arms(model, mapping).items()}
+
+
+def episodic_recall(model: Model, seed: int) -> dict:
     """Present unseen associations with frozen slow weights, then query with no labels."""
     rng = random.Random(seed)
     saved = model.snapshot()
     before, after = [], []
-    for _ in range(16):
-        model.reset()
-        mapping = dict(zip(rng.sample(range(160, 192), 4), rng.sample(VALUES, 4)))
-        before.append(accuracy(probe(model, mapping), mapping))
-        records = schedule(rng.randrange(2 ** 32), mapping, (128, 129), 2)
-        for record in records:
-            for token in record:
-                model.step(mx.array(token), frozen = True)
-        after.append(accuracy(probe(model, mapping), mapping))
-    model.restore(saved)
-    return {'before_pct': mean(before), 'after_pct': mean(after), 'gain_pp': mean(after) - mean(before)}
+    try:
+        for _ in range(16):
+            model.reset()
+            mapping = dict(zip(rng.sample(range(160, 192), 4), rng.sample(VALUES, 4)))
+            before.append(accuracy_arms(model, mapping))
+            records = schedule(rng.randrange(2 ** 32), mapping, (128, 129), 2)
+            for record in records:
+                for token in record:
+                    model.step(mx.array(token), frozen = True)
+            after.append(accuracy_arms(model, mapping))
+    finally:
+        model.restore(saved)
+    arms = {}
+    for arm in before[0]:
+        baseline = mean(row[arm] for row in before)
+        supported = mean(row[arm] for row in after)
+        arms[arm] = {'before_pct': baseline, 'after_pct': supported, 'gain_pp': supported - baseline}
+    if 'reset_M' in arms:
+        arms['live_minus_reset_M_pp'] = mean(row['live'] - row['reset_M'] for row in after)
+    return arms
 
 
 def margin(scores: dict[int, list[float]], key: int, new: Facts, old: Facts) -> float:
     return scores[key][VALUES.index(new[key])] - scores[key][VALUES.index(old[key])]
+
+
+def shift_metrics(before, after, cohorts: dict[str, Facts], old: Facts, eligible: list[int]) -> dict:
+    before_pct = {name: accuracy(before, truth) for name, truth in cohorts.items()}
+    after_pct = {name: accuracy(after, truth) for name, truth in cohorts.items()}
+    reversals = sum(margin(after, key, cohorts['changed'], old) > 0 for key in eligible)
+    return {
+        'before_pct': before_pct, 'after_pct': after_pct,
+        'new_gain_pp': after_pct['new'] - before_pct['new'],
+        'changed_gain_pp': after_pct['changed'] - before_pct['changed'],
+        'unchanged_forgetting_pp': before_pct['unchanged'] - after_pct['unchanged'],
+        'obsolete_reversed': reversals, 'obsolete_eligible': len(eligible),
+        'obsolete_reversal_pct': 100 * reversals / len(eligible) if eligible else None,
+    }
+
+
+def differences(left: dict, right: dict, keys: tuple[str, ...]) -> dict:
+    return {
+        key: left[key] - right[key] if left[key] is not None and right[key] is not None else None
+        for key in keys
+    }
 
 
 def run(block: str, seed: int) -> dict:
@@ -114,40 +170,39 @@ def run(block: str, seed: int) -> dict:
     warmup = train(model, base)
     recall = episodic_recall(model, seed + 3)
     probes = unchanged | new | changed
-    before = probe(model, probes)
-    eligible = [key for key in changed if margin(before, key, changed, old) < 0]
-    arms = {}
+    cohorts = {'new': new, 'changed': changed, 'unchanged': unchanged}
+    before = probe_arms(model, probes)
+    eligible = [key for key in changed if margin(before['live'], key, changed, old) < 0]
+    training = {}
+    evaluation = {arm: {} for arm in before}
     with TemporaryDirectory(prefix = 'tmt-titans-') as directory:
         path = Path(directory) / 'warm.safetensors'
         checkpoint.save(path, model, config, model.tokenizer.mergelist())
-        for name, records in (('Shift', shift), ('FormatControl', control)):
+        for phase, records in (('Shift', shift), ('FormatControl', control)):
             worker, _ = checkpoint.load(path)
-            timing = train(worker, records)
-            after = probe(worker, probes)
-            reversals = sum(margin(after, key, changed, old) > 0 for key in eligible)
-            arms[name] = {
-                **timing,
-                'new_after_pct': accuracy(after, new),
-                'changed_after_pct': accuracy(after, changed),
-                'unchanged_after_pct': accuracy(after, unchanged),
-                'new_gain_pp': accuracy(after, new) - accuracy(before, new),
-                'changed_gain_pp': accuracy(after, changed) - accuracy(before, changed),
-                'unchanged_forgetting_pp': accuracy(before, unchanged) - accuracy(after, unchanged),
-                'obsolete_reversed': reversals,
-                'obsolete_eligible': len(eligible),
-                'obsolete_reversal_pct': 100 * reversals / len(eligible) if eligible else None,
-            }
-    delta = {
-        key: arms['Shift'][key] - arms['FormatControl'][key]
-        for key in ('new_gain_pp', 'changed_gain_pp', 'unchanged_forgetting_pp', 'obsolete_reversed')
-    }
-    return {
+            training[phase] = train(worker, records)
+            for arm, after in probe_arms(worker, probes).items():
+                evaluation[arm][phase] = shift_metrics(before[arm], after, cohorts, old, eligible)
+
+    for phases in evaluation.values():
+        phases['FormatControl_delta'] = differences(phases['Shift'], phases['FormatControl'], (
+            'new_gain_pp', 'changed_gain_pp', 'unchanged_forgetting_pp', 'obsolete_reversed', 'obsolete_reversal_pct',
+        ))
+    result = {
         'seed': seed, 'parameters': model.count(), 'warmup': warmup, 'recall': recall,
-        'before_pct': {name: accuracy(before, truth) for name, truth in (
-            ('new', new), ('changed', changed), ('unchanged', unchanged),
-        )},
-        **arms, 'FormatControl_delta': delta,
+        'training': training, 'evaluation': evaluation,
     }
+    if 'reset_M' in evaluation:
+        result['live_minus_reset_M_pp'] = {
+            phase: {
+                stage: differences(evaluation['live'][phase][stage], evaluation['reset_M'][phase][stage], (
+                    'new', 'changed', 'unchanged',
+                ))
+                for stage in ('before_pct', 'after_pct')
+            }
+            for phase in training
+        }
+    return result
 
 
 def summarize(rows: list[dict]) -> dict:
@@ -169,7 +224,38 @@ def summarize(rows: list[dict]) -> dict:
 def main() -> None:
     mx.set_default_device(mx.cpu)
     runs = {block: [run(block, seed) for seed in SEEDS] for block in ('tmt0', 'titans')}
-    print(json.dumps({'runs': runs, 'summary': {block: summarize(rows) for block, rows in runs.items()}}, indent = 2))
+    overhead = []
+    for tmt0, titans in zip(runs['tmt0'], runs['titans'], strict = True):
+        tmt0_timing = {'warmup': tmt0['warmup'], **tmt0['training']}
+        titans_timing = {'warmup': titans['warmup'], **titans['training']}
+        paired = {}
+        for phase, baseline in tmt0_timing.items():
+            candidate = titans_timing[phase]
+            paired[phase] = {
+                'wall_s_delta': candidate['wall_s'] - baseline['wall_s'],
+                'wall_s_delta_pct': 100 * (candidate['wall_s'] / baseline['wall_s'] - 1),
+                'tokens_per_s_delta_pct': 100 * (candidate['tokens_per_s'] / baseline['tokens_per_s'] - 1),
+            }
+        overhead.append(paired)
+    report = {
+        'protocol': {
+            'seeds': SEEDS,
+            'loss': 'ceonly (both blocks)',
+            'four_choice_chance_pct': 100 / len(VALUES),
+            'query_format': 'Held-out wrapper byte. Shift probes test memorization of exposed facts.',
+            'live': 'Shift/FormatControl update slow weights and runtime state. Episodic support updates runtime only.',
+            'reset_M': 'Only the incoming stored M is zeroed before each query. S, prevkey, and slow weights are shared.',
+            'slow_only': 'Titans memory reads are held at zero through every layer, including query-local writes.',
+            'forgetting': 'Raw unchanged before minus after. A 100% baseline leaves no room to improve.',
+            'FormatControl': 'Same schedule, wrapper and value bytes. Replays unchanged and original facts.',
+            'reversal': 'Fraction of facts that favored the obsolete value in the live pre-shift probe and favor the replacement after.',
+            'timing': 'Training only, including optimizer startup. All eval variants reuse the same trained model.',
+        },
+        'runs': runs,
+        'summary': {block: summarize(rows) for block, rows in runs.items()},
+        'titans_training_overhead_vs_tmt0': summarize(overhead),
+    }
+    print(json.dumps(report, indent = 2))
 
 
 if __name__ == '__main__':

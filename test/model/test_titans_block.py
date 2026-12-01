@@ -74,6 +74,25 @@ def test_titans_checkpoint_resume(tmp_path, model_init, model_snapshot):
     assert model_snapshot(restored) == model_snapshot(model)
 
 
+@pytest.mark.parametrize('invalid', [float('nan'), float('inf')], ids = ['nan', 'inf'])
+def test_titans_save_rejects_invalid_memory(tmp_path, model_init, model_snapshot, invalid):
+    model = model_init({'block': 'titans'})
+    path = tmp_path / 'valid.safetensors'
+    checkpoint.save(path, model, model.config, model.tokenizer.mergelist())
+    original = model_snapshot(model)
+    block = model.blocks[0]
+    fields = block.snapshot()
+    fields['M'] = fields['M'].at[0, 0].add(invalid)
+    block.commit(fields, {})
+
+    for destination in (path, tmp_path / 'new.safetensors'):
+        with pytest.raises(ValidationError, match = 'titans M is non-finite'):
+            checkpoint.save(destination, model, model.config, model.tokenizer.mergelist())
+    assert list(tmp_path.iterdir()) == [path]
+    restored, _ = checkpoint.load(path)
+    assert model_snapshot(restored) == original
+
+
 @pytest.mark.parametrize('threshold', [-0.01, 1.01, float('nan'), True])
 def test_titans_invalid_threshold(model_settings, threshold):
     with pytest.raises(ValidationError, match = 'titans_surprise_threshold'):

@@ -291,7 +291,10 @@ class TitansBlock(Block):
     def validate_runtime(self, fields: Fields) -> None:
         for name, bound in (('M', self._memory_bound), ('S', 1.0), ('prevkey', 1.0)):
             norm_sq = mx.sum(mx.square(fields[name])).item()
-            validation.require(norm_sq <= (bound * 1.00001) ** 2, f'titans {name} exceeds its norm bound')
+            validation.require(
+                norm_sq <= (bound * 1.00001) ** 2,
+                f'titans {name} is non-finite or exceeds its norm bound'
+            )
 
     def restore(self, fields: Fields) -> None:
         self.validate(self.fields(), fields)
@@ -323,7 +326,8 @@ class TitansBlock(Block):
             surprise_sq = mx.sum(mx.square(gradient))
             gate = surprise_sq / (surprise_sq + self._threshold_sq)
 
-        # Keep a small forget floor and suppress residual momentum on familiar inputs.
+        # Alpha is the forget rate, eta the surprise step size, and theta the
+        # fraction of old momentum retained. Familiar inputs suppress the update.
         alpha = 1e-6 + 0.002 * alpha * gate
         momentum = self._bound(gate * (0.5 * theta * self.S - 0.5 * eta * gradient), 1.0)
         memory = self._bound((1.0 - alpha) * self.M + momentum, self._memory_bound)
