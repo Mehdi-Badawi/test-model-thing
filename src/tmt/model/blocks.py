@@ -191,9 +191,12 @@ class TMT0Block(Block):
     def features(self, x: mx.array) -> mx.array: return self.states
 
     def __call__(self, inputs: Fields, probe: mx.array) -> FwdOutput:
+        return self.transition(inputs['x'], self.states, inputs['enc'], probe)
+
+    def transition(self, x: mx.array, state: mx.array, enc: mx.array, probe: mx.array | float = 0.0) -> FwdOutput:
         decay = mx.sigmoid(self.decay)
-        state = (decay * self.states) + inputs['enc'] + probe
-        pred = inputs['x'] + self.silu(self.weights(self.norm(state)))
+        state = (decay * state) + enc + probe
+        pred = x + self.silu(self.weights(self.norm(state)))
 
         return pred, {'states': state}, {'decay': decay}
 
@@ -264,11 +267,14 @@ class TitansBlock(Block):
 
     @staticmethod
     def validate_config(config: Config) -> None:
+        learned = config.get('titans_learned_memory', False)
+        validation.require(type(learned) is bool, 'titans_learned_memory must be a bool')
         threshold = config.get('titans_surprise_threshold', 0.05)
         validation.require(
             type(threshold) in (int, float) and 0.0 <= threshold <= 1.0,
             'titans_surprise_threshold must be a number in [0, 1]'
         )
+        validation.require(not learned or threshold > 0, 'learned Titans memory requires a positive initial threshold')
 
     def __init__(self, config: Config, aux: Config) -> None:
         super().__init__(config, aux)
@@ -284,15 +290,24 @@ class TitansBlock(Block):
 
         self.key = nn.Linear(dim, dim, bias = False)
         self.gates = nn.Linear(dim, 3)
+        self._learned_memory = config.get('titans_learned_memory', False)
+        if self._learned_memory:
+            self.query = nn.Linear(dim, dim, bias = False)
+            self.query.weight = mx.array(self.key.weight)
+            self.value = nn.Linear(dim, dim, bias = False)
+            self.value.weight = mx.eye(dim)
+            self.log_threshold = mx.array(math.log(threshold))
+            self.log_sharpness = mx.array(math.log(2.0))
 
     @property
     def statefields(self) -> FieldNames: return ('M', 'S', 'prevkey')
 
     def validate_runtime(self, fields: Fields) -> None:
         for name, bound in (('M', self._memory_bound), ('S', 1.0), ('prevkey', 1.0)):
-            norm_sq = mx.sum(mx.square(fields[name])).item()
+            axes = -1 if name == 'prevkey' else (-2, -1)
+            norm_sq = mx.sum(mx.square(fields[name]), axis = axes)
             validation.require(
-                norm_sq <= (bound * 1.00001) ** 2,
+                mx.all(norm_sq <= (bound * 1.00001) ** 2).item(),
                 f'titans {name} is non-finite or exceeds its norm bound'
             )
 
@@ -303,36 +318,59 @@ class TitansBlock(Block):
 
     @staticmethod
     def _unit(vector: mx.array) -> mx.array:
-        return vector * mx.rsqrt(mx.sum(mx.square(vector)) + 1e-6)
+        return vector * mx.rsqrt(mx.sum(mx.square(vector), axis = -1, keepdims = True) + 1e-6)
 
     @staticmethod
     def _bound(matrix: mx.array, limit: float) -> mx.array:
         # A Frobenius cap also bounds the spectral norm, without an SVD per token.
-        return matrix * mx.rsqrt(mx.maximum(1.0, mx.sum(mx.square(matrix)) / (limit ** 2)))
+        norm_sq = mx.sum(mx.square(matrix), axis = (-2, -1), keepdims = True)
+        return matrix * mx.rsqrt(mx.maximum(1.0, norm_sq / (limit ** 2)))
 
     def __call__(self, inputs: Fields, probe: mx.array) -> FwdOutput:
-        x = inputs['x']
+        x, state, _ = self.transition(inputs['x'], {'M': self.M, 'S': self.S, 'prevkey': self.prevkey})
+        return x, state, {}
+
+    def transition(self, x: mx.array, state: Fields, *, ungated: bool = False) -> FwdOutput:
+        """Advance one token with explicit state and optional leading batch axes."""
         x32 = x.astype(mx.float32)
         key = self._unit(self.key(x32))
         value = self._unit(x32)
-        alpha, eta, theta = mx.sigmoid(self.gates(x32))
+        query = key
+        if self._learned_memory:
+            query = self._unit(self.query(x32))
+            value = self.value(value)
+            # Preserve small projected values while bounding large writes.
+            value = value * mx.rsqrt(mx.maximum(1.0, mx.sum(mx.square(value), axis = -1, keepdims = True)))
+        alpha, eta, theta = mx.split(mx.sigmoid(self.gates(x32))[..., None], 3, axis = -2)
 
         # Observe v_t after k_(t-1). The current key is used to read and is
         # saved for the next token. Committed state truncates gradients at each step.
-        residual = self.M @ self.prevkey - value
-        gradient = residual[:, None] * self.prevkey[None, :]
-        gate = 1.0
-        if self._threshold_sq:
-            surprise_sq = mx.sum(mx.square(gradient))
+        prevkey = state['prevkey']
+        residual = self._read(state['M'], prevkey) - value
+        gradient = residual[..., :, None] * prevkey[..., None, :]
+        surprise_sq = mx.sum(mx.square(gradient), axis = (-2, -1), keepdims = True)
+        if ungated or not self._threshold_sq:
+            gate = mx.ones_like(surprise_sq)
+        elif self._learned_memory:
+            log_threshold = mx.clip(self.log_threshold, -12.0, 0.0)
+            sharpness = mx.exp(mx.clip(self.log_sharpness, -2.0, 2.0))
+            gate = mx.sigmoid(sharpness * (mx.log(surprise_sq + 1e-12) - 2 * log_threshold))
+        else:
             gate = surprise_sq / (surprise_sq + self._threshold_sq)
 
         # Alpha is the forget rate, eta the surprise step size, and theta the
         # fraction of old momentum retained. Familiar inputs suppress the update.
         alpha = 1e-6 + 0.002 * alpha * gate
-        momentum = self._bound(gate * (0.5 * theta * self.S - 0.5 * eta * gradient), 1.0)
-        memory = self._bound((1.0 - alpha) * self.M + momentum, self._memory_bound)
-        read = memory @ key
-        return x + read.astype(x.dtype), {'M': memory, 'S': momentum, 'prevkey': key}, {}
+        momentum = self._bound(gate * (0.5 * theta * state['S'] - 0.5 * eta * gradient), 1.0)
+        memory = self._bound((1.0 - alpha) * state['M'] + momentum, self._memory_bound)
+        read = self._read(memory, query)
+        return x + read.astype(x.dtype), {'M': memory, 'S': momentum, 'prevkey': key}, {
+            'gate': gate.squeeze(axis = (-1, -2)), 'surprise_sq': surprise_sq.squeeze(axis = (-1, -2)),
+        }
+
+    @staticmethod
+    def _read(memory: mx.array, key: mx.array) -> mx.array:
+        return (memory @ key[..., None]).squeeze(axis = -1)
 
 class CEOnlyLoss(Loss):
     nll = 'ce'
