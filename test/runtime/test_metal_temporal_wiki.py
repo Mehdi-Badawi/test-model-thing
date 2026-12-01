@@ -32,7 +32,7 @@ def test_heldout_freeze_rejects_wrong_head_and_dirty_tree(tmp_path, monkeypatch)
     import subprocess
     subprocess.run(['git', 'init', '-q', str(tmp_path)], check=True)
     subprocess.run(['git', '-C', str(tmp_path), 'config', 'user.name', 'test'], check=True)
-    subprocess.run(['git', '-C', str(tmp_path), 'config', 'user.email', 'test@example.invalid'], check=True)
+    subprocess.run(['git', '-C', str(tmp_path), 'config', 'user.email', 'test'], check=True)
     (tmp_path / 'file').write_text('one')
     subprocess.run(['git', '-C', str(tmp_path), 'add', 'file'], check=True)
     subprocess.run(['git', '-C', str(tmp_path), 'commit', '-qm', 'one'], check=True)
