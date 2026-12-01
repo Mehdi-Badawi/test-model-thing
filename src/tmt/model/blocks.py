@@ -297,3 +297,9 @@ LOSSES: dict[str, Any] = {
     'ceonly': CEOnlyLoss,
     'tmt0': TMT0Loss
 }
+
+# gdn/cms import this module, so they register after Block exists.
+from tmt.model.modern_blocks import ContinuumMemoryBlock, GatedDeltaNetBlock
+
+BLOCKS['gdn'] = GatedDeltaNetBlock
+BLOCKS['cms'] = ContinuumMemoryBlock
