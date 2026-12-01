@@ -1,6 +1,6 @@
-# TMT Multi-Machine Swarm Handoff (Wake #22)
+# TMT Multi-Machine Swarm Handoff (Wake #23)
 
-- **Updated:** `2026-12-01` (Wake #22)
+- **Updated:** `2026-12-01` (Wake #23)
 - **Target Repo:** `Mehdi-Badawi/test-model-thing` (`origin` ONLY — **NEVER** push/PR/comment on `upstream` `jrz97619761/test-model-thing`)
 - **Ops Repo:** `C:\Users\15126\test-model-thing-ops` (`origin swarm/ops`)
 - **Watchdog Cron:** `scheduled-task:1a87a24d-dbb9-4719-8699-a7184298a6f7` (`15 min` interval; keep untouched until after `2026-12-01 16:00 PST / 19:00 EST / 18:00 CST`)
@@ -8,10 +8,10 @@
 ## 1. Environments, Capacity & Recipes
 | Host | `environmentId` | `projectId` | Active / Cap | Environment Notes & Test Recipe |
 |---|---|---|---|---|
-| **Host L** (Windows) | `f15dd948-e46f-4ee0-9913-2ea337974780` | `mcp:f05ca3ce-542f-4774-ba10-6ae362852b6e` | **`0 / 3` (WSL2 Hung)** (`3.87 / 15.92 GB` free, `75.7%` used) | **CRITICAL:** Ubuntu WSL2 hangs on `/bin/true` — do **NOT** dispatch WSL jobs or restart WSL2 without user authorization! `check_headroom.ps1 -ActiveWorkers 0 -MaxWorkers 3`. |
-| **Host R** (WSL1) | `b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7` | `mcp:cc82f554-d95b-4219-80af-a4d340f520d4` | `6 / 6` | `export PATH=/var/tmp/tmt-gated-gxx-74c392b3/bin:$PATH; export MLX_CPU_CACHE_DIR=/var/tmp/tmt-mlx-cache; export TMPDIR=/var/tmp; PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=./src ~/tmt-venv-cpu/bin/pytest -q -p no:cacheprovider` |
+| **Host L** (Windows) | `f15dd948-e46f-4ee0-9913-2ea337974780` | `mcp:f05ca3ce-542f-4774-ba10-6ae362852b6e` | **`0 / 3` (WSL2 Hung)** (`3.48 / 15.92 GB` free, `78.1%` used) | **CRITICAL:** Ubuntu WSL2 hangs on `/bin/true` — do **NOT** dispatch WSL jobs or restart WSL2 without user authorization! `check_headroom.ps1 -ActiveWorkers 0 -MaxWorkers 3`. |
+| **Host R** (WSL1) | `b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7` | `mcp:cc82f554-d95b-4219-80af-a4d340f520d4` | `6 / 6` | Run `git` commands in Windows/PowerShell (NOT chained with `&&` inside WSL); run pytest standalone via: `export PATH=/var/tmp/tmt-gated-gxx-74c392b3/bin:$PATH; export MLX_CPU_CACHE_DIR=/var/tmp/tmt-mlx-cache; export TMPDIR=/var/tmp; PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=./src ~/tmt-venv-cpu/bin/pytest -q -p no:cacheprovider` |
 | **VPS** (Linux) | `f0a6662e-c1c4-40e0-a011-9cfe95483785` | `mcp:d560c410-d7f7-4fad-905f-d4d00ade3fb5` | `6 / 6` | `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=./src /home/clresearch/tmt-venv-cpu/bin/pytest -q -p no:cacheprovider` (`opencode`, `cursor`, `antigravity` disabled on VPS; NEVER `python -I`, `pip install`, or `git push`) |
-| **MacBook Air** (`darwin/arm64` Metal MLX) | `96b0305f-4135-48fe-b9c5-766041200d08` | `mcp:9809a8a2-e205-4373-863d-709b05d46c44` | `2 / 2` | `/Users/mehdibadawi/test-model-thing`; zero `6.2` models advertised in `orchestrator_capabilities` -> use **`gpt-6.1-terra`** (compliant with no `6.1` `sol`/`astra`) |
+| **MacBook Air** (`darwin/arm64` Metal MLX) | `96b0305f-4135-48fe-b9c5-766041200d08` | `mcp:9809a8a2-e205-4373-863d-709b05d46c44` | `2 / 2` | `/Users/mehdibadawi/test-model-thing`; zero `6.2` models advertised in `orchestrator_capabilities` -> use **`gpt-6.1-terra`** (compliant with no `6.1` `sol`/`astra`); **ALWAYS configure `git config user.name "Mehdi-Badawi"` & `user.email "313264730+Mehdi-Badawi@users.noreply.github.com"`** (avoid `.local` commit metadata flagged in `L4`) |
 
 ## 2. Standing Operating Rules
 - **NEVER** touch `upstream` (`jrz97619761/test-model-thing`). Push/branch only on `origin`.
@@ -20,18 +20,24 @@
 - **Avoid `antigravity/gemini-4-hydrogen` for Host R pytest audits** (`INCOMPLETE` on long pytest); use `claudeAgent/claude-sonnet-5-5` or `cursor/grok-4.7`.
 - **PowerShell 5.1 on Host L:** Use `;` (never `&&`), avoid bare `python`, and write JSONL via `.NET UTF8Encoding($false)` (no BOM).
 
-## 3. Wake #22 Harvest Summary
-### A. Audit Verdicts & Remediation Resolved (`3` VPS Threads)
-1. `VPS-REAUDIT-CLAUDE-JACK-WAKE-GATE-FINAL` on `44f2c3e`: **`APPROVED WITH RESERVATIONS`** (`96 passed in 282.99s`, `0` Crit/High, `L1–L4` closed incl. real-`Model` `test_paired_wake_gradients_match_independent_model_runs`, `M1` partly closed, docs-only reservations `R-1..R-3`). Fast-forwarded `origin/feat/jack-distraction-wake-gate` to `44f2c3e` and staged **PR Draft `#46`**.
-2. `VPS-AUDIT-CLAUDE-TITANS-CONFLICT-8N` on `ec07144` (freeze `0bfb06d`): **`APPROVED WITH RESERVATIONS`** (`194 passed in 108.52s`, all held-out figures verified with `0` diffs, `0` Crit/High, `3` Med `M1..M3` [`seen_ids` proxy, title/erasure vs mask-only attribution, Seed 88 Wake failure], `4` Low) -> docs-only remediation launched (`VPS-W15-FIX-TITANS-CONFLICT-8N`).
-3. `VPS-W15-FIX-HARD-SELF-LOCALIZED`: committed `e24bd33bef666e14c54c812254a725bb45e5b972` (docs-only diff vs freeze `76a6343`, closed all `3` Med + `8` Low, `134 passed in 242.83s`) -> final Claude re-audit launched (`VPS-REAUDIT-CLAUDE-HARD-SELF-LOCALIZED`).
+## 3. Wake #23 Harvest Summary (`10` Completed Host R & VPS Threads)
+### A. Four Clean Approvals -> Staged PR Drafts `#47`–`#50` (`50` Total Staged)
+1. **`VPS-REAUDIT-CLAUDE-HARD-SELF-LOCALIZED` -> PR Draft `#47`:** **`APPROVED`** (`e24bd33bef666e14c54c812254a725bb45e5b972`, freeze `76a63430efc4dedbc86f8e816df20af5b89043e8`, docs-only `+152` lines in `docs/self-localized-shared-vocab.md`, `134 passed in 193.20s` VPS CPU, ALL `M-1..M-3` & `L-1..L-8` closed; local VPS branch `feat/self-localized-shared-vocab` pending push/sync) + Wave 16 frontier follow-up launched (`VPS-W16-CODEX-SELF-LOCALIZED-ANYPOS`).
+2. **`R-AUDIT-GROK-TITANS-FAST-KERNEL` -> PR Draft `#48`:** **`APPROVED`** (`f999b2c53209214db55fc697b37425083f970fc1`, **`0` Crit / `0` High / `0` Med / `0` Low**, `187 passed in 98.88s` Host R WSL1, `{8,16,32,64}` bucketing `2048 -> 64` calls, `5.53x` Wake, `1.32x` vs eager, `1.07e-8` parity; pushed on `origin`).
+3. **`R-AUDIT-GROK-SELECTIVE-BEAT-ONLINE` -> PR Draft `#49`:** **`APPROVED`** (`9d0bbac4fbb794f97bc88f3c965ccbcdfbbb75d1`, freeze `7242998`, **`0` Crit / `0` High / `0` Med / `0` Low** affecting results, `190 passed in 242.35s` Host R WSL1, `99.41%` disjoint & `100.00%` latest, honest `71.32%` vs `Online` `77.57%`; pushed on `origin`).
+4. **`R-AUDIT-CLAUDE-INTEGRATED-CL-SUITE` -> PR Draft `#50`:** **`APPROVED WITH RESERVATIONS`** (`9cb60183f1a7c2cb4861b482e9f7def2cee71d12`, `0` Crit / `0` High / `1` non-blocking Med / `7` Low, `258 passed in 147.83s` Host R WSL1, independent full default CLI run matched all `26` non-wall columns of all `27` rows identically, upfront `2`-epoch shift vs `1+1` disclosure; pushed on `origin`).
 
-### B. Completed VPS Research Sprints (`3` Sent for Mandatory Claude Audit)
-1. `VPS-W13-CODEX-TEMPORAL-WIKI-TRAINED`: local `c4827ea8b31a2331f6a509319685a9b23edd2156` (freeze `4af70c49388743915ca7b13a92aaf3249ae9513b`, `132 passed in 254.05s`) — T0 `82.92% / 83.75%` on `24` disjoint templates, `2.629` unseen prose BPB; `Selective Rolling LwF` `66.25%` T2 rev (`15.62%` unch, `0 B` replay / `211,768 B` peak) and `Streaming Hybrid` `58.75%` T2 rev (`25.00%` unch, **`328,244 B` = `8.36%`** of `Full Sleep KL` `3,926,180 B` peak) -> `VPS-AUDIT-CLAUDE-TEMPORAL-WIKI-STRONG-T0`.
-2. `VPS-W14-CODEX-16NIGHT-LWF-DRIFT`: local `4bab69a1419cd2eb1228b712e360e6f275c7848a` (freeze `2bfe831fd71f9150105364443d440455be9fc337`, `197 passed in 1869.00s`, `960` held-out rows, `64` slow updates, `N8->N16` resume parity across all 12 runs) — N16 double-revision `Selective Rolling` **`89.91% [85.33, 94.49]`** (`+26.07 pp` vs `Full Sleep KL` `63.84% [59.15, 68.53]`), `Selective Dual` `89.82%`, `Selective Hybrid` `85.71%`, `Online` `84.55%` -> `VPS-AUDIT-CLAUDE-16NIGHT-LWF`.
-3. `VPS-W14-CODEX-DISTRACTION-REAL-BPE`: local `7e2a7e76bac69003c9faa56231a86cea5497f942` (freeze `2fbb76420600bb8223009d209ee1815d204aaa19`, `102 passed in 834.57s`) — honest negative: `R8` `10x` adversarial routing carried over (`81.67%` novel writes, `>99%` chatter rej) while recall fell `25.00% (5x) -> 8.33% (10x)`; Standard BPE `~50%` consistent chatter rej; `R7` `0%` novel & `100%` familiar adversarial chatter writes -> `VPS-AUDIT-CLAUDE-DISTRACTION-BPE`.
+### B. Four Remediations -> Final Re-Audits Launched
+1. **`R-W15-FIX-R9-UNIFIED-GATE`:** Pushed fast-forward `d94786310c766c6c8ae4639e9a54583ce634604a` (freeze `2860880`, `105 passed in 289.79s`, `31` JSON hashes). Proved `first-token equality + pair recurrence` matched `R9` (`prefix_threshold_nats`) identically on every held-out run and dropped to `38.77%` rejection on `Consistent Same-Wrapper Stress (10x)` while Hard `10x` IFR fell to `0.7610` despite `91.67% / 100.00%` rev recall -> `R-REAUDIT-CLAUDE-R9-UNIFIED-GATE` & Wave 16 frontier `R-W16-CODEX-R10-CONTENT-GATE`.
+2. **`R-W15-FIX-TEMPORAL-WIKI-128`:** Pushed fast-forward `dd56c458209382cb86309dab34e79682c9d2f5b4` (zero `src/` diff vs freeze `d339dd8`, committed `36`-row dev JSONL, `239 passed in 173.58s`, uniform prose `8.4` bits/tok = `6.4` bits/byte, `M1–M5` & `L1–L8` closed) -> `R-REAUDIT-CLAUDE-TEMPORAL-WIKI-128`.
+3. **`VPS-W15-FIX-TITANS-CONFLICT-8N`:** Local docs-only `f6d952cee227d4d0f17400a2aceaa8d48f70dc2c` (preserving freeze `0bfb06d`, `194 passed in 140.02s`, `M1–M3` & `L1–L4` closed: conflict-masked Sleep framing, `seen_ids` proxy cross-ref, dev tie-break, per-seed Wake teacher table tracing Seed 88 `25.0%`) -> `VPS-REAUDIT-CLAUDE-TITANS-CONFLICT-8N` & Wave 16 ablation `R-W16-CODEX-TITANS-ERASE-ABLATION`.
+4. **`VPS-W15-FIX-3TIER-CAPACITY`:** Local docs-only `865b518691679771a000cc4096d5ad0d55e040cc` (preserving freeze `9724a11`, `173 passed in 87.60s`, closed `M1` scope-blind `50%` ceiling & `L1–L4`) -> `VPS-REAUDIT-CLAUDE-3TIER-CAPACITY`.
 
-## 4. Staged PR Drafts (`46` total in `swarm/pr-drafts/`)
+### C. Two Audits Requiring Remediation (`M1–M3`) -> Remediations + Wave 16 Sprints Launched
+1. **`R-AUDIT-CLAUDE-MLX-DIM256`:** **`APPROVED WITH RESERVATIONS`** on `e50a855` (`249 passed, 0 skipped, 0 failed in 135.69s` Host R WSL1 CPU, `0` Crit/High, `3` Med `M1–M3`, `6` Low `L1–L6` incl. `L4` MacBook Air commit author PII `Mehdi Badawi <...@Mehdis-MacBook-Air.local>` to squash before public push) -> `R-W16-FIX-MLX-DIM256`.
+2. **`VPS-AUDIT-CLAUDE-DISTRACTION-BPE`:** **`APPROVED WITH RESERVATIONS`** on `7e2a7e7` (`102 passed in 389s` VPS CPU, `0` Crit/High, `3` Med `M1` 24-probe power & R8=R7=8.33% control / `M2` missing persistent-answer same-prompt cell / `M3` audit script/hashes, `5` Low `L4–L8`) -> `VPS-W16-FIX-DISTRACTION-BPE` & Wave 16 strong-base sprint `R-W16-CODEX-BPE-PROSE-STRONG-RECALL`.
+
+## 4. Staged PR Drafts (`50` total in `swarm/pr-drafts/`)
 1. `01-batched-training.md` (`feat/batched-training`)
 2. `02-sleep-consolidation.md` (`feat/sleep-consolidation`)
 3. `03-parallel-sweep-runtime.md` (`feat/parallel-sweep-runtime`)
@@ -78,23 +84,27 @@
 44. [`44-selective-lwf-8night-revisions.md`](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/44-selective-lwf-8night-revisions.md) (`feat/selective-lwf-8night-revisions` @ `d71bcd5`)
 45. [`45-jack-adversarial-importance-gate.md`](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/45-jack-adversarial-importance-gate.md) (`feat/jack-adversarial-importance-gate` @ `14bfdaa`)
 46. [`46-jack-distraction-wake-gate.md`](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/46-jack-distraction-wake-gate.md) (`feat/jack-distraction-wake-gate` @ `44f2c3e`)
+47. [`47-self-localized-shared-vocab.md`](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/47-self-localized-shared-vocab.md) (`feat/self-localized-shared-vocab` @ `e24bd33`, VPS local pending push/sync)
+48. [`48-titans-fast-kernel-bench.md`](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/48-titans-fast-kernel-bench.md) (`feat/titans-fast-kernel-bench` @ `f999b2c`)
+49. [`49-selective-lwf-beat-online.md`](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/49-selective-lwf-beat-online.md) (`feat/selective-lwf-beat-online` @ `9d0bbac`)
+50. [`50-integrated-cl-suite-v2.md`](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/50-integrated-cl-suite-v2.md) (`feat/integrated-cl-suite-v2` @ `9cb6018`)
 
-## 5. Active 14-Thread Cluster Roster (Wake #22: 6 Host R + 6 VPS + 2 MacBook Air + 0 Host L)
+## 5. Active 14-Thread Cluster Roster (Wake #23: 6 Host R + 6 VPS + 2 MacBook Air + 0 Host L)
 ### Host R (`6/6` slots)
-1. [R-AUDIT-CLAUDE-INTEGRATED-CL-SUITE: Cross-Family Audit of Integrated CL Suite v2 9cb6018](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:36c0ee6259b4bc812802a476990daa321ea1317ecbcd316d3e7e3014578b8dd4)
-2. [R-AUDIT-CLAUDE-MLX-DIM256: Cross-Family Audit of Apple Silicon Metal dim=256 Matrix e50a855](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:8843dd4d448c9515765696801288447fb791455ce10aadb31aba3f9fe1d850b1)
-3. [R-AUDIT-GROK-TITANS-FAST-KERNEL: Cross-Family Audit of Bucketed Titans Kernel Bench f999b2c](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:ae11ec70ec86bae3c29714dd78bea6cc2e702913ede34bc04927ec9d8f043ce0)
-4. [R-AUDIT-GROK-SELECTIVE-BEAT-ONLINE: Cross-Family Audit of Selective LwF vs Online 9d0bbac](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:d2651ff7a7916b924dcce26ec0dc1939fc2b84beeacf218f2bcf2468683d45b6)
-5. [R-W15-FIX-R9-UNIFIED-GATE: Remediate Claude H1 Wrapper-Detector & M1-M3/L1-L4 on feat/jack-r9-unified-gate](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:c6e9f81b00b8cc4de3768848a282dae250fb152785d3d01f057894f5c8d76028)
-6. [R-W15-FIX-TEMPORAL-WIKI-128: Docs-Only Remediation of Claude M1-M5 & L1-L8 Preserving Freeze d339dd8](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:8c70d67da9aa6710961f058baf838d04ae7514c8a700193050dd69af9afd9b3a)
+1. [R-REAUDIT-CLAUDE-R9-UNIFIED-GATE: Final Re-Audit of Remediated R9 Unified Gate d947863 (Freeze 2860880)](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:138fc9ce-e1b8-4d32-befc-51040a7b1cc8)
+2. [R-REAUDIT-CLAUDE-TEMPORAL-WIKI-128: Final Re-Audit of Docs & Dev-JSONL Remediation dd56c45 (Freeze d339dd8)](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:e93b7bad-b5e4-4c32-936c-1530c85de14a)
+3. [R-W16-FIX-MLX-DIM256: Remediate Claude M1-M3 & L1-L6 on feat/mlx-metal-dim256-cl-matrix](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:af9a0310-8ac0-4062-a843-1023d5a3acf3)
+4. [R-W16-CODEX-TITANS-ERASE-ABLATION: Unchanged-Repeat Stress & Active Beta>0 vs Mask-Only Titans Sleep Ablation](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:af253135-3c23-43e4-9a97-f15f37009078)
+5. [R-W16-CODEX-R10-CONTENT-GATE: Wrapper-Agnostic R10 Content/Consistency Gate Under Same-Wrapper Consistent Chatter](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:d160776c-2bb0-4592-af46-b1e05015ef8f)
+6. [R-W16-CODEX-BPE-PROSE-STRONG-RECALL: High-Power Strong-Base BPE Prose Distraction Gating with Persistent-Answer Adversarial Cell](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:00b23dea-622e-4f40-bd99-eef9172648ac)
 
 ### VPS (`6/6` slots)
-1. [VPS-REAUDIT-CLAUDE-HARD-SELF-LOCALIZED: Final Re-Audit of Docs Remediation e24bd33 (Freeze 76a6343)](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:bc829a0dd781977077f6947ef4e43548cd5480bc1c857970287969c4bff4da6d)
-2. [VPS-W15-FIX-TITANS-CONFLICT-8N: Docs-Only Remediation of Claude M1-M3 & L1-L4 Preserving Freeze 0bfb06d](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:7e6dd7e7d909d8db81d25642f8b590c3bb497db12d3546c1782b79dce7b9b182)
-3. [VPS-W15-FIX-3TIER-CAPACITY: Docs-Only Remediation of Claude M1 Scope-Blind Ceiling & L1-L4 Preserving Freeze 9724a11](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:bc09aade7caa3f25dd2be5880d62f924f6670b0c7d5911d1ded4d6f28f1f032b)
-4. [VPS-AUDIT-CLAUDE-TEMPORAL-WIKI-STRONG-T0: Cross-Family Audit of Strong-T0 TemporalWiki c4827ea](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:1f7d6a132b2fb2787bd2c3ea2221ca194df40e9ea76fc0c10a24e3d51595dbca)
-5. [VPS-AUDIT-CLAUDE-16NIGHT-LWF: Cross-Family Audit of 16-Night Double-Revision LwF 4bab69a](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:c27df6254a2fb9c1a5f5957d01922c596d93d0714b70fe3b27c0c18a256fd132)
-6. [VPS-AUDIT-CLAUDE-DISTRACTION-BPE: Cross-Family Audit of BPE Prose Distraction Gating 7e2a7e7](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:ac028431d75554730a5f5a45c732cf47d5fbb30e71d6fabcca98a6ee4e53e21f)
+1. [VPS-AUDIT-CLAUDE-TEMPORAL-WIKI-STRONG-T0: Cross-Family Audit of Strong-T0 TemporalWiki c4827ea](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:1f7d6a132b2fb2787bd2c3ea2221ca194df40e9ea76fc0c10a24e3d51595dbca)
+2. [VPS-AUDIT-CLAUDE-16NIGHT-LWF: Cross-Family Audit of 16-Night Double-Revision LwF 4bab69a](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:c27df6254a2fb9c1a5f5957d01922c596d93d0714b70fe3b27c0c18a256fd132)
+3. [VPS-REAUDIT-CLAUDE-TITANS-CONFLICT-8N: Final Re-Audit of Docs Remediation f6d952c (Freeze 0bfb06d)](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:c94728f9-cc91-4990-96bf-a9f5d399ad5a)
+4. [VPS-REAUDIT-CLAUDE-3TIER-CAPACITY: Final Re-Audit of Docs Remediation 865b518 (Freeze 9724a11)](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:81c55358-eaaf-4af6-b964-f918abe22111)
+5. [VPS-W16-FIX-DISTRACTION-BPE: Docs & Audit-Script Remediation Preserving Freeze 2fbb764](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:51699c60-96e6-430d-8f5c-83d06a8c60ac)
+6. [VPS-W16-CODEX-SELF-LOCALIZED-ANYPOS: Arbitrary-Position Entity Self-Localization with Context-Matched DF & Strong N4 Accuracy](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:610eeb88-ae92-4c73-91f6-326ec6e9f4e7)
 
 ### MacBook Air (`2/2` slots, `darwin/arm64` Metal GPU)
 1. [MAC-W13-CODEX-MLX-TITANS-METAL: Metal GPU Bucketed Compiled Titans & 8-Night dim=128/256 Meta-Titans Sleep](t3-thread://v2/96b0305f-4135-48fe-b9c5-766041200d08/mcp:854322fb-5c52-48f7-9827-6877264791d6)
@@ -103,8 +113,8 @@
 ### Host L (`0/3` active)
 - Ubuntu WSL2 hung on `/bin/true`; keep `0/3` WSL jobs until user authorizes restart.
 
-## 6. Wake #23 Priorities
-1. Harvest all completed VPS audits/re-audits/docs-fixes + any finished Host R & MacBook Air threads; stage PR drafts (`#47`+) for clean `APPROVED` / docs-fixed branches (`feat/self-localized-shared-vocab`, `feat/integrated-cl-suite-v2`, `feat/mlx-metal-dim256-cl-matrix`, `feat/titans-fast-kernel-bench`, `feat/selective-lwf-beat-online`, etc.).
-2. Launch re-audits for `VPS-W15-FIX-TITANS-CONFLICT-8N`, `VPS-W15-FIX-3TIER-CAPACITY`, `R-W15-FIX-R9-UNIFIED-GATE`, `R-W15-FIX-TEMPORAL-WIKI-128`.
-3. Dispatch Wave 15–16 next-frontier Codex sprints (`gpt-6.2-sol` on Host R/VPS, `gpt-6.1-terra` on MacBook Air): non-final entity-query position Self-Localization (`S` anywhere), `R8` BPE prose recall recovery at `10x`, and scaled `dim=256` Meta-Titans / Conflict-Masked LwF synthesis.
+## 6. Wake #24 Priorities
+1. Harvest all completed Host R / VPS re-audits (`#51` `feat/titans-conflict-erase-multisession`, `#52` `feat/three-tier-capacity-pareto`, `#53` `feat/jack-r9-unified-gate`, `#54` `feat/temporal-wiki-arch-dim128`) plus Strong-T0 TemporalWiki, 16-Night LwF, and `MLX-DIM256` / `DISTRACTION-BPE` remediations (`->` final re-audits).
+2. Harvest any finished MacBook Air Metal GPU runs (`MAC-W13-CODEX-MLX-TITANS-METAL`, `MAC-W15-CODEX-MLX-DIM256-MULTI-NIGHT`) and launch Host R CPU cross-family audits; before future MacBook Air runs, ensure local noreply git config (`Mehdi-Badawi <313264730+Mehdi-Badawi@users.noreply.github.com>`).
+3. Monitor Wave 16 frontier sprints (`VPS-W16-CODEX-SELF-LOCALIZED-ANYPOS`, `R-W16-CODEX-TITANS-ERASE-ABLATION`, `R-W16-CODEX-R10-CONTENT-GATE`, `R-W16-CODEX-BPE-PROSE-STRONG-RECALL`) and dispatch cross-family audits as they finish.
 4. Keep `scheduled-task:1a87a24d-dbb9-4719-8699-a7184298a6f7` untouched at `15 min` until after `2026-12-01 16:00 PST / 19:00 EST / 18:00 CST`.

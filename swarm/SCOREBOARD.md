@@ -326,28 +326,28 @@ Negative and null results are preserved honestly.
 | `Decoupled EWC` | `79.17 / 10.42` | `60.00 +/- 5.59` | `8.75 +/- 3.42` | — |
 | `FormatControl` | `81.25 / 4.17` | `73.75 +/- 11.18` | `7.50 +/- 5.23` | Prior-only control |
 
-### Dim-128 Natural-Language BPE Mini-TemporalWiki 5-Arch + Modular Adapter (`feat/temporal-wiki-arch-dim128`, `6de0756`, freeze `d339dd8`, pushed on `origin`, **`APPROVED WITH RESERVATIONS`** via Claude — remediating in `R-W15-FIX-TEMPORAL-WIKI-128`)
-- **Held-Out Results (`239` tests passed in `153.57s` on Host R WSL1, `126` held-out trials across `6` configs x `7` arms, `swarm/TEMPORAL-WIKI-DIM128.md` + `swarm/TEMPORAL-WIKI-DIM128-RESULTS.jsonl`):**
+### Dim-128 Natural-Language BPE Mini-TemporalWiki 5-Arch + Modular Adapter (`feat/temporal-wiki-arch-dim128`, `6de0756 -> dd56c45`, freeze `d339dd8`, pushed on `origin`, final Claude re-audit `R-REAUDIT-CLAUDE-TEMPORAL-WIKI-128`)
+- **Held-Out Results (`239` tests passed in `173.58s` [remediation] / `153.57s` [audit] on Host R WSL1, `126` held-out trials across `6` configs x `7` arms, zero `src/` diff vs freeze `d339dd8`, `swarm/TEMPORAL-WIKI-DIM128.md` + `swarm/TEMPORAL-WIKI-DIM128-RESULTS.jsonl` + committed `36`-row dev `swarm/TEMPORAL-WIKI-DIM128-DEV-RESULTS.jsonl`):**
   - **Honest negative:** Titans-only `Plain LwF` did **not** carry over (`8.3%` revised recall under both `Online` and `Plain LwF`).
-  - `Full Sleep` led unchanged recall on `5/6` configs while T1-gap means sit negative (`~0` near-parity on `tmt0/tmt1/gdn/cms`, negative on `adapter`; `0` Crit/High, `5` Med `M1..M5` + `8` Low -> docs/dev-JSONL remediation `R-W15-FIX-TEMPORAL-WIKI-128`).
+  - `Full Sleep` led unchanged recall on `5/6` configs while T1-gap means sit near-parity (`~0`) on `tmt0/tmt1/gdn/cms`, clearly favor obsolete T1 on `adapter`, and sit negative on `titans` (uniform prose baseline `8.4` bits/tok = `6.4` bits/byte). All `5` Med (`M1–M5`) + `8` Low (`L1–L8`) closed in `dd56c45`; final re-audit running in `R-REAUDIT-CLAUDE-TEMPORAL-WIKI-128`.
 
-### Label-Free R9 Gate Unifying Standard, Hard Adversarial & Mixed Regimes (`feat/jack-r9-unified-gate`, `c302f0e`, freeze `83958ae`, pushed on `origin`, **`APPROVED WITH RESERVATIONS`** via Claude — remediating in `R-W15-FIX-R9-UNIFIED-GATE`)
-- **Held-Out Results (`103` tests passed in `253.45s` on Host R WSL1, `docs/distraction-unified-eval.md`):**
-  - **Mixed `5x/10x`:** `100%` revision, novel-fact & Standard chatter rejection (`0` Crit, `1` High `H1` prefix gate acting as wrapper-token detector on fixtures, `3` Med `M1..M3`, `4` Low -> full remediation `R-W15-FIX-R9-UNIFIED-GATE`).
-  - **Honest misses:** `Hard` held-out `10x` IFR fell `0.9689 -> 0.7610` despite higher unchanged & familiar chatter rejection; `Standard 5x` unchanged fell `-2.08 pp` vs `R7`.
+### Label-Free R9 Gate Unifying Standard, Hard Adversarial & Mixed Regimes (`feat/jack-r9-unified-gate`, `c302f0e -> d947863`, freeze `2860880`, pushed on `origin`, final Claude re-audit `R-REAUDIT-CLAUDE-R9-UNIFIED-GATE`)
+- **Held-Out Results (`105 passed in 289.79s` on Host R WSL1, `31` verified raw JSON hashes, `docs/distraction-unified-eval.md`):**
+  - **Key scientific remediation (`d947863`, closing `H1` / `M1–M3` / `L1–L4`):** Proved that **`first-token equality + pair recurrence` matched `R9` (`prefix_threshold_nats`) identically on every held-out run** (`100%` Standard, `100%` Mixed distinct-wrapper cohort vs `prefix-off` `38.77% / 44.12%`). On **`Consistent Same-Wrapper Stress (10x)`**, `R9`, `first-token`, and `prefix-off` ALL dropped to **`38.77%` chatter rejection** and reproduced every fixed same-wrapper chatter answer on probes.
+  - **Hard Adversarial & Regressions:** Hard rev recall jumped to **`91.67%` (`5x`) & `100.00%` (`10x`)** (vs R8 `29.17% / 66.67%`), while Hard `10x` IFR dropped **`0.9689 -> 0.7610`** (stable-answer NLL improved on all 3 seeds but chatter-NLL-gap penalty outweighed it; Hard `5x` seed 66 fell to `55%` vs R8 `95%`) -> Wave 16 wrapper-agnostic content gate sprint `R-W16-CODEX-R10-CONTENT-GATE` launched.
 
-### Adaptive Scale-Invariant Conflict-Masked LwF vs Online Across 8 Nights (`feat/selective-lwf-beat-online`, `9d0bbac`, freeze `7242998`, pushed on `origin`, pending Grok replacement audit `R-AUDIT-GROK-SELECTIVE-BEAT-ONLINE`)
-- **Held-Out `(44..88 + 99, 111, 122)` Results (`190 passed in 237.81s` on Host R WSL1, `docs/selective-lwf-beat-online.md`, `384` test arm-nights, `64` slow updates, `0` prior-buffer reads):**
+### Adaptive Scale-Invariant Conflict-Masked LwF vs Online Across 8 Nights (`feat/selective-lwf-beat-online`, `9d0bbac`, freeze `7242998`, pushed on `origin`, **`APPROVED`** via Grok -> [PR Draft #49](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/49-selective-lwf-beat-online.md))
+- **Held-Out `(44..88 + 99, 111, 122)` Results (`190 passed in 242.35s` on Host R WSL1 Grok audit [`0` Crit / `0` High / `0` Med / `0` Low affecting results], `docs/selective-lwf-beat-online.md`, `384` test arm-nights, `64` slow updates, `0` prior-buffer reads):**
   - **`Gradient Budget`:** **`99.41 +/- 1.66%`** disjoint & **`100.00 +/- 0.00%`** revised latest (`0.00 +/- 0.00%` obsolete across `128/128` probes).
-  - **Honest negative:** Scored **`71.32 +/- 8.23%`** N8 rev overall (`-6.25 +/- 10.21 pp` vs `Online` `77.57 +/- 9.62%`, `-2.90 +/- 9.81 pp` vs `Selective Rolling` `74.22 +/- 6.16%`) driven by `S3/S4` (`47.66 +/- 25.65% / 50.78 +/- 36.36%`, `-15.62 pp` S4 loss vs `Online` `66.41 +/- 31.33%`). Note: initial Gemini audit exited incomplete waiting on pytest -> replaced by Grok audit.
+  - **Honest negative:** Scored **`71.32 +/- 8.23%`** N8 rev overall (`-6.25 +/- 10.21 pp` vs `Online` `77.57 +/- 9.62%`, `-2.90 +/- 9.81 pp` vs `Selective Rolling` `74.22 +/- 6.16%`) driven by `S3/S4` (`47.66 +/- 25.65% / 50.78 +/- 36.36%`, `-15.62 +/- 43.81 pp` S4 loss vs `Online` `66.41 +/- 31.33%`).
 
 ### Label-Free Self-Routed Modular Adapter (`feat/modular-adapter-routing-cl`, `b981292`, freeze `c20b1c2`, pushed on `origin`, **`APPROVED WITH RESERVATIONS`** via Grok)
 - **Held-Out Results (`239` tests passed in `148.19s` on Host R WSL1, `docs/modular-adapter-routing.md`):**
   - **`Self-Routed Adapter`:** **`100%`** unchanged recall across all `25/25` held-out evaluations and exact **`0.000`** detach BPB delta (`0` Crit/High, `1` Med noting 25/25 Self–Oracle agreement is protocol identity at `full_support=1` without multi-slot contention or off-keys -> closed next in `MAC-W15-CODEX-MLX-DIM256-MULTI-NIGHT`).
 
-### Hard Shared-Vocab Variable-Count Self-Localized Sleep — M1–M3 Closed (`feat/self-localized-shared-vocab`, `35194ac` -> `e24bd33`, freeze `76a6343`, VPS local, docs fix in final Claude re-audit `VPS-REAUDIT-CLAUDE-HARD-SELF-LOCALIZED`)
-- **Breakthrough Closing Prior `M1–M3` (`134 passed in 203.62s` audit / `242.83s` docs fix `e24bd33`, `docs/self-localized-shared-vocab.md`):**
-  - Matched nonzero `1.786%` query DF (`~7.14%` deduplicated / `~8.9%` summed context+query entity exposure disclosed in `e24bd33`), shuffled `8/12/16/20`-fact nights, disjoint dev `(11..33)` vs held-out `(44..88)` entity IDs & wrappers (`VPS-AUDIT-CLAUDE-HARD-SELF-LOCALIZED` `APPROVED WITH RESERVATIONS` `0` Crit/High, `3` Med `M-1..M-3`, `8` Low -> all remediated in docs-only `e24bd33`, pending final re-audit for PR Draft `#47`).
+### Hard Shared-Vocab Variable-Count Self-Localized Sleep — **`APPROVED`** (`feat/self-localized-shared-vocab`, `35194ac -> e24bd33`, freeze `76a6343`, VPS local pending push/sync -> [PR Draft #47](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/47-self-localized-shared-vocab.md))
+- **Breakthrough Closing Prior `M1–M3` (`134 passed in 193.20s` final Claude re-audit `VPS-REAUDIT-CLAUDE-HARD-SELF-LOCALIZED`, **`APPROVED`** with ALL `M-1..M-3` & `L-1..L-8` closed in docs-only `+152` diff `e24bd33`, `docs/self-localized-shared-vocab.md`):**
+  - Matched nonzero `1.786%` query DF (`~7.14%` deduplicated / `~8.9%` summed context+query exposure disclosed in `e24bd33`), shuffled `8/12/16/20`-fact nights, disjoint dev `(11..33)` vs held-out `(44..88)` entity IDs & wrappers -> Wave 16 frontier follow-up `VPS-W16-CODEX-SELF-LOCALIZED-ANYPOS` closing any-position queries, context+query DF parity, `top-1/3` energy comparator & strong `N4` recall (`>60%`).
 
 | Held-Out (`44..88`) Arm | Precision (%) | Recall (%) | F1 (%) | Peak Prior Drift | Disjoint N4 (%) | Shared N4 (%) | S3 Rev / Obs (%) |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -357,14 +357,14 @@ Negative and null results are preserved honestly.
 | `Unlocalized` | — | — | — | `62.617` | — | — | — |
 | `Oracle` (skyline) | — | — | `100.00` | `0.000` | `33.30` | `33.69` | `31.88 / 28.75` |
 
-### 3-Tier Scaled Capacity Pareto & Conflict-Masked Sleep (`feat/three-tier-capacity-pareto`, `572869b`, freeze `9724a11`, VPS local, **`APPROVED WITH RESERVATIONS`** via Claude — remediating in `VPS-W15-FIX-3TIER-CAPACITY`)
-- **Held-Out Results (`173 passed in 75.27s` on VPS CPU, `320` cells `0` diffs, `docs/three-tier-capacity-pareto.md`, payloads `0 / 3,156 / 33,664 B`):**
+### 3-Tier Scaled Capacity Pareto & Conflict-Masked Sleep (`feat/three-tier-capacity-pareto`, `572869b -> 865b518`, freeze `9724a11`, VPS local, final Claude re-audit `VPS-REAUDIT-CLAUDE-3TIER-CAPACITY`)
+- **Held-Out Results (`173 passed in 87.60s` [remediation] / `75.27s` [audit] on VPS CPU, `320` cells `0` diffs, zero code edits vs freeze `9724a11`, `docs/three-tier-capacity-pareto.md`, payloads `0 / 3,156 / 33,664 B`):**
   - **Honest 1-night Pareto negative:** `Dim-64 CE 94/34` `83.93% / 66.96%`; `Dim-64 full masked` `83.93% / 66.07%`; widening to `dim=128` reduced Night-1 admissions (`158 -> 132/224`); decoder-only sleep gave no 1-night gains.
-  - **2-night stress `(44, 55, 66)` (overlapping 1-night seeds):** `Dim-64 full masked` hit **`100%`** M2 prior & **`100%`** M2 revised, `0/48` Night-2 rare writes, `50.00%` unchanged vs `Dim-12 CE 72/56` (`65.18 / 85.71%` 1-night; `62.50 -> 100%` prior, `91.67 -> 41.67%` unch, `16.67 -> 100%` rev, `0/48` N2 rare). Claude `M1` (`0` Crit/High, `1` Med, `4` Low) notes `100 / 100 / 100 / 50` matches the scope-blind prior ceiling -> docs-only remediation `VPS-W15-FIX-3TIER-CAPACITY`.
+  - **2-night stress `(44, 55, 66)` (overlapping 1-night seeds):** `Dim-64 full masked` hit **`100%`** M2 prior & **`100%`** M2 revised, `0/48` Night-2 rare writes, `50.00%` unchanged vs `Dim-12 CE 72/56` (`65.18 / 85.71%` 1-night; `62.50 -> 100%` prior, `91.67 -> 41.67%` unch, `16.67 -> 100%` rev, `0/48` N2 rare). Docs-only `865b518` closed `M1` (scope-blind `100/100/100/50%` ceiling) & `L1–L4`; final re-audit running in `VPS-REAUDIT-CLAUDE-3TIER-CAPACITY`.
 
-### First Apple Silicon Metal GPU `dim=256` & `dim=128` 4L Matrix (`feat/mlx-metal-dim256-cl-matrix`, `e50a855`, pushed on `origin`, pending Claude audit `R-AUDIT-CLAUDE-MLX-DIM256`)
-- **Native Apple Silicon Metal GPU (`Device(gpu, 0)`, MLX `0.32.5`, `249 passed`, `docs/mlx-metal-dim256-cl-matrix.md`):**
-  - 5 seeds `(11..55)`, 4 layers, matched parameters (`<= 5%` spread), `30/30` `dim=256` adapter detach checks at exact **`0.0`** max logit diff. (`Wake-to-Sleep Uniform KL` optimizes `16` episode targets/update + `1,024` wake targets vs `256` targets/update on other arms; `peak_mlx_active_bytes` includes full live tensors while `10%-Buffer Hybrid` prior payload is `96 B` + `~3.69 MB` anchor).
+### First Apple Silicon Metal GPU `dim=256` & `dim=128` 4L Matrix (`feat/mlx-metal-dim256-cl-matrix`, `e50a855`, pushed on `origin`, **`APPROVED WITH RESERVATIONS`** via Claude — remediating in `R-W16-FIX-MLX-DIM256`)
+- **Native Apple Silicon Metal GPU (`Device(gpu, 0)`, MLX `0.32.5`, `249 passed, 0 skipped, 0 failed in 135.69s` on Host R WSL1 CPU, `docs/mlx-metal-dim256-cl-matrix.md`):**
+  - 5 seeds `(11..55)`, 4 layers, matched parameters (`1.17%` `dim=128` / `0.45%` `dim=256` spread), exact `0.0` detach helper (`metal_matrix.py:163-178`). Audit `0` Crit/High, `3` Med (`M1` detach/run_one untested on CPU, `M2` Wake-to-Sleep `16x` target gap `256` vs `4,096` + Save-only `[:32]`, `M3` `dim=128` scope/raw artifacts) & `6` Low (`L1–L6`, incl. `L4` local MacBook Air commit author metadata PII to squash before public push) -> remediating in `R-W16-FIX-MLX-DIM256`.
 
 | Architecture | 128 params | 256 params | 128 LM tok/s | 256 LM tok/s | 128 total wall s | 256 total wall s |
 |---|---:|---:|---:|---:|---:|---:|
@@ -381,13 +381,14 @@ Negative and null results are preserved honestly.
   - `cms`: `Online` `48.8 / 53.8 / 51.2 / 68.7` | `10%-Buffer Hybrid` `56.2 / 60.0 / 53.8 / 70.5`
   - `titans`: `Online` `45.0 / 76.2 / 81.2 / 88.0` (`2.40 GB` peak MLX active) | `1:1 CE Replay` **`87.5 / 66.2 / 46.2 / 50.6`** | `10%-Buffer Hybrid` `61.2 / 66.2 / 70.0 / 79.5`
 
-### Active Conflict-Erase Titans Tier-2 `M` + Conflict-Masked Scoped Sleep (`feat/titans-conflict-erase-multisession`, `ec07144`, freeze `0bfb06d`, VPS local, **`APPROVED WITH RESERVATIONS`** via Claude — remediating in `VPS-W15-FIX-TITANS-CONFLICT-8N`)
-- **Held-Out `(44..88)` 4N & 8N Results (`194 passed in 108.52s` audit / `203.11s` sprint, `docs/titans-conflict-multisession.md`):**
-  - **`80.00%`** `S3` revised recall held through `N8` (**`+37.50 pp`** over matched held-out baselines, **`+25.00 / +35.00 pp`** vs `a8ed2f3`): `81.67%` N8 pooled rev (vs `42.50%` `Scoped KL`, `40.83%` `Scoped + Rolling-LwF`), `78.57%` N4 shared latest (vs `73.21%`), `81.73%` N8 shared latest (vs `72.69% / 72.31%`), `82.34%` N8 disjoint latest (all three `82.34%`).
-  - Exact **`0.0`** untouched-prior logit drift across `210` checks, `64` slow updates across `240` arm-nights, `M=0` morning state. Claude `APPROVED WITH RESERVATIONS` (`0` Crit/High, `3` Med `M1` `seen_ids` proxy / `M2` title & active erasure vs mask-only dev tie / `M3` Seed 88 `25%` chance Wake teacher, `4` Low) -> docs-only remediation `VPS-W15-FIX-TITANS-CONFLICT-8N`.
+### Conflict-Masked Scoped Sleep & Active Conflict-Erase Titans (`feat/titans-conflict-erase-multisession`, `ec07144 -> f6d952c`, freeze `0bfb06d`, VPS local, final Claude re-audit `VPS-REAUDIT-CLAUDE-TITANS-CONFLICT-8N`)
+- **Held-Out `(44..88)` 4N & 8N Results (`194 passed in 140.02s` [remediation] / `108.52s` [audit] on VPS CPU, zero code edits vs freeze `0bfb06d`, `docs/titans-conflict-multisession.md`):**
+  - **`80.00%`** `S3` revised recall held through `N8` across **4 of 5 held-out seeds** (**`+37.50 pp`** over matched baselines, **`+25.00 / +35.00 pp`** vs `a8ed2f3`): `81.67%` N8 pooled rev (vs `42.50%` `Scoped KL`, `40.83%` `Scoped + Rolling-LwF`), `78.57%` N4 shared latest (vs `73.21%`), `81.73%` N8 shared latest, `82.34%` N8 disjoint latest.
+  - Exact **`0.0`** untouched-prior logit drift across `210` checks, `64` slow updates across `240` arm-nights, `M=0` morning state. Docs-only `f6d952c` closed `M1–M3` & `L1–L4` (reframed around conflict-masked Sleep since `beta=0` tied on dev, `seen_ids` proxy cross-ref, Seed 88 `25.0%` raw Wake teacher trace); final re-audit `VPS-REAUDIT-CLAUDE-TITANS-CONFLICT-8N` + Wave 16 causal ablation & unchanged-repeat sprint `R-W16-CODEX-TITANS-ERASE-ABLATION`.
 
-### Unified Integrated CL Suite v2 (`feat/integrated-cl-suite-v2`, `9cb6018`, pushed on `origin`, pending Claude audit `R-AUDIT-CLAUDE-INTEGRATED-CL-SUITE`)
-- **Held-Out Results (`258 passed in 107.87s` on Host R WSL1, `135` trials across `27` configs in `227.28 s`, `16` updates & `2,048` targets at `(16, 8)`, `docs/integrated-cl-suite-v2.md`; `9cb6018` fixed MLX frozen-recurrent memory double-counting):**
+### Unified Integrated CL Suite v2 (`feat/integrated-cl-suite-v2`, `9cb6018`, pushed on `origin`, **`APPROVED WITH RESERVATIONS`** via Claude -> [PR Draft #50](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/50-integrated-cl-suite-v2.md))
+- **Held-Out Results (`258 passed in 147.83s` on Host R WSL1 Claude audit [`0` Crit / `0` High / `1` non-blocking Med / `7` Low], full default CLI re-run matched ALL `26` non-wall columns of ALL `27` rows identically [`323.2 s` fresh vs `227.28 s` doc], `docs/integrated-cl-suite-v2.md`; `9cb6018` fixed MLX frozen-recurrent memory double-counting):**
+  - *(Upfront `M1` disclosure: `Online`/`LwF` make `2` epochs over the `64` shift documents vs `1:1 CE Replay`/`Uniform KL` making `1` epoch shift + `1` epoch prior under `16` updates / `2,048` targets.)*
 
 | Architecture | Online (%) | 1:1 CE Replay (%) | Uniform KL (%) | Plain LwF (%) | Selective LwF (%) |
 |---|---:|---:|---:|---:|---:|
@@ -397,11 +398,11 @@ Negative and null results are preserved honestly.
 | `CMS` | `70.0 +/- 5.2` | `33.8 +/- 13.7` | `23.8 +/- 8.1` | `50.0 +/- 0.0` | `61.2 +/- 14.3` |
 | `Titans` | `16.2 +/- 5.6` | `0.0 +/- 0.0` | `0.0 +/- 0.0` | `10.0 +/- 9.5` | `12.5 +/- 9.9` |
 
-- **`TMT0` Ablations:** `K=8 TBPTT` **`90.0 +/- 9.5%`**; attached adapter `17.5 +/- 19.0%` (exact detach restoration across all 5 seeds).
+- **`TMT0` Ablations:** `K=8 TBPTT` **`90.0 +/- 9.5%`**; attached adapter `17.5 +/- 19.0%` (exact `array_equal` detach restoration across `5/5` seeds).
 
-### Bucketed Compiled Titans Fast Kernel Bench (`feat/titans-fast-kernel-bench`, `f999b2c`, pushed on `origin`, pending Grok audit `R-AUDIT-GROK-TITANS-FAST-KERNEL`)
-- **Host R WSL1 CPU Profiler (`187 passed in 47.91s`, `docs/titans-fast-kernel-bench.md`):**
-  - Fixed `{8, 16, 32, 64}` bucketed chunk compilation + batched Wake scoring reduced 4-night inference chunk calls **`2,048 -> 64`** (cache hits/misses `2,045/3 -> 62/2`; both graphs compiled N1 and reused through N4), Wake replay **`5.48 s -> 0.99 s`**, paired eager vs bucketed `62.99 s -> 47.69 s` (**`1.32x`**), **`1.07e-8`** max abs parity diff (`<= 1e-6`), and diagnosed MLX compile-cache bypass inside autodiff (`mlx/compile.cpp`). Historical `0.66–0.69x` slowdown did not reproduce (`<= 3.125 pp` independent-run metric variance noted).
+### Bucketed Compiled Titans Fast Kernel Bench (`feat/titans-fast-kernel-bench`, `f999b2c`, pushed on `origin`, **`APPROVED`** via Grok -> [PR Draft #48](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/48-titans-fast-kernel-bench.md))
+- **Host R WSL1 CPU Profiler (`187 passed in 98.88s` Grok audit [`0` Crit / `0` High / `0` Med / `0` Low], `docs/titans-fast-kernel-bench.md`):**
+  - Fixed `{8, 16, 32, 64}` bucketed chunk compilation + batched Wake scoring reduced 4-night inference chunk calls **`2,048 -> 64`** (`2,045/3 -> 62/2`; `320/8 = 40` unique context rollouts), Wake replay **`5.48 s -> 0.99 s`** (**`5.53x`**), paired eager vs bucketed `62.99 s -> 47.69 s` (**`1.32x`**, `1.20x` vs legacy), **`1.07e-8`** max abs parity diff (`<= 1e-6`), and diagnosed MLX compile-cache bypass inside autodiff (`mlx/compile.cpp`). Historical `0.66–0.69x` slowdown did not reproduce (`<= 3.125 pp` `100/32` independent-run variance noted).
 
 ### Strong-T0 Diverse-Template TemporalWiki + Low-Peak Streaming Hybrid (`feat/temporal-wiki-strong-t0`, `c4827ea`, freeze `4af70c4`, VPS local, pending Claude audit `VPS-AUDIT-CLAUDE-TEMPORAL-WIKI-STRONG-T0`)
 - **Held-Out `(44..88)` Results (`132 passed in 254.05s` on VPS CPU, `docs/temporal-wiki-strong-t0.md`):**
@@ -422,12 +423,12 @@ Negative and null results are preserved honestly.
 
 - *(Original-protocol N8 rerun differed from published `d71bcd5` in `41` of `800` nightly accuracy cells; historical & rerun CIs both preserved in report.)*
 
-### Natural-Language BPE Prose Distraction Gating (`feat/jack-distraction-bpe-prose`, `7e2a7e7`, freeze `2fbb764`, VPS local, pending Claude audit `VPS-AUDIT-CLAUDE-DISTRACTION-BPE`)
-- **Held-Out Results (`102 passed in 834.57s` on VPS CPU, `docs/distraction-bpe-prose.md`):**
-  - **Honest negative (routing vs recall gap):** `R8` `10x` adversarial routing carried over to BPE prose (`81.67%` novel-fact writes, `>99%` chatter rejection on both cohorts), yet novel-fact cloze recall dropped from `25.00%` (`5x`) to `8.33%` (`10x`); Standard BPE rejected `~50%` of consistent chatter. `R7` wrote `0%` novel facts in either regime and `100%` of familiar adversarial chatter.
+### Natural-Language BPE Prose Distraction Gating (`feat/jack-distraction-bpe-prose`, `7e2a7e7`, freeze `2fbb764`, VPS local, **`APPROVED WITH RESERVATIONS`** via Claude — remediating in `VPS-W16-FIX-DISTRACTION-BPE`)
+- **Held-Out Results (`102 passed in 389s` Claude audit / `834.57s` sprint on VPS CPU, zero leakage/PII/runs, `docs/distraction-bpe-prose.md`):**
+  - **Honest negative (routing vs recall gap & `0x` floor):** `R8` `10x` adversarial routing carried over to BPE prose (`81.67%` novel writes, `99.81% / 99.69%` chatter rej), yet novel recall was `25.00% -> 8.33%` (`6/24 -> 2/24` probes, equal to no-exposure `R7` `8.33%` control with `24` probes/cell over a `10.42–14.58%` `0x` unchanged floor; Standard BPE `~50%` rejection; `R7` `0%` novel & `100%` familiar adversarial chatter writes). Audit `0` Crit/High, `3` Med (`M1` low-power/floor framing, `M2` ~21-value adversarial redraw scope vs persistent same-prompt answers, `M3` audit script/hashes), `5` Low (`L4–L8`) -> docs/script remediation `VPS-W16-FIX-DISTRACTION-BPE` & Wave 16 strong-base sprint `R-W16-CODEX-BPE-PROSE-STRONG-RECALL`.
 
-## Active 14-Thread Cluster Roster (Wake #22: 6 Host R + 6 VPS + 2 MacBook Air Metal MLX + 0 Host L [WSL2 Hung])
-- **Host R (6):** `R-AUDIT-CLAUDE-INTEGRATED-CL-SUITE`, `R-AUDIT-CLAUDE-MLX-DIM256`, `R-AUDIT-GROK-TITANS-FAST-KERNEL`, `R-AUDIT-GROK-SELECTIVE-BEAT-ONLINE`, `R-W15-FIX-R9-UNIFIED-GATE`, `R-W15-FIX-TEMPORAL-WIKI-128`
-- **VPS (6):** `VPS-REAUDIT-CLAUDE-HARD-SELF-LOCALIZED`, `VPS-W15-FIX-TITANS-CONFLICT-8N`, `VPS-W15-FIX-3TIER-CAPACITY`, `VPS-AUDIT-CLAUDE-TEMPORAL-WIKI-STRONG-T0`, `VPS-AUDIT-CLAUDE-16NIGHT-LWF`, `VPS-AUDIT-CLAUDE-DISTRACTION-BPE`
+## Active 14-Thread Cluster Roster (Wake #23: 6 Host R + 6 VPS + 2 MacBook Air Metal MLX + 0 Host L [WSL2 Hung])
+- **Host R (6):** `R-REAUDIT-CLAUDE-R9-UNIFIED-GATE`, `R-REAUDIT-CLAUDE-TEMPORAL-WIKI-128`, `R-W16-FIX-MLX-DIM256`, `R-W16-CODEX-TITANS-ERASE-ABLATION`, `R-W16-CODEX-R10-CONTENT-GATE`, `R-W16-CODEX-BPE-PROSE-STRONG-RECALL`
+- **VPS (6):** `VPS-AUDIT-CLAUDE-TEMPORAL-WIKI-STRONG-T0`, `VPS-AUDIT-CLAUDE-16NIGHT-LWF`, `VPS-REAUDIT-CLAUDE-TITANS-CONFLICT-8N`, `VPS-REAUDIT-CLAUDE-3TIER-CAPACITY`, `VPS-W16-FIX-DISTRACTION-BPE`, `VPS-W16-CODEX-SELF-LOCALIZED-ANYPOS`
 - **MacBook Air (2, `darwin/arm64` Metal GPU):** `MAC-W13-CODEX-MLX-TITANS-METAL`, `MAC-W15-CODEX-MLX-DIM256-MULTI-NIGHT` (`gpt-6.1-terra`)
-- **Host L (`0/3` active, `3.87 GB` free RAM):** Ubuntu WSL2 hung on `/bin/true` (awaiting user restart authorization)
+- **Host L (`0/3` active, `3.48 GB` free RAM):** Ubuntu WSL2 hung on `/bin/true` (awaiting user restart authorization)
