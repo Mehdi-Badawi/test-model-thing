@@ -3,6 +3,7 @@ from __future__ import annotations
 import tmt.runtime.runtime as runtime
 import tmt.runtime.checkpoint as checkpoint
 import tmt.runtime.benchmark as benchmark
+from tmt.runtime.cl_benchmark import cl_benchmark
 import tmt.model.tokenizers as tokenizers
 import tmt.cli.commands as commands
 import tmt.util.validation as validation
@@ -15,10 +16,10 @@ from pathlib import Path
 # handlers
 
 def handle_init(args: argparse.Namespace, _: argparse.ArgumentParser) -> None:
-    updates, max_bytes, log_interval, save_interval, eval_interval, sample_interval, sample_prompt, sample_seed, sample_length = commands.fetch_defaults(
+    max_bytes, log_interval, save_interval, eval_interval, sample_interval, sample_prompt, sample_seed, sample_length = commands.fetch_defaults(
         commands.TRAIN_BASE,
         (
-            '--updates', '--max-bytes',
+            '--max-bytes',
             '--log-interval', '--save-interval', '--eval-interval', '--sample-interval',
             '--sample-prompt', '--sample-seed', '--sample-length'
         )
@@ -29,7 +30,7 @@ def handle_init(args: argparse.Namespace, _: argparse.ArgumentParser) -> None:
         checkpoint.DummyByteFiles('data/train/**'), checkpoint.DummyByteFiles('data/eval/**'),
         11,
 
-        updates, False, (log_interval, save_interval, eval_interval, sample_interval),
+        commands.DEFAULT_UPDATES, False, (log_interval, save_interval, eval_interval, sample_interval),
         (sample_prompt, sample_seed, sample_length), max_bytes,
         0, 0, 0, None, None, 'example', None, None
     )
@@ -65,6 +66,11 @@ def handle_tokenizer_convert(args: argparse.Namespace, parser: argparse.Argument
 
     _ = tokenizers.BPE(merges)
     checkpoint.write_json(args.output, {'merges': merges}, exclusive = True)
+
+def training_updates(args: argparse.Namespace) -> int | None:
+    if args.updates is None and args.wall_clock_seconds is None: return commands.DEFAULT_UPDATES
+    return args.updates
+
 
 def handle_train(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     # arg conflicts
@@ -117,13 +123,13 @@ def handle_train(args: argparse.Namespace, parser: argparse.ArgumentParser) -> N
 
     runtime.TrainingRun(
         checkpoint_path, args.data, args.eval_data, config, merges,
-        args.seed, args.updates,
+        args.seed, training_updates(args),
         
         (args.log_interval, args.save_interval, args.eval_interval, args.sample_interval),
         (args.sample_prompt, args.sample_seed, args.sample_length),
 
         args.resume, args.max_bytes, new,
-        batch_size = args.batch_size, seq_len = args.seq_len
+        batch_size = args.batch_size, seq_len = args.seq_len, wall_clock_seconds = args.wall_clock_seconds,
     ).run()
 
 def handle_evaluate(args: argparse.Namespace, _: argparse.ArgumentParser) -> None:
@@ -136,11 +142,21 @@ def handle_evaluate(args: argparse.Namespace, _: argparse.ArgumentParser) -> Non
     ))
 
 def handle_benchmark(args: argparse.Namespace, _: argparse.ArgumentParser) -> None:
-    validation.seed(args.seed)
+    benchmark.validate_seeds(args.seed, args.seeds)
     checkpoint.write_json(args.output, benchmark.benchmark(
         checkpoint.load(args.checkpoint)[0],
         args.cola_data, args.seed,
-        args.epochs, args.split
+        args.epochs, args.split, seeds = args.seeds,
+    ))
+
+def handle_cl_benchmark(args: argparse.Namespace, _: argparse.ArgumentParser) -> None:
+    benchmark.validate_seeds(args.seed, args.seeds)
+    model = checkpoint.load(args.checkpoint)[0] if args.checkpoint else None
+    config = checkpoint.load_config(args.config) if args.config else None
+    checkpoint.write_json(args.output, cl_benchmark(
+        model, seed = args.seed, seeds = args.seeds, config = config,
+        warmup_updates = args.warmup_updates, updates = args.updates,
+        wall_clock_seconds = args.wall_clock_seconds, rank = args.rank,
     ))
 
 def handle_generate(args: argparse.Namespace, _: argparse.ArgumentParser) -> None:
@@ -160,10 +176,11 @@ def handle_sweep(args: argparse.Namespace, _: argparse.ArgumentParser) -> None:
 
     runtime.sweep(
         args.data, args.eval_data, args.dev_data, args.grid, args.config, args.output,
-        args.name, args.seed, args.updates,
+        args.name, args.seed, training_updates(args),
         
         (args.log_interval, args.save_interval, args.eval_interval, args.sample_interval),
-        (args.sample_prompt, args.sample_seed, args.sample_length), args.max_bytes
+        (args.sample_prompt, args.sample_seed, args.sample_length), args.max_bytes,
+        wall_clock_seconds = args.wall_clock_seconds,
     )
 
 def handle_inspect(args: argparse.Namespace, _: argparse.ArgumentParser) -> None:

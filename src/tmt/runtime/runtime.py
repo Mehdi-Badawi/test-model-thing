@@ -6,6 +6,7 @@ import tmt.model.tokenizers as tokenizers
 
 import tmt.runtime.checkpoint as checkpoint
 import tmt.runtime.benchmark as benchmark
+from tmt.runtime.budget import Budget, validate_budget
 import tmt.util.validation as validation
 
 import mlx.core as mx
@@ -82,11 +83,13 @@ def run_manifest(
     config: blocks.Config,
     train_files: checkpoint.ByteFiles, eval_files: checkpoint.ByteFiles,
 
-    seed: int, updates: int, resume: bool,
+    seed: int, updates: int | None, resume: bool,
     intervals: tuple[int, int, int, int], sampling: tuple[str, int, int], max_bytes: int,
     
     completed: int, initial_opt_step: int, opt_step: int,
-    start: str, checkpoint_path: str, status: str, error_type: str, error_msg: str
+    start: str, checkpoint_path: str | None, status: str, error_type: str, error_msg: str,
+    wall_clock_seconds: float | None = None, elapsed_seconds: float | None = None,
+    stop_reason: str | None = None,
 ) -> dict[str, Any]:
     log_interval, save_interval, eval_interval, sample_interval = intervals
     sample_prompt, sample_seed, sample_length = sampling
@@ -108,6 +111,7 @@ def run_manifest(
             'seed': seed,
             'updates': updates,
             'resume': resume,
+            **({'wall_clock_seconds': wall_clock_seconds} if wall_clock_seconds is not None else {}),
         },
         'intervals': {
             'log': log_interval,
@@ -122,6 +126,7 @@ def run_manifest(
         },
         'progress': {
             'completed': completed,
+            **({'elapsed_seconds': elapsed_seconds, 'stop_reason': stop_reason} if wall_clock_seconds is not None else {}),
             'opt': {
                 'initial': initial_opt_step,
                 'current': opt_step
@@ -142,18 +147,22 @@ class TrainingRun:
     def __init__(
             self,
             path: validation.FilePath, data: validation.FilePath, eval_data: validation.FilePath,
-            config: blocks.Config | None, merges: tokenizers.Merges | None, seed: int, updates: int,
+            config: blocks.Config | None, merges: tokenizers.Merges | None, seed: int, updates: int | None,
             intervals: tuple[int, int, int, int], sampling: tuple[str, int, int],
             resume: bool = False, max_bytes: int = -1, new: bool = False,
             *, batch_size: int | None = None, seq_len: int | None = None,
+            wall_clock_seconds: float | None = None,
         ):
-        TrainingRun.validate(seed, updates, intervals, sampling)
+        TrainingRun.validate(seed, updates, intervals, sampling, wall_clock_seconds)
 
         # options
 
         self.path = path
         self.seed = seed
         self.updates = updates
+        self.wall_clock_seconds = wall_clock_seconds
+        self.training_elapsed = None
+        self.stop_reason = None
 
         self.log_interval, self.save_interval, self.eval_interval, self.sample_interval = intervals
         self.sample_prompt, self.sample_seed, self.sample_length = sampling
@@ -209,14 +218,18 @@ class TrainingRun:
     def opt_step(self) -> int: return int(self.model.optimizer.opt.state['step'].item())
 
     @staticmethod
-    def validate(seed: int, updates: int, intervals: tuple[int, int, int, int], sampling: tuple[str, int, int]):
+    def validate(
+        seed: int, updates: int | None, intervals: tuple[int, int, int, int],
+        sampling: tuple[str, int, int], wall_clock_seconds: float | None = None,
+    ):
+        validate_budget(updates, wall_clock_seconds)
         validation.seed(seed)
         validation.seed(sampling[1])
         validation.require(sampling[0], 'sample prompt is empty')
 
         for name, value in zip(
-            ('updates', 'sample_length', 'log_interval', 'save_interval', 'eval_interval', 'sample_interval'),
-            (updates, sampling[2], *intervals)
+            ('sample_length', 'log_interval', 'save_interval', 'eval_interval', 'sample_interval'),
+            (sampling[2], *intervals)
         ): validation.positive(value, name)
 
     # logging and saving
@@ -281,9 +294,7 @@ class TrainingRun:
 
         self.evaluated = self.completed
 
-    def save(self) -> None:
-        checkpoint.save(self.checkpoint, self.model, self.config, self.model.tokenizer.mergelist())
-
+    def write_manifest(self, checkpoint_path: str | None) -> None:
         checkpoint.write_json(self.manifest_dir / 'manifest.json', run_manifest(
             self.config, self.files, self.eval_files,
             self.seed, self.updates, self.resume,
@@ -292,9 +303,13 @@ class TrainingRun:
             (self.sample_prompt, self.sample_seed, self.sample_length),
 
             self.max_bytes, self.completed, self.initial_opt_step, self.opt_step,
-            self.stamp[0], str(self.checkpoint.resolve()),
-            self.status, self.error_type, self.error_msg
+            self.stamp[0], checkpoint_path, self.status, self.error_type, self.error_msg,
+            self.wall_clock_seconds, self.training_elapsed, self.stop_reason,
         ))
+
+    def save(self) -> None:
+        checkpoint.save(self.checkpoint, self.model, self.config, self.model.tokenizer.mergelist())
+        self.write_manifest(str(self.checkpoint.resolve()))
 
     # training
 
@@ -309,21 +324,24 @@ class TrainingRun:
         if self.completed % self.sample_interval == 0: self.report_sample()
         if self.completed % self.save_interval == 0: self.save()
 
-    def single_pass(self) -> None:
+    def single_pass(self, budget: Budget | None = None) -> None:
+        if budget is None: budget = Budget(self.updates, self.wall_clock_seconds)
         if (self.model.batch_size, self.model.seq_len) != (1, 1):
-            self.windowed_pass()
+            self.windowed_pass(budget)
             return
 
         start = self.completed
 
         for data in self.files.get():
             self.check_interrupt()
+            if budget.stop_reason(self.completed): break
             data = self.model.tokenizer.encode(data)
 
             self.model.reset()
 
             for index in range(len(data)):
                 self.check_interrupt()
+                if budget.stop_reason(self.completed): break
 
                 end = (index == len(data) - 1)
                 components: dict[str, float] = {}
@@ -336,16 +354,19 @@ class TrainingRun:
                 if name is not None and target != 256 and name in components:
                     nll = components[name]
                     scored_bytes = len(self.model.tokenizer.decode(target))
-                self.record_update(loss, components, nll, scored_bytes)
+                self.record_update(loss, components, nll, scored_bytes, budget)
 
-                if self.completed >= self.updates: break
-                
-            if self.completed >= self.updates: break
+            if budget.stop_reason(self.completed): break
 
         self.check_interrupt()
-        validation.require(self.completed != start, 'failed to locate valid training targets')        
+        validation.require(
+            self.completed != start or budget.stop_reason(self.completed),
+            'failed to locate valid training targets',
+        )
 
-    def record_update(self, loss: mx.array, components: dict[str, float], nll: float, scored_bytes: int) -> None:
+    def record_update(
+        self, loss: mx.array, components: dict[str, float], nll: float, scored_bytes: int, budget: Budget,
+    ) -> None:
         self.completed += 1
         self.loss = float(loss.item())
         self.loss_sum += self.loss
@@ -353,9 +374,10 @@ class TrainingRun:
             self.loss_components[name] = self.loss_components.get(name, 0.0) + value
         self.nll_sum += nll
         self.nll_bytes += scored_bytes
-        self.check_intervals()
+        if budget.wall_clock_seconds is None or budget.elapsed() < budget.wall_clock_seconds:
+            self.check_intervals()
 
-    def windowed_pass(self) -> None:
+    def windowed_pass(self, budget: Budget) -> None:
         start = self.completed
         batch_size, seq_len = self.model.batch_size, self.model.seq_len
         tokenizer = self.model.tokenizer
@@ -364,7 +386,7 @@ class TrainingRun:
         offsets = [0] * batch_size
         self.model.reset(batch_size = batch_size)
 
-        while self.completed < self.updates:
+        while not budget.stop_reason(self.completed):
             self.check_interrupt()
             current, target, reset = [], [], []
             for lane, tokens in enumerate(lanes):
@@ -382,14 +404,17 @@ class TrainingRun:
                 reset.append(fresh)
                 offsets[lane] = end
 
-            if not any(current): break
+            if not any(current) or budget.stop_reason(self.completed): break
             metrics = model.WindowMetrics()
             loss, _ = self.model.train_window(current, target, metrics, reset = reset)
             scored_bytes = sum(len(tokenizer.decode(token)) for lane in target for token in lane if token != 256)
-            self.record_update(loss, metrics.components, metrics.nll_sum, scored_bytes if self.model.loss.nll else 0)
+            self.record_update(loss, metrics.components, metrics.nll_sum, scored_bytes if self.model.loss.nll else 0, budget)
 
         self.check_interrupt()
-        validation.require(self.completed != start, 'failed to locate valid training targets')
+        validation.require(
+            self.completed != start or budget.stop_reason(self.completed),
+            'failed to locate valid training targets',
+        )
 
     def run(self) -> model.Model:
         def interrupt(*_): self.interrupted = True
@@ -413,19 +438,14 @@ class TrainingRun:
             for name in ('loss.jsonl', 'samples.jsonl', 'eval.jsonl'):
                 with open(self.manifest_dir / name, 'a' if self.resume else 'w'): pass
 
-            checkpoint.write_json(self.manifest_dir / 'manifest.json', run_manifest(
-                self.config, self.files, self.eval_files,
-                self.seed, self.updates, self.resume,
+            self.write_manifest(str(self.checkpoint.resolve()) if self.resume else None)
 
-                (self.log_interval, self.save_interval, self.eval_interval, self.sample_interval),
-                (self.sample_prompt, self.sample_seed, self.sample_length),
-
-                self.max_bytes, self.completed, self.initial_opt_step, self.opt_step,
-                self.stamp[0], str(self.checkpoint.resolve()) if self.resume else None,
-                self.status, self.error_type, self.error_msg
-            ))
-
-            while self.completed < self.updates: self.single_pass()
+            budget = Budget(self.updates, self.wall_clock_seconds)
+            try:
+                while not budget.stop_reason(self.completed): self.single_pass(budget)
+                self.stop_reason = budget.stop_reason(self.completed)
+            finally:
+                self.training_elapsed = budget.elapsed()
 
             if self.completed != self.evaluated: self.report_eval()
             self.check_interrupt()
@@ -448,17 +468,7 @@ class TrainingRun:
 
         finally:
             try:
-                checkpoint.write_json(self.manifest_dir / 'manifest.json', run_manifest(
-                    self.config, self.files, self.eval_files,
-                    self.seed, self.updates, self.resume,
-
-                    (self.log_interval, self.save_interval, self.eval_interval, self.sample_interval),
-                    (self.sample_prompt, self.sample_seed, self.sample_length),
-
-                    self.max_bytes, self.completed, self.initial_opt_step, self.opt_step,
-                    self.stamp[0], str(self.checkpoint.resolve()),
-                    self.status, self.error_type, self.error_msg
-                ))
+                self.write_manifest(str(self.checkpoint.resolve()))
 
                 if self.completed != self.logged: self.report_loss()
 
@@ -513,8 +523,9 @@ def sweep_manifest(
     config: blocks.Config, grid: dict[str, list[Any]],
     train_files: checkpoint.ByteFiles, eval_files: checkpoint.ByteFiles, dev_files: checkpoint.ByteFiles,
 
-    seed: int, updates: int, intervals: tuple[int, int, int, int], sampling: tuple[str, int, int], max_bytes: int,
-    completed: int, current: int, start: str, status: str, error_type: str, error_msg: str
+    seed: int, updates: int | None, intervals: tuple[int, int, int, int], sampling: tuple[str, int, int], max_bytes: int,
+    completed: int, current: int, start: str, status: str, error_type: str, error_msg: str,
+    wall_clock_seconds: float | None = None,
 ) -> dict[str, Any]:
     log_interval, save_interval, eval_interval, sample_interval = intervals
     sample_prompt, sample_seed, sample_length = sampling
@@ -540,7 +551,8 @@ def sweep_manifest(
         },
         'training': {
             'seed': seed,
-            'updates': updates
+            'updates': updates,
+            **({'wall_clock_seconds': wall_clock_seconds} if wall_clock_seconds is not None else {}),
         },
         'intervals': {
             'log': log_interval,
@@ -583,7 +595,8 @@ def sweep_run(
     candidate: SweepCandidate, output: Path, name: str,
     data: checkpoint.ByteFiles, eval_data: checkpoint.ByteFiles, dev_data: checkpoint.ByteFiles,
 
-    updates: int, intervals: tuple[int, int, int, int], sampling: tuple[str, int, int], max_bytes: int
+    updates: int | None, intervals: tuple[int, int, int, int], sampling: tuple[str, int, int], max_bytes: int,
+    wall_clock_seconds: float | None = None,
 ) -> SweepExecution:
     run_path = output / f'{name}_{candidate[0]:04d}'
     run_path.mkdir(parents = True, exist_ok = True)
@@ -597,7 +610,7 @@ def sweep_run(
     model = TrainingRun(
         checkpoint_dir, data.pattern, eval_data.pattern,
         candidate[2], None, candidate[1],
-        updates, intervals, sampling, False, max_bytes
+        updates, intervals, sampling, False, max_bytes, wall_clock_seconds = wall_clock_seconds,
     ).run()
 
     score = benchmark.bpb_score(model, list(dev_data.get(max_bytes)))
@@ -606,10 +619,17 @@ def sweep_run(
 def sweep_result(
     candidate: SweepCandidate, execution: SweepExecution,
     data: checkpoint.ByteFiles, dev_data: checkpoint.ByteFiles,
-    updates: int, max_bytes: int
+    updates: int | None, max_bytes: int, wall_clock_seconds: float | None = None,
 ) -> dict[str, Any]:
     index, seed, config = candidate
     model, checkpoint_dir, score = execution
+    timing = {}
+    if wall_clock_seconds is not None:
+        manifest = checkpoint.read_json(checkpoint_dir.parent / 'manifest' / checkpoint_dir.stem / 'manifest.json')
+        timing = {
+            'wall_clock_seconds': wall_clock_seconds,
+            **{key: manifest['progress'][key] for key in ('completed', 'elapsed_seconds', 'stop_reason')},
+        }
 
     return {
         'model': checkpoint.group_config(config),
@@ -620,7 +640,8 @@ def sweep_result(
         },
         'training': {
             'seed': seed,
-            'updates': updates
+            'updates': updates,
+            **timing,
         },
         'eval': score,
         'run': {
@@ -633,10 +654,10 @@ def sweep(
     data: validation.FilePath, eval_data: validation.FilePath, dev_data: validation.FilePath,
     grid_path: validation.FilePath, config_path: validation.FilePath, output_path: validation.FilePath,
 
-    name: str, seed: int, updates: int, intervals: tuple[int, int, int, int], sampling: tuple[str, int, int],
-    max_bytes: int = -1
+    name: str, seed: int, updates: int | None, intervals: tuple[int, int, int, int], sampling: tuple[str, int, int],
+    max_bytes: int = -1, *, wall_clock_seconds: float | None = None,
 ) -> dict[str, Any]:    
-    TrainingRun.validate(seed, updates, intervals, sampling)
+    TrainingRun.validate(seed, updates, intervals, sampling, wall_clock_seconds)
     config = checkpoint.load_config(config_path)
 
     grid = checkpoint.read_json(grid_path)
@@ -666,7 +687,7 @@ def sweep(
         config, grid,
         train_files, eval_files, dev_files,
         seed, updates, intervals, sampling, max_bytes,
-        completed, current, start, status, error_type, error_msg
+        completed, current, start, status, error_type, error_msg, wall_clock_seconds,
     ))
 
     try:
@@ -679,10 +700,10 @@ def sweep(
             run = sweep_run(
                 candidate, output, name,
                 train_files, eval_files, dev_files,
-                updates, intervals, sampling, max_bytes
+                updates, intervals, sampling, max_bytes, wall_clock_seconds,
             )
 
-            row = sweep_result(candidate, run, train_files, dev_files, updates, max_bytes)
+            row = sweep_result(candidate, run, train_files, dev_files, updates, max_bytes, wall_clock_seconds)
             checkpoint.append_jsonl(output / 'results.jsonl', row)
             rows.append(row)
 
@@ -691,7 +712,7 @@ def sweep(
                 config, grid,
                 train_files, eval_files, dev_files,
                 seed, updates, intervals, sampling, max_bytes,
-                completed, current, start, status, error_type, error_msg
+                completed, current, start, status, error_type, error_msg, wall_clock_seconds,
             ))
 
         status = 'complete'
@@ -713,7 +734,7 @@ def sweep(
             config, grid,
             train_files, eval_files, dev_files,
             seed, updates, intervals, sampling, max_bytes,
-            completed, current, start, status, error_type, error_msg
+            completed, current, start, status, error_type, error_msg, wall_clock_seconds,
         ))
 
     return min(rows, key = lambda row: row['eval']['full']['bpb'])
