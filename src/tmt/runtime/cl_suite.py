@@ -107,7 +107,7 @@ def step(model):
     return model.optimizer.opt.state['step'].item()
 
 
-def train(model, schedule, updates, *, replay=False, adapter=None, objective=None):
+def train(model, schedule, updates, *, replay=False, expected_replay_tokens=None, adapter=None, objective=None):
     start_step = step(model) if adapter is None else adapter.optimizer_step
     completed = tokens = replay_tokens = 0
     for window in islice(cycle(schedule), updates):
@@ -119,13 +119,15 @@ def train(model, schedule, updates, *, replay=False, adapter=None, objective=Non
             model.train_window(window.current, window.target, reset=(window.reset,) * BATCH,
                                logit_loss=loss, check_finite=True)
         else:
-            adapter.train_window(model, window.current, window.target, reset=window.reset)
+            adapter.train_window(model, window.current, window.target, reset=window.reset, logit_loss=loss)
         completed += 1
         tokens += sum(map(len, window.target))
         replay_tokens += window.replay_tokens
     end_step = step(model) if adapter is None else adapter.optimizer_step
     budget = modular.optimizer_budget(completed, tokens, end_step - start_step, updates, updates * BATCH * WIDTH)
-    if replay_tokens != (tokens // 2 if replay else 0):
+    if expected_replay_tokens is None:
+        expected_replay_tokens = tokens // 2 if replay else 0
+    if replay_tokens != expected_replay_tokens:
         raise RuntimeError('optimizer replay balance was not met')
     return {**budget, 'step_start': start_step, 'step_end': end_step,
             'replay_tokens': replay_tokens, 'stream_tokens': tokens - replay_tokens}

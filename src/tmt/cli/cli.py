@@ -93,6 +93,7 @@ HANDLERS: dict[str, commands.Handler] = {
     'benchmark': handlers.handle_benchmark,
     'cl-benchmark': handlers.handle_cl_benchmark,
     'cl-suite': handlers.handle_cl_suite,
+    'cl-suite-v3': handlers.handle_cl_suite_v3,
     'generate': handlers.handle_generate,
     'sweep': handlers.handle_sweep,
     'inspect': handlers.handle_inspect,

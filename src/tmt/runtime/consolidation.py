@@ -175,7 +175,7 @@ class Consolidation:
         mx.eval(fast, loss, stop, arrival, episode.arrival, episode.teacher)
         return loss, (arrival, stop), fast, episode
 
-    def wake_documents(self, model: Model, documents: Sequence[bytes]) -> int:
+    def wake_documents(self, model: Model, documents: Sequence[bytes], *, logit_adapter=None) -> int:
         """Batch slow prefills for short documents and adapt the fast decoder in arrival order."""
         validation.require(model.consolidation is self, 'memory belongs to another model')
         tokens = [tuple(model.tokenizer.encode(doc)) for doc in documents]
@@ -186,6 +186,8 @@ class Consolidation:
             for offset in range(0, len(tokens), model.batch_size):
                 batch = tokens[offset:offset + model.batch_size]
                 features, logits = model.rollout_window(batch, reset=True, fast=False)
+                if logit_adapter is not None:
+                    logits = logit_adapter(features, logits)
                 for lane, doc in enumerate(batch):
                     for pos, target in enumerate((*doc[1:], 256)):
                         _, _, fast, episode = self._wake_observation(

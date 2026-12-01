@@ -15,7 +15,7 @@ from tmt.util.validation import ValidationError
 def test_cli_registration_and_defaults(capsys):
     args = cli.setup().parse_args(['cl-suite'])
     assert args.command == 'cl-suite'
-    assert args.json == Path('cl-suite.json')
+    assert args.json == Path('runs/cl-suite.json')
     assert args.markdown is args.seeds is args.warmup_updates is args.shift_updates is None
     assert suite.SEEDS == (11, 22, 33, 44, 55)
     cli.main(['cl-suite', '--help'])

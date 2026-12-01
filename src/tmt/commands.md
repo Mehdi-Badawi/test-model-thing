@@ -88,7 +88,7 @@ Arm timing includes synchronized post-warmup adaptation and excludes held-out ev
 ## cl-suite
 
 ```sh
-PYTHONPATH=./src python -m tmt cl-suite --json cl-suite.json --markdown cl-suite.md
+PYTHONPATH=./src python -m tmt cl-suite --markdown runs/cl-suite.md
 ```
 
 Runs a fixed-budget synthetic fact-shift comparison at dimension 128, two layers, and `(B, T) = (16, 8)`.
@@ -100,12 +100,29 @@ TMT0 also runs K=8 TBPTT and a rank-8 detachable adapter from the same warmup re
 | `--seeds N [N ...]` | `11 22 33 44 55` | Use distinct seeds for paired trials. |
 | `--warmup-updates N` | `32` | Prior-stream optimizer updates per architecture and seed. |
 | `--shift-updates N` | `16` | Adaptation optimizer updates per method and seed. |
-| `--json PATH` | `cl-suite.json` | Save strict JSON with per-seed rows, accounting checks, and summary statistics. |
+| `--json PATH` | `runs/cl-suite.json` | Save strict JSON with per-seed rows, accounting checks, and summary statistics. |
 | `--markdown PATH` | Unset | Also save the Markdown table printed to standard output. |
 
 Both update counts must be positive and even so each run consumes complete two-window documents.
 Every adaptation update optimizes 128 real targets, including stop targets, and the JSON records wake arrivals separately.
 The Markdown table uses sample standard deviation across seeds. See [the suite protocol and results](../../docs/integrated-cl-suite-v2.md).
+
+## cl-suite-v3
+
+```sh
+PYTHONPATH=./src python -m tmt cl-suite-v3 --markdown runs/cl-suite-v3.md
+```
+
+Run all six methods on seven architecture configurations with matched optimizer steps,
+one full shift epoch, and two full shift epochs. The default eight-night trajectory reports
+both nights 4 and 8. JSON and optional Markdown are each replaced atomically.
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--seeds N [N ...]` | `99 110 121 132 143` | Use distinct seeds for paired trials. |
+| `--nights {4,8}` | `8` | Stop at the specified night. |
+| `--json PATH` | `runs/cl-suite-v3.json` | Save every night, per-seed outcomes, and endpoint summaries. |
+| `--markdown PATH` | Unset | Save the endpoint tables printed to standard output. |
 
 ## generate
 

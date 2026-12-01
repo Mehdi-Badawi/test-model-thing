@@ -11,8 +11,10 @@ import tmt.util.validation as validation
 import argparse
 import glob
 import json
+import os
 from pathlib import Path
 import sys
+from tempfile import NamedTemporaryFile
 
 # handlers
 
@@ -161,26 +163,61 @@ def handle_cl_benchmark(args: argparse.Namespace, _: argparse.ArgumentParser) ->
     ))
 
 
-def handle_cl_suite(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
-    from tmt.runtime import cl_suite
-
+def suite_output_paths(args: argparse.Namespace, parser: argparse.ArgumentParser, default: Path) -> None:
     if args.markdown is not None and args.markdown.resolve() == args.json.resolve():
         parser.error('--json and --markdown require distinct paths')
+    if args.json == default:
+        args.json.parent.mkdir(exist_ok=True)
     validation.file_parent(args.json)
     if args.markdown is not None:
         validation.file_parent(args.markdown)
+
+
+def atomic_report(path: Path, contents: str) -> None:
+    stream = NamedTemporaryFile(dir=path.parent, prefix=f'.{path.name}.', delete=False)
+    temporary = Path(stream.name)
+    try:
+        with stream:
+            stream.write(contents.encode('utf-8'))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def write_suite_reports(args: argparse.Namespace, output: str, table: str) -> None:
+    atomic_report(args.json, output)
+    if args.markdown is not None:
+        atomic_report(args.markdown, table)
+    print(table, end='')
+
+
+def suite_progress(line: str) -> None:
+    print(line, file=sys.stderr, flush=True)
+
+
+def handle_cl_suite(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    from tmt.runtime import cl_suite
+
+    suite_output_paths(args, parser, commands.CL_SUITE['--json']['default'])
     report = cl_suite.run(
         seeds=cl_suite.SEEDS if args.seeds is None else args.seeds,
         warmup_updates=cl_suite.WARMUP_UPDATES if args.warmup_updates is None else args.warmup_updates,
         shift_updates=cl_suite.SHIFT_UPDATES if args.shift_updates is None else args.shift_updates,
-        progress=lambda line: print(line, file=sys.stderr, flush=True),
+        progress=suite_progress,
     )
-    output = cl_suite.json_report(report)
-    table = cl_suite.markdown(report)
-    args.json.write_text(output, encoding='utf-8')
-    if args.markdown is not None:
-        args.markdown.write_text(table, encoding='utf-8')
-    print(table, end='')
+    write_suite_reports(args, cl_suite.json_report(report), cl_suite.markdown(report))
+
+
+def handle_cl_suite_v3(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    from tmt.runtime import cl_suite, cl_suite_v3
+
+    suite_output_paths(args, parser, commands.CL_SUITE_V3['--json']['default'])
+    report = cl_suite_v3.run(
+        seeds=cl_suite_v3.SEEDS if args.seeds is None else args.seeds, nights=args.nights, progress=suite_progress,
+    )
+    write_suite_reports(args, cl_suite.json_report(report), cl_suite_v3.markdown(report))
 
 def handle_generate(args: argparse.Namespace, _: argparse.ArgumentParser) -> None:
     validation.seed(args.seed)
