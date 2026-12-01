@@ -43,6 +43,11 @@ class LowRank(nn.Module):
         return mx.sum(mx.einsum('btkr,kvr->btkv', hidden, self.up) * gates[:, None, :, None], axis=2)
 
 
+def weighted_fact_losses(losses, fact_weight):
+    weights = mx.where(mx.arange(losses.shape[1]) == 13, fact_weight, 1.)
+    return losses * weights * (losses.shape[1] / mx.sum(weights))
+
+
 class Adapter(nn.Module):
     def __init__(self, model, router, rank, seed, placement, lr, warmup, init, inherit_step=False, fact_weight=1., contrast=False):
         super().__init__()
@@ -106,8 +111,7 @@ class Adapter(nn.Module):
         def objective():
             logits = self.forward(current, gates)
             losses = mx.logsumexp(logits, axis=-1) - mx.take_along_axis(logits, dest[..., None], axis=-1)[..., 0]
-            weights = mx.where(mx.arange(losses.shape[1]) == 13, self._fact_weight, 1.)
-            losses = losses * weights * (losses.shape[1] / mx.sum(weights))
+            losses = weighted_fact_losses(losses, self._fact_weight)
             return ood.active_slot_loss(losses, gates)
         loss, grads = nn.value_and_grad(self, objective)()
         if not math.isfinite(loss.item()):

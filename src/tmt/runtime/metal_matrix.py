@@ -63,7 +63,7 @@ def episode_bytes(episodes):
     return sum(4 * (len(e.context) + 1) + e.arrival.nbytes + e.teacher.nbytes for e in episodes)
 
 
-def train_method(model, state, corpus, seed, method, updates, adapter):
+def train_method(model, state, corpus, seed, method, updates, adapter, *, lwf_weight=1.0):
     shift = tuple(scaled.batches(corpus.shift, stop=True))
     replay = ()
     if method == METHODS[1]:
@@ -128,7 +128,7 @@ def train_method(model, state, corpus, seed, method, updates, adapter):
                 mx.eval(logits)
                 dest = mx.array(target)
                 mask = lwf_mask(logits, dest, method != METHODS[3], count if method == METHODS[-1] else 0)
-                extra = lambda out, teacher=logits, keep=mask: {'lwf': mx.where(keep, kl(teacher, out), 0.0)}
+                extra = lambda out, teacher=logits, keep=mask: {'lwf': lwf_weight * mx.where(keep, kl(teacher, out), 0.0)}
             train_window(model, adapter, current, target, extra)
             optimized_tokens += scaled.BATCH * scaled.WIDTH
     elapsed = perf_counter() - start
