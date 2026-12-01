@@ -14,7 +14,7 @@ import mlx.utils as util
 
 from tmt.model.model import Model
 from tmt.runtime import checkpoint
-from tmt.runtime.consolidation import replay_schedule
+from tmt.runtime.consolidation import EpisodicMemory, replay_schedule
 from tmt.runtime.regularization import EWC, Example, FrozenTeacher, kl_divergence, log_probs
 from tmt.util.validation import require
 
@@ -68,9 +68,22 @@ def learn(model: Model, context: tuple[int, ...], target: int, **options) -> Non
     model.train_step((context[-1], target, target == 256), **options)
 
 
-def remember(model: Model, examples: Iterable[Example]) -> None:
+def remember(model: Model, examples: Iterable[Example], *, reservoir: EpisodicMemory | None = None) -> None:
     for context, target in examples:
-        model.consolidation.wake_step(model, (context[-1], target, target == 256), context[:-1])
+        model.consolidation.wake_step(model, (context[-1], target, target == 256), context[:-1], reservoir = reservoir)
+
+
+def copy_slow_model(base: Model, config: dict, *, sgd: bool = False) -> Model:
+    with checkpoint.preserve_seed():
+        model = Model(config)
+    model.update(util.tree_map(mx.array, base.trainable_parameters()))
+    if sgd:
+        model.optimizer.opt = opt.SGD(learning_rate = model.optimizer.lr)
+        model.optimizer.opt.state['step'] = mx.array(base.optimizer.opt.step)
+    else:
+        model.optimizer.opt.state = util.tree_map(mx.array, base.optimizer.opt.state)
+    mx.eval(model.parameters(), model.optimizer.opt.state)
+    return model
 
 
 @dataclass(frozen = True)
@@ -96,16 +109,8 @@ def run_arm(
             'capacity': BUDGET, 'context_length': 4, 'sleep_steps': BUDGET, 'seed': seed,
             'fast_lr': 4.0, 'teacher_weight': 0.5, 'anchor_weight': 1.0 if arm == BUFFER_FREE_SLEEP else 0.25,
         }
-    with checkpoint.preserve_seed():
-        model = Model(config)
-    model.update(util.tree_map(mx.array, base.trainable_parameters()))
+    model = copy_slow_model(base, config, sgd = arm == 'SGD-EWC')
     initial_step = base.optimizer.opt.step
-    if arm == 'SGD-EWC':
-        model.optimizer.opt = opt.SGD(learning_rate = model.optimizer.lr)
-        model.optimizer.opt.state['step'] = mx.array(initial_step)
-    else:
-        model.optimizer.opt.state = util.tree_map(mx.array, base.optimizer.opt.state)
-    mx.eval(model.parameters(), model.optimizer.opt.state)
 
     arrivals = stream(novel, 4, seed, b'B')
     require(len(arrivals) == BUDGET, 'unexpected wake stream length')
@@ -161,15 +166,25 @@ def run_arm(
     )
 
 
-def compare(seed: int) -> dict:
+def scoped_pair() -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
     prior, novel = clauses(b'abcdefgh'), clauses(b'ijklmnop')
     novel[:4] = [(key, ord('0') + ord('1') - answer) for key, answer in prior[:4]]
+    return prior, novel
+
+
+def pretrain(prior: list[tuple[int, int]], seed: int) -> Model:
     with checkpoint.preserve_seed():
         checkpoint.seed(seed)
         base = Model({**checkpoint.DEFAULT_CONFIG, 'dim': 12, 'layers': 1, 'spread': 8,
                       'loss': 'ceonly', 'lr': (1000, 2000, 0.02)})
     for context, target in stream(prior, 10, seed, b'A'):
         learn(base, context, target)
+    return base
+
+
+def compare(seed: int) -> dict:
+    prior, novel = scoped_pair()
+    base = pretrain(prior, seed)
     results = [
         run_arm(base, arm, None, seed, prior, novel)
         for arm in ('Online', *REPLAY_ARMS, 'LwF', BUFFER_FREE_SLEEP)

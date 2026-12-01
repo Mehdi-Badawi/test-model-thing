@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import random
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, fields
+from itertools import islice
 from typing import TYPE_CHECKING
 
 import mlx.core as mx
@@ -29,12 +30,13 @@ class ConsolidationConfig:
     seed: int = 0
     anchor_mode: str = 'uniform'
     anchor_temperature: float = 1.0
+    distillation_temperature: float = 1.0
 
     def __post_init__(self) -> None:
         for name in ('capacity', 'context_length', 'sleep_steps'):
             value = getattr(self, name)
             validation.require(type(value) is int and value > 0, f'{name} must be a positive integer')
-        for name in ('fast_lr', 'teacher_weight', 'anchor_weight', 'anchor_temperature'):
+        for name in ('fast_lr', 'teacher_weight', 'anchor_weight', 'anchor_temperature', 'distillation_temperature'):
             value = getattr(self, name)
             validation.finite(value, name)
             validation.positive(value, name)
@@ -133,7 +135,7 @@ class Consolidation:
 
     def wake_step(
         self, model: Model, inputs: ModelInputs, prefix: tuple[int, ...] = (),
-        metrics: dict[str, float] | None = None
+        metrics: dict[str, float] | None = None, *, reservoir: EpisodicMemory | None = None,
     ) -> tuple[mx.array, tuple[mx.array, mx.array]]:
         """Predict before adapting to the observed next token, leaving slow weights frozen."""
         validation.require(model.consolidation is self, 'memory belongs to another model')
@@ -163,7 +165,8 @@ class Consolidation:
         finally:
             model.restore(snapshot)
 
-        self.memory.add(episode)
+        destination = self.memory if reservoir is None else reservoir
+        destination.add(episode)
         self._fast = fast
         if metrics is not None: metrics['wake_ce'] = float(loss.item())
         return loss, (arrival, stop)
@@ -191,15 +194,27 @@ class Consolidation:
             validation.require(anchor._owner is self, 'buffer-free anchor belongs to another memory')
         episodes = self.memory.episodes if control is None else control._prior
         if not episodes: return SleepReport(0, 0.0, 0.0, 0.0)
+        schedule = replay_schedule(episodes, self.config.sleep_steps, self.config.seed)
+        return self.distill_replay(model, schedule, teacher = None if anchor is None else anchor._teacher)
+
+    def distill_replay(
+        self, model: Model, schedule: Iterable[Episode], *, teacher: FrozenTeacher | None = None,
+    ) -> SleepReport:
+        """Distill an explicit replay schedule of exactly the configured length."""
+        validation.require(model.consolidation is self, 'memory belongs to another model')
+        steps = self.config.sleep_steps
+        episodes = tuple(islice(schedule, steps + 1))
+        validation.require(len(episodes) == steps, 'unexpected sleep schedule length')
+        validation.require(teacher is None or self.config.anchor_mode == 'uniform',
+                           'frozen teacher requires uniform anchor weighting')
 
         snapshot = model.snapshot()
         parameters = model.trainable_parameters()
         optimizer = util.tree_map(lambda value: value, model.optimizer.opt.state)
         total_loss = teacher_kl = anchor_kl = 0.0
-        steps = self.config.sleep_steps
         try:
-            for episode in replay_schedule(episodes, steps, self.config.seed):
-                anchor_logits = None if anchor is None else anchor._teacher.logits(episode.context)
+            for episode in episodes:
+                anchor_logits = None if teacher is None else teacher.logits(episode.context)
                 model.replay_prefix(episode.context[:-1])
                 terms: dict[str, float] = {}
                 loss, _ = model.train_step(
@@ -224,16 +239,23 @@ class Consolidation:
         self, logits: mx.array, episode: Episode, anchor_logits: mx.array | None = None,
     ) -> dict[str, mx.array]:
         student = log_probs(logits)
-        anchor = log_probs(episode.arrival if anchor_logits is None else anchor_logits)
+        anchor = log_probs(episode.arrival)
         anchor_weight = self.config.anchor_weight
         if self.config.anchor_mode == 'surprise_gated':
             # Surprise uses the pre-adaptation prediction stored with the episode.
             temperature = max(self.config.anchor_temperature, mx.finfo(mx.float32).smallest_normal)
             anchor_weight = anchor_weight * mx.exp(anchor[episode.target] / temperature)
 
+        if anchor_logits is None:
+            anchor_kl = kl_divergence(student, anchor)
+        else:
+            temperature = self.config.distillation_temperature
+            anchor_kl = temperature ** 2 * kl_divergence(
+                log_probs(logits.astype(mx.float32) / temperature), log_probs(anchor_logits / temperature),
+            )
         return {
             'teacher_kl': self.config.teacher_weight * kl_divergence(student, log_probs(episode.teacher)),
-            'anchor_kl': anchor_weight * kl_divergence(student, anchor),
+            'anchor_kl': anchor_weight * anchor_kl,
         }
 
     def checkpoint_tensors(self) -> dict[str, mx.array]:
