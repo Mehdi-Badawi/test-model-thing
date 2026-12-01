@@ -6,7 +6,7 @@ import mlx.core as mx
 import mlx.nn as nn
 from mlx.utils import tree_flatten, tree_map
 
-from tmt.model.blocks import Fields, TitansBlock, TMT0Block
+from tmt.model.blocks import Fields, TitansBlock, TMT0Block, _titans_read
 from tmt.model.model import Model
 from tmt.util.validation import require
 
@@ -72,30 +72,50 @@ def rollout(
 
 
 def episode_loss(
-    model: Model, batch: EpisodeBatch, *, meta: bool,
+    model: Model, batch: EpisodeBatch, *, meta: bool, memory_read_weight: float = 0.0,
 ) -> tuple[mx.array, list[Fields]]:
     tokens = mx.concatenate([batch.context, batch.query], axis = 1)
     # TMT0's standard eligibility traces differentiate its recurrent decay and
     # encoder through time. Full unrolling gives that gradient at fixed weights.
     detach = not meta and model.config['block'] == 'titans'
-    outputs, state = rollout(model, tokens, initial_state(model, tokens.shape[0]), detach = detach)
+    initial = initial_state(model, tokens.shape[0])
+    if memory_read_weight:
+        # Supervise the content already present before the query can write.
+        # The same episodic target trains both readouts without extra examples.
+        block = model.blocks[0]
+        _, support = rollout(model, batch.context, initial)
+        entity = model.encoder(batch.query[:, -1])
+        read = _titans_read(support[0]['M'], block._unit(block.key(entity)))
+        read_logits = read @ model.decoder.decode.weight.T
+        read_loss = nn.losses.cross_entropy(read_logits, batch.targets, reduction = 'mean')
+        outputs, state = rollout(model, batch.query, support)
+    else:
+        outputs, state = rollout(model, tokens, initial, detach = detach)
     if meta:
         logits = model.decoder.decode(outputs[:, -1])
         targets = batch.targets
     else:
         logits = model.decoder.decode(outputs)
         targets = mx.concatenate([tokens[:, 1:], batch.targets[:, None]], axis = 1)
-    return nn.losses.cross_entropy(logits, targets, reduction = 'mean'), state
+    loss = nn.losses.cross_entropy(logits, targets, reduction = 'mean')
+    if memory_read_weight:
+        loss = (loss + memory_read_weight * read_loss) / (1.0 + memory_read_weight)
+    return loss, state
 
 
-def episode_value_and_grad(model: Model, batch: EpisodeBatch, *, meta: bool = True):
+def episode_value_and_grad(
+    model: Model, batch: EpisodeBatch, *, meta: bool = True, memory_read_weight: float = 0.0,
+):
     """Differentiate a single outer objective with local, uncommitted fast state."""
     require(not meta or model.config['block'] == 'titans', 'meta training requires a Titans model')
+    require(not memory_read_weight or (
+        0 < memory_read_weight < float('inf') and meta and len(model.blocks) == 1
+    ), 'memory read supervision requires single-block Meta-Titans and a finite positive weight')
     params = model.trainable_parameters()
 
     def loss(parameters):
         model.update(parameters)
-        return episode_loss(model, batch, meta = meta)
+        return episode_loss(model, batch, meta = meta, memory_read_weight = memory_read_weight)
 
     try:
         return mx.value_and_grad(loss)(params)
@@ -113,9 +133,9 @@ def validate_state(model: Model, state: list[Fields]) -> None:
 
 def train_episode_batch(
     model: Model, batch: EpisodeBatch, *, meta: bool = True, clip_norm: float | None = None,
-    metrics: dict[str, float] | None = None,
+    metrics: dict[str, float] | None = None, memory_read_weight: float = 0.0,
 ) -> float:
-    (loss, state), grads = episode_value_and_grad(model, batch, meta = meta)
+    (loss, state), grads = episode_value_and_grad(model, batch, meta = meta, memory_read_weight = memory_read_weight)
     checks = [mx.all(mx.isfinite(grad)) for _, grad in tree_flatten(grads)]
     require(mx.all(mx.stack([mx.isfinite(loss), *checks])).item(), 'non-finite episode loss or gradient')
     validate_state(model, state)

@@ -68,6 +68,14 @@ def _wake_cache(
     if not wrappers:
         return ()
 
+    contexts, queries, context_rows, boundaries = _wake_inputs(records, wrappers, noise_seed)
+    scores = consolidation.wake_live(model, contexts, mx.concatenate(queries), context_rows)
+    return tuple(consolidation.ReplayBatch(query, logits) for query, logits in zip(
+        queries, mx.split(scores, boundaries[:-1]), strict = True,
+    ))
+
+
+def _wake_inputs(records: bench.Session, wrappers, noise_seed: int):
     # A presentation repeats a context for every fact in its group. Advance
     # each independent context once, then expand its state for the queries.
     starts, group_ids = [], []
@@ -88,10 +96,7 @@ def _wake_cache(
         queries.append(replay.query)
         boundaries.append(len(context_rows))
 
-    scores = consolidation.wake_live(model, mx.concatenate(contexts), mx.concatenate(queries), mx.array(context_rows))
-    return tuple(consolidation.ReplayBatch(query, logits) for query, logits in zip(
-        queries, mx.split(scores, boundaries[:-1]), strict = True,
-    ))
+    return mx.concatenate(contexts), queries, mx.array(context_rows), boundaries
 
 
 def _wake_metrics(replay, current: bench.Session, prior: tuple[bench.Session, ...]) -> dict:

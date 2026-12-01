@@ -18,6 +18,7 @@ INIT_SCALE = 0.5
 
 def pretrain(
     seed: int, variant: str, steps: int, batch_size: int, *, stream_seed: int | None = None,
+    memory_read_weight: float = 0.0,
 ) -> tuple[Model, dict]:
     stream_seed = seed if stream_seed is None else stream_seed
     config = {
@@ -54,6 +55,7 @@ def pretrain(
         metrics = {}
         losses.append(episodic.train_episode_batch(
             model, data, clip_norm = CLIP_NORM if variant == 'clip' else None, metrics = metrics,
+            memory_read_weight = memory_read_weight,
         ))
         norms.append(metrics['grad_norm'])
     return model, {
