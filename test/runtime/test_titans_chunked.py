@@ -57,10 +57,12 @@ def test_chunked_rollout_and_gradients_match_token_loop(model_init, dim, length,
 
 @pytest.mark.parametrize('threshold,ungated', [(0.0, False), (0.05, False), (0.65, True)])
 @pytest.mark.parametrize('detach', [False, True])
-def test_chunked_multilayer_state_and_boundary_gradients(model_init, threshold, ungated, detach):
+@pytest.mark.parametrize('checkpoint_chunks', [False, True])
+def test_chunked_multilayer_state_and_boundary_gradients(model_init, threshold, ungated, detach, checkpoint_chunks):
     model = model_init({
         **LEARNED, 'dim': 32, 'layers': 2, 'titans_learned_memory': ungated,
         'titans_surprise_threshold': threshold,
+        'titans_checkpoint_chunks': checkpoint_chunks,
     })
     tokens = mx.arange(20).reshape(1, -1)
     _, warm = episodic.rollout(model, tokens[:, :3], episodic.initial_state(model, 1), trace = [])

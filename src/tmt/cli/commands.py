@@ -262,6 +262,7 @@ TITANS_MULTISESSION.update({
     '--chunk-size': {'type': int, 'choices': (8, 16, 32, 64), 'help': 'compiled recurrence bucket (default: 8)'},
     '--device': {'choices': ('cpu', 'gpu'), 'default': 'cpu', 'help': 'MLX device (default: cpu)'},
     '--wake-batch-size': {'type': int, 'choices': (1, 2, 4, 8), 'help': 'presentations per Wake batch (default: 1)'},
+    '--checkpoint-chunks': {'action': 'store_true', 'help': 'recompute chunk intermediates during differentiation'},
     '--checkpoint-dir': {'help': 'directory for per-arm checkpoints at completed night boundaries'},
     '--resume': {'action': 'store_true', 'help': 'continue the arms saved in --checkpoint-dir'},
 })

@@ -43,7 +43,7 @@ def handle_titans_multisession(args: argparse.Namespace, _: argparse.ArgumentPar
     overrides = {
         name: getattr(args, name)
         for name in ('seeds', 'pretrain_steps', 'batch_size', 'through_night', 'arms',
-                     'dim', 'chunk_size', 'wake_batch_size')
+                     'dim', 'chunk_size', 'wake_batch_size', 'checkpoint_chunks')
         if getattr(args, name) is not None
     }
     directory = Path(args.checkpoint_dir) if args.checkpoint_dir else None

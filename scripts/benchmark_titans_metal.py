@@ -182,6 +182,7 @@ def scaling(args):
                 pretrain_steps = args.pretrain_steps, batch_size = args.batch_size,
                 through_night = args.through_night, arms = tuple(args.arms),
                 wake_batch_size = args.wake_batch_size,
+                checkpoint_chunks = args.checkpoint_chunks,
                 progress = lambda line: print(line, flush = True),
             )
         mx.synchronize()
@@ -215,6 +216,7 @@ def main():
     parser.add_argument('--execution', choices = ('eager', 'compiled'), default = 'compiled')
     parser.add_argument('--wake-batch-size', type = int, choices = (1, 2, 4, 8), default = 2)
     parser.add_argument('--chunk-size', type = int, choices = blocks.TITANS_CHUNK_SIZES, default = 8)
+    parser.add_argument('--checkpoint-chunks', action = argparse.BooleanOptionalAction, default = True)
     parser.add_argument('--pretrain-steps', type = int, default = bench.DEFAULT_PRETRAIN_STEPS)
     parser.add_argument('--batch-size', type = int, default = bench.DEFAULT_PRETRAIN_BATCH)
     parser.add_argument('--through-night', type = int, choices = range(1, 9), default = 8)

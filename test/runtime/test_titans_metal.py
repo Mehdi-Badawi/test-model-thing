@@ -28,10 +28,13 @@ def metal():
 
 @pytest.mark.parametrize('dim', (128, 256))
 @pytest.mark.parametrize('chunk_size', (8, 16, 32, 64))
-def test_metal_buckets_match_eager_logits_state_loss_and_all_gradients(metal, model_init, dim, chunk_size):
+@pytest.mark.parametrize('checkpoint_chunks', (False, True))
+def test_metal_buckets_match_eager_logits_state_loss_and_all_gradients(
+    metal, model_init, dim, chunk_size, checkpoint_chunks,
+):
     model = model_init({'block': 'titans', 'loss': 'ceonly', 'dim': dim,
                         'titans_learned_memory': True, 'titans_surprise_threshold': 0.65,
-                        'titans_chunk_size': chunk_size})
+                        'titans_chunk_size': chunk_size, 'titans_checkpoint_chunks': checkpoint_chunks})
     tokens = ((mx.arange(2 * (chunk_size + 1)) * 53 + 17) % 256).reshape(2, -1)
     # Warm the recurrent state so a remainder cannot accidentally reset M/S/key.
     _, state = episodic.rollout(model, tokens[:, :3], episodic.initial_state(model, 2), trace = [])
@@ -141,7 +144,8 @@ def test_metal_full_scoped_night_matches_eager_parameters_optimizer_and_morning_
     # One realistic 64-update night compares every persisted tensor, not accuracy
     # alone. The source is shared; Wake never mutates it.
     source = model_init({'block': 'titans', 'dim': dim, 'loss': 'ceonly',
-                         'titans_learned_memory': True, 'titans_surprise_threshold': 0.65})
+                         'titans_learned_memory': True, 'titans_surprise_threshold': 0.65,
+                         'titans_checkpoint_chunks': True})
     seen = multi.sessions(11)['disjoint'][:1]
     mx.disable_compile()
     try:
@@ -160,7 +164,7 @@ def test_metal_full_scoped_night_matches_eager_parameters_optimizer_and_morning_
 def test_eight_night_scaling_checks_exact_prior_drift_and_budget(metal, monkeypatch, dim):
     monkeypatch.setattr(multi, 'SLEEP_STEPS', 2)
     report = multi.run((11,), pretrain_steps = 2, batch_size = 2, through_night = 8,
-                       dim = dim, wake_batch_size = 8, arms = ('sleep_kl_scoped',))
+                       dim = dim, wake_batch_size = 8, checkpoint_chunks = True, arms = ('sleep_kl_scoped',))
     assert report['settings']['dim'] == dim
     for scenario in multi.SCENARIOS:
         rows = report['seeds']['11'][scenario]['sleep_kl_scoped']

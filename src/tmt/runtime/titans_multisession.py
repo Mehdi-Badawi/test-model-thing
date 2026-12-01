@@ -291,7 +291,7 @@ def run(
     seeds = bench.SEEDS, *, pretrain_steps: int = bench.DEFAULT_PRETRAIN_STEPS,
     batch_size: int = bench.DEFAULT_PRETRAIN_BATCH, through_night: int = NIGHTS,
     directory: Path | None = None, resume: bool = False, arms = ARMS, progress = None,
-    dim: int = 32, chunk_size: int = 8, wake_batch_size: int = 1,
+    dim: int = 32, chunk_size: int = 8, wake_batch_size: int = 1, checkpoint_chunks: bool = False,
 ) -> dict:
     for name, value in (('pretrain steps', pretrain_steps), ('batch size', batch_size)):
         require(type(value) is int and value > 0, f'{name} must be a positive integer')
@@ -299,6 +299,7 @@ def run(
     require(type(dim) is int and dim > 0, 'dim must be a positive integer')
     require(type(chunk_size) is int and chunk_size in TITANS_CHUNK_SIZES, 'invalid chunk size')
     require(type(wake_batch_size) is int and wake_batch_size in (1, 2, 4, 8), 'invalid wake batch size')
+    require(type(checkpoint_chunks) is bool, 'checkpoint_chunks must be a bool')
     require(bool(seeds) and len(set(seeds)) == len(seeds), 'seeds must be nonempty and unique')
     require(arms and set(arms) <= set(ARMS) and len(set(arms)) == len(arms), 'invalid or repeated benchmark arms')
     for seed in seeds:
@@ -320,14 +321,14 @@ def run(
             results[str(seed)][scenario] = scenario_results
             for arm in arms:
                 identity = [CHECKPOINT_VERSION, seed, pretrain_steps, batch_size, dim, chunk_size,
-                            wake_batch_size, scenario, arm]
+                            wake_batch_size, checkpoint_chunks, scenario, arm]
                 path = directory / f'{seed}-{scenario}-{arm}.safetensors' if directory is not None else None
                 if resume and path is not None and path.exists():
                     model, history = _restore(path, identity, through_night)
                 else:
                     if source is None:
                         source, _ = pretrain(seed, 'clip', pretrain_steps, batch_size,
-                                             dim = dim, chunk_size = chunk_size)
+                                             dim = dim, chunk_size = chunk_size, checkpoint_chunks = checkpoint_chunks)
                         if progress:
                             progress(f'seed {seed} clipped pretraining complete')
                     model, history = source, []
@@ -347,6 +348,7 @@ def run(
             'batch_size': batch_size, 'through_night': through_night, 'slow_updates_per_night': SLEEP_STEPS,
             'dim': dim, 'chunk_size': chunk_size,
             'wake_batch_size': wake_batch_size,
+            'checkpoint_chunks': checkpoint_chunks,
             'rows_per_update': 2 * bench.FACTS_PER_NIGHT, 'facts_per_session': bench.FACTS_PER_NIGHT,
             'distractors': bench.DISTRACTORS, 'morning_wrappers': bench.MORNING_WRAPPERS,
             'rolling_lwf_anchor_weight': ROLLING_ANCHOR_WEIGHT if SCOPED_ARMS[1] in arms else None,

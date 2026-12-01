@@ -18,13 +18,14 @@ INIT_SCALE = 0.5
 
 def pretrain(
     seed: int, variant: str, steps: int, batch_size: int, *, stream_seed: int | None = None,
-    dim: int = 32, chunk_size: int = 8,
+    dim: int = 32, chunk_size: int = 8, checkpoint_chunks: bool = False,
 ) -> tuple[Model, dict]:
     stream_seed = seed if stream_seed is None else stream_seed
     config = {
         **checkpoint.DEFAULT_CONFIG, 'dim': dim, 'layers': 1, 'loss': 'ceonly',
         'lr': (0, steps, 0.003), 'block': 'titans',
         'titans_chunk_size': chunk_size,
+        'titans_checkpoint_chunks': checkpoint_chunks,
         'titans_learned_memory': True, 'titans_surprise_threshold': 0.65,
     }
     checkpoint.seed(seed)

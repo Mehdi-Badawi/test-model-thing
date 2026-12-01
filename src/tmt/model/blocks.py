@@ -318,6 +318,9 @@ def _titans_chunk(state, projected, threshold_sq, learned_gate, memory_bound, de
     return mx.stack(reads, axis = -2), state
 
 
+_titans_chunk_checkpointed = mx.checkpoint(_titans_chunk)
+
+
 class TitansBlock(Block):
     """A causal fast-weight matrix trained online on consecutive key-value pairs."""
 
@@ -327,6 +330,8 @@ class TitansBlock(Block):
         validation.require(type(learned) is bool, 'titans_learned_memory must be a bool')
         working = config.get('titans_working_memory', False)
         validation.require(type(working) is bool, 'titans_working_memory must be a bool')
+        validation.require(type(config.get('titans_checkpoint_chunks', False)) is bool,
+                           'titans_checkpoint_chunks must be a bool')
         chunk_size = config.get('titans_chunk_size', 8)
         validation.require(
             type(chunk_size) is int and chunk_size in TITANS_CHUNK_SIZES,
@@ -427,10 +432,11 @@ class TitansBlock(Block):
         recurrent = tuple(state[name] for name in self.statefields)
         reads = []
         chunk_size = self.config.get('titans_chunk_size', 8)
+        advance = _titans_chunk_checkpointed if self.config.get('titans_checkpoint_chunks', False) else _titans_chunk
         for start in range(0, x.shape[-2], chunk_size):
             stop = start + chunk_size
             chunk = tuple(part[..., start:stop, :] for part in projected)
-            read, recurrent = _titans_chunk(recurrent, chunk, *options, detach)
+            read, recurrent = advance(recurrent, chunk, *options, detach)
             reads.append(read)
         return x + mx.concatenate(reads, axis = -2).astype(x.dtype), dict(zip(self.statefields, recurrent))
 

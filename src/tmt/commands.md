@@ -60,6 +60,8 @@ or `--dim 256` for native Metal, `--through-night 8` for scaling, and
 `--chunk-size 8|16|32|64` to choose a fixed compilation bucket. Use
 `--wake-batch-size 1|2|4|8` to batch independent presentations (default: 1).
 Resume also requires the same dimension, chunk size, and Wake batch size.
+Use `--checkpoint-chunks` to reduce differentiation memory by recomputing chunk
+intermediates during the backward pass. Resume requires the same setting.
 
 ## generate
 
