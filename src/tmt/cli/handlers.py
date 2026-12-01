@@ -34,6 +34,25 @@ def handle_titans_consolidate(args: argparse.Namespace, _: argparse.ArgumentPars
     checkpoint.write_json(args.output, report)
 
 
+def handle_titans_multisession(args: argparse.Namespace, _: argparse.ArgumentParser) -> None:
+    import mlx.core as mx
+
+    from tmt.runtime.titans_multisession import run
+
+    validation.file_parent(Path(args.output))
+    overrides = {
+        name: getattr(args, name) for name in ('seeds', 'pretrain_steps', 'batch_size', 'through_night')
+        if getattr(args, name) is not None
+    }
+    mx.set_default_device(mx.cpu)
+    directory = Path(args.checkpoint_dir) if args.checkpoint_dir else None
+    report = run(
+        **overrides, directory = directory, resume = args.resume,
+        progress = lambda line: print(line, file = sys.stderr, flush = True),
+    )
+    checkpoint.write_json(args.output, report)
+
+
 def handle_init(args: argparse.Namespace, _: argparse.ArgumentParser) -> None:
     updates, max_bytes, log_interval, save_interval, eval_interval, sample_interval, sample_prompt, sample_seed, sample_length = commands.fetch_defaults(
         commands.TRAIN_BASE,

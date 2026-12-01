@@ -252,6 +252,15 @@ TITANS_CONSOLIDATE: Arguments = {
     '--diagnose-pretraining': {'action': 'store_true', 'help': 'also compare clipping, warmup and init scaling'},
 }
 
+TITANS_MULTISESSION: Arguments = {
+    name: TITANS_CONSOLIDATE[name] for name in ('output', '--seeds', '--pretrain-steps', '--batch-size')
+}
+TITANS_MULTISESSION.update({
+    '--through-night': {'type': int, 'choices': range(1, 5), 'help': 'last night to run (default: 4)'},
+    '--checkpoint-dir': {'help': 'directory for per-arm checkpoints at completed night boundaries'},
+    '--resume': {'action': 'store_true', 'help': 'continue the arms saved in --checkpoint-dir'},
+})
+
 GENERATE: Arguments = {
     'checkpoint': {
         'help': 'strict checkpoint for frozen generation'
@@ -314,6 +323,7 @@ COMMANDS: list[Command] = [
     Command('evaluate', 'score next-token predictions', (EVAL, )),
     Command('benchmark', 'run byte and CoLA benchmarks', (BENCHMARK, )),
     Command('titans-consolidate', 'benchmark three-tier Titans wake-to-sleep consolidation', (TITANS_CONSOLIDATE, )),
+    Command('titans-multisession', 'benchmark four nights of Titans consolidation', (TITANS_MULTISESSION, )),
     Command('generate', 'generate bytes until stop or byte limit', (GENERATE, )),
     Command('sweep', 'run a sequential model grid', (SWEEP, )),
     Command('inspect', 'show checkpoint state and run status', (INSPECT, )),

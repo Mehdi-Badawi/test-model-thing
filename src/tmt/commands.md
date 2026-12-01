@@ -41,6 +41,19 @@ with 32 queries per update. The frozen Wake arms take zero updates.
 Use `--seeds`, `--pretrain-steps`, `--batch-size`, `--eval-count`, and `--sleep-steps`
 to change the experiment budget. See the README for the evaluation protocol.
 
+## titans-multisession
+
+```bash
+python -m tmt titans-multisession results.json
+```
+
+Runs the paired disjoint and shared-entity curricula for four nights and writes
+per-seed and aggregate JSON. The defaults use seeds 11, 22, and 33 and clipped
+Meta-Titans pretraining. Every trained arm uses 64 slow updates per night.
+Use `--checkpoint-dir` to save each arm after each completed night and
+`--through-night` to stop at a particular night. Continue with `--resume`
+and the same checkpoint directory, seeds, and pretraining options.
+
 ## generate
 
 (WIP)

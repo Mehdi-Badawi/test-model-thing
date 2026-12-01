@@ -135,6 +135,40 @@ Each prior and new fact is tested using four wrapper pairs whose token IDs never
 
 The runtime exposes `wake`, `sleep_step`, and `morning` in `tmt.runtime.consolidation`. To resume at a Sleep update boundary, save the student with the standard model checkpoint and retain the ordered replay batches. You can also reconstruct the replay from the frozen pre-night teacher checkpoint and the same session inputs. Resume at the saved optimizer step with the same learning-rate schedule.
 
+### Four-night Meta-Titans consolidation
+
+```bash
+python -m tmt titans-multisession results.json
+python -m pytest -q -p no:cacheprovider
+```
+
+The benchmark pairs seven arms over seeds 11, 22, and 33. Each seed starts from the same clipped Meta-Titans pretraining across both curricula and all arms. Session S1 arrives before night N1, S2 before N2, and so on. Each session presents 16 facts in four-fact episodes with 32 distractor tokens. Sleep students and morning probes start with fresh recurrent state and `M = 0`, with Titans reads and writes disabled. Each trained arm takes exactly 64 slow updates per night, with 32 query rows per update. Only slow weights carry from one night to the next, and each night starts a fresh AdamW schedule.
+
+| Arm | Update targets |
+| --- | --- |
+| Wake-only | Live fast memory during Wake, zero slow updates. Morning probes reset it. |
+| Online slow update | Current hard labels processed at presentation with `M = 0`. |
+| CE Replay | Current hard labels and a rotating batch of historical hard labels. |
+| Unrestricted Sleep KL | Cached live-Wake logits for current facts. |
+| Sleep KL + Prior Replay Anchor | Current live-Wake logits and frozen pre-night slow predictions on rotating historical queries. |
+| Scoped Entity-Embedding Sleep KL | Current live-Wake logits, with updates restricted to the current entity embedding rows. |
+| FormatControl | Hard labels from an independent format-matched session on N1, then S1 labels on N2–N4. |
+
+CE Replay and anchored Sleep KL use two current batches on N1. The historical replay stream subsequently rotates evenly across prior sessions. Historical hard labels include superseded assignments in the shared curriculum.
+
+The disjoint curriculum uses 64 unique entities. The shared curriculum keeps S1, S2, and S4 fixed and replaces eight S3 entities with S1 entities whose values all change. The starts of N1 and N2 are identical across curricula. Morning probes score every session seen so far with four wrapper pairs that appear only in those probes. The JSON includes four-choice accuracy and negative log-likelihood, the latest value per entity, and pre- and post-night scores for both versions of revised entities. Since the two versions use identical queries, the model can predict only one value for each query. The scoped arm checks exact full-vocabulary logit equality on untouched prior entities, and the report measures drift separately for revised entities.
+
+To save after N1 and resume at N2, use the same seeds and pretraining settings in both invocations.
+
+```bash
+python -m tmt titans-multisession night-1.json --checkpoint-dir runs/titans --through-night 1
+python -m tmt titans-multisession results.json --checkpoint-dir runs/titans --resume
+```
+
+Each checkpoint atomically stores the arm's model, optimizer state, and metric history from its last completed night. An interrupted night reruns from that boundary.
+
+See the [four-night results](docs/titans-multisession-results.md) for the full comparison and the shared-entity revision results.
+
 ## Contributing
 
 There aren't really that many rules to contributing here! Just be nice, abide by the GitHub community guidelines, and don't go _too_ off topic. I try to be as welcoming as possible, in the spirit of open source.
