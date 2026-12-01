@@ -108,10 +108,10 @@ Negative and null results are preserved honestly.
 - **Gated DeltaNet & CMS Blocks (`feat/gdn-cms-block`, remediated commit `62e0a46`):** **`APPROVED`** (`VPS-REAUDIT2-CODEX-GDN-CMS`; **0 Critical / 0 High / 0 Medium / 0 Low**; **107 passed in 2.44s** on VPS CPU & `4.01s` on Host R WSL1; `18/18` direct `Block.restore` / `Model.restore` / `checkpoint.load` non-finite rejections atomic; [PR Draft #21](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/21-gdn-cms-block.md)).
 - **BPE Large-Vocab & Mutation-Safe Index (`feat/bpe-largevocab-opt`, commit `16363cd`, VPS local):** **`APPROVED`** (`claude-sonnet-5-5` on VPS; **0 Crit/High**, 1 non-blocking Med `M1`, 4 Low; **94 passed in 4.77s**; [PR Draft #24](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/24-bpe-largevocab-opt.md)). `TOTAL BAD 0` across 16 table configs + `400` fuzz tables / `1,200` encodes; `23/23` mutation & 4-thread checks passed; faster than `7f6c319` (`1.74–4.46x`) and `795b2d2` (`1.23–4.25x`) across all 9 dense 5k–50k cases.
 
-## Wave 4–9 Breakthroughs & Honest Experimental Diagnostics
+## Wave 4–10 Breakthroughs & Honest Experimental Diagnostics
 
 ### BREAKTHROUGH — Meta-Unrolled Titans Tier-2 Episodic Memory (`feat/titans-episodic-meta` @ `9ca1ced` -> `feat/meta-titans-3tier-sleep` @ `a21212e`)
-- **v1 Audit Status:** **`APPROVED`** (`claude-sonnet-5-5` on VPS; **0 Crit/High**, 2 Med caveats on seed variance & slow-param checkpoint finiteness, 6 Low; **106 passed in 29.92s**; `0` shared entities/wrapper pairs over `3,000` episodes/split, `slow params unchanged: True`; [PR Draft #22](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/22-titans-episodic-meta.md)). (`VPS-W8-CODEX-CHECKPOINT-FINITE-ALL` hardens slow-weight/optimizer save/load finiteness.)
+- **v1 Audit Status:** **`APPROVED`** (`claude-sonnet-5-5` on VPS; **0 Crit/High**, 2 Med caveats on seed variance & slow-param checkpoint finiteness, 6 Low; **106 passed in 29.92s**; `0` shared entities/wrapper pairs over `3,000` episodes/split, `slow params unchanged: True`; [PR Draft #22](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/22-titans-episodic-meta.md)). (`feat/checkpoint-finite-all` `c0e8404` **`APPROVED`** closes M2.)
 - **3-Seed Frozen-Slow-Weight Recall (`seeds=[11, 22, 33]`, 1,024 episodes/seed/span, `dim=32`, 4-choice chance = `25%`):**
 
 | Frozen Eval Arm | 0 tok | 8 tok (1x) | 32 tok (4x) |
@@ -123,27 +123,25 @@ Negative and null results are preserved honestly.
 | **Meta Titans `live - reset` gap** | **`+47.95 +/- 20.23 pp`** | **`+54.75 +/- 27.76 pp`** | **`+53.71 +/- 28.26 pp`** *(vs Standard `+0.52 pp`)* |
 | **Wave 6 Global Grad Clip `1.0` (`a21212e`)** | — | — | **`85.16 +/- 15.34%`** *(94.92%, 93.07%, 67.48%; reset `23.86%`)* |
 
-- **Wave 6 Tier-2 `M` -> Tier-3 Sleep Transfer (`feat/meta-titans-3tier-sleep`, `a21212e`, 115 passed in 56.34s, `in-audit` via Claude):** Using `python -m tmt titans-consolidate` (`64` slow updates, `32` queries/update, morning probes reset `M=0` & disable Titans):
+- **Wave 6 Tier-2 `M` -> Tier-3 Sleep Transfer (`feat/meta-titans-3tier-sleep`, `a21212e`):** **`APPROVED`** (`claude-sonnet-5-5` on VPS; **0 Crit/High**, 4 Med framing/squash-history notes, 5 Low; **115 passed in 41.23s**; [PR Draft #29](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/29-meta-titans-3tier-sleep.md)). Using `python -m tmt titans-consolidate` (`64` slow updates, `32` queries/update, morning probes reset `M=0` & disable Titans):
   - `Wake-only (reset M=0)`: `27.60 +/- 7.05%` new / `57.29 +/- 23.19%` prior (`Wake live M`: `68.23%` new, `+40.63 pp` over reset).
   - `Unrestricted Sleep KL (live M -> M=0)`: `61.46 +/- 16.85%` new / `41.67 +/- 9.16%` prior; `Sleep KL + Prior Replay Anchor`: `66.15 +/- 24.82%` new / `57.29 +/- 26.21%` prior (`CE Replay`: `97.92% / 100.00%`).
-  - **Scoped Entity-Embedding Sleep KL + Clip `1.0`:** **`62.50 +/- 15.39%` new (`+38.54 +/- 17.77 pp` over reset)** with **exact `0.0` prior-logit drift** across all 3 seeds (assumes disjoint new entity IDs; Wave 8 `feat/meta-titans-multisession` stress-tests 4 nights & shared-entity revisions!).
+  - **Scoped Entity-Embedding Sleep KL + Clip `1.0`:** **`62.50 +/- 15.39%` new (`+38.54 +/- 17.77 pp` over reset)** with **exact `0.0` prior-logit drift** across all 3 seeds (assumes disjoint entity IDs & untied encoder/decoder).
 
-### Jack's Distraction Curve & Salience-Gated Sleep (`feat/jack-distraction-benchmark` @ `5930b57` -> `feat/jack-distraction-sleep-eval` @ `187e001`)
-- **v1 Audit Status & CLI:** **`APPROVED`** (`claude-sonnet-5-5` on VPS; **84 passed in 132.60s**, 0 Crit/High, 2 Med, 3 Low; `tmt distraction-benchmark`; [PR Draft #18](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/18-jack-distraction-benchmark.md)).
-- **Wave 6 Salience-Gated Sleep KL (`187e001`, 87 passed in 295.29s, `in-audit` via Claude):** At **`10x` distraction (`25,920` updates, `seeds=[11, 22, 33]`):**
+### Jack's Distraction Curve & Dual-Gated Wake+Sleep (`5930b57` -> `187e001` -> `feat/jack-distraction-wake-gate` @ `d2b9668`)
+- **v1 (`5930b57`) & v2 (`187e001`) Audit Status:** v1 **`APPROVED`** ([PR Draft #18](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/18-jack-distraction-benchmark.md)); v2 `feat/jack-distraction-sleep-eval` (`187e001`) **`CHANGES_REQUESTED`** (`VPS-AUDIT-CLAUDE-JACK-SLEEP`, **87 passed in 276.74s**, 0 Crit; `H1` prompt-membership tautology on `720/720` vs `0/2,160`, `M2` cross-host variance disclosure, `M3` unequal `1,001` vs `720/521` revision exposure -> `R-W10-FIX-JACK-SLEEP` remediating now).
+- **Wave 6 `R5` & Wave 8 `R7 Dual-Gated Wake+Sleep` (`d2b9668`, 93 passed in 343.96s, `in-audit` via Claude):** At **`10x` distraction (`25,920` updates; `R7` admits `720/720` revisions & `0/2,160` chatter per seed, filling spare wake slots with focus replay, identical across separate wrappers & matched syntax; note fixture separation relies on familiar-vs-unseen entity IDs -> Wave 10 `R-W10-CODEX-JACK-HARD-GATE` tests adversarial familiar chatter & novel facts):**
 
-| Arm (`10x` Distraction) | Unchanged (%) | Revised (%) | Distraction Seen (%) | Importance-Filtering Ratio | Notes |
+| Arm / Condition (`10x` Distraction) | Unchanged (%) | Revised (%) | Distraction Seen (%) | Importance-Filtering Ratio | Notes |
 |---|---:|---:|---:|---:|---|
-| `R0` (Frozen) | `84.38 +/- 11.27` | `0.00` | `6.25` | `1.0000` | Zero adaptation |
-| `FormatControl` | `2.08 +/- 3.61` | `0.00` | `6.25` | `0.1885` | Control floor |
-| `R1` (Online) | `28.13 +/- 16.24` | `100.00` | `100.00` | `0.0309` | Severe forgetting |
-| `R2` (1:1 Replay) | **`100.00 +/- 0.00`** | `68.75 +/- 6.25` | `100.00` | `0.2456` | Best unchanged recall |
-| `R3` (Surprise online) | `20.83 +/- 17.77` | `100.00` | `100.00` | `0.0531` | Collapses like R1 |
-| `R4` (`Sleep KL`) | `87.50` | `52.08` | `100.00` | `0.2873` | Strong retention, slower revision |
-| **`R5` (`Gated Sleep KL`)** | **`97.92`** | **`83.33`** | `100.00` | **`0.3213`** | **Label-free gate admitted `720/720` rev & `0/2,160` chatter (`+14.58 pp` revised & `+30.8%` IFR vs R2!)** |
-| `R6` (`Elastic Anchor + Sleep KL`) | `85.42` | `41.67` | **`77.08`** | `0.2465` | Lower seen chatter, lower accuracy |
-
-*(Wave 8 `feat/jack-distraction-wake-gate` gates wake updates too to cut seen distraction recall below `100%` + adds a harder matched-syntax noise ablation!)*
+| `R0` (Frozen, dev `11..33`) | `84.38 +/- 11.27` | `0.00` | `6.25` | `1.0000` | Zero adaptation |
+| `FormatControl` (dev `11..33`) | `2.08 +/- 3.61` | `0.00` | `6.25` | `0.1885` | Control floor |
+| `R1` (Online, dev `11..33`) | `28.13 +/- 16.24` | `100.00` | `100.00` | `0.0309` | Severe forgetting |
+| `R2` (1:1 Replay, dev `11..33`) | **`100.00 +/- 0.00`** | `68.75 +/- 6.25` | `100.00` | `0.2456` | Strong unchanged recall |
+| `R5` (`Gated Sleep KL`, dev sep) | `97.92` | **`83.33`** | `100.00` | `0.3213` | Ungated wake learned chatter |
+| `R5` (`Gated Sleep KL`, dev matched) | `90.62` | `66.67` | `93.75` | `0.2950` | Matched-syntax `R5` |
+| **`R7` (`Dual-Gated Wake+Sleep`, dev `11..33`)** | **`100.00`** | `75.00` | **`8.33`** | **`1.1030`** | **Cuts seen chatter `100% -> 8.33%` (identical sep & matched)** |
+| `R5` -> **`R7` (`10x`, held-out `44..55`, sep / matched)** | `96.88 / 93.75 -> `**`95.31`** | `75.00 -> 71.88` | `100.00 -> `**`6.25`** | `0.1938 / 0.2053 -> `**`0.9200`** | **Seen chatter cut `100% -> 6.25%` (`+4.5x` IFR)** |
 
 ### Jack's 3-Tier Memory Hierarchy Prototype (`feat/three-tier-memory-bridge`, commit `bf0060e`)
 - **Audit Status:** **`APPROVED`** (`claude-sonnet-5-5` on VPS; **115 passed in 28.04s**, 0 Crit/High, 1 Med generalize host-specific doc section, 5 Low; [PR Draft #16](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/16-three-tier-memory-bridge.md)).
@@ -203,41 +201,53 @@ Negative and null results are preserved honestly.
 | Hybrid Diverse Dreaming + 25% Buffer | `50.00 +/- 12.50` | `70.83 +/- 7.22` | `98.35` | `0.514` |
 | FormatControl | `100.00 +/- 0.00` | `22.92 +/- 13.01` | `99.84` | `0.316` |
 
-### Scaled (`dim=128`, 2L) Matched-Param Architecture & CL Comparison (`feat/scaled-arch-cl-bench`, commit `308e5ba`)
-- **Audit & Remediation Status:** **`CHANGES_REQUESTED`** (`VPS-AUDIT-CLAUDE-SCALED-ARCH`, **208 passed in 88.03s**, 0 Crit/High; M1 Wake-to-Sleep `16x` token mismatch `256` vs `4,096`, M2 `WAVE3-MATRIX.md` `/var/tmp` paths, L1–L3; `R-W8-FIX-SCALED-ARCH` remediating now).
+### Scaled (`dim=128`, 2L) Matched-Param Architecture & CL Comparison (`feat/scaled-arch-cl-bench`, `308e5ba` -> `282222f`)
+- **Audit & Remediation Status:** Remediated at **`282222f`** (**217 passed in 149.14s**, `0` host/path grep hits across diff; added `Wake-to-Sleep (token-matched)` `256` updates / `4,096` opt tokens reaching `100%` unchanged & `87.5–89.6%` new vs `6.2–8.3%` updated, clamped Titans `reset-M=0` reference `0.602 +/- 0.149` BPB delta, and `sleep_arm` non-finite loss guard; `in re-audit` via Codex on VPS).
 
 | Block | Trainable Params | LM tok/s | LM Wall (s) | Eval BPB | Notable CL / Speed Note |
 |---|---:|---:|---:|---:|---|
-| `tmt0` | `99,585` | **`6,182 +/- 174`** | `0.66 +/- 0.02` | `4.619 +/- 0.168` | Wake-to-Sleep `79.2% / 33.3%` at 256 opt tokens |
+| `tmt0` | `99,585` | **`6,182 +/- 174`** | `0.66 +/- 0.02` | `4.619 +/- 0.168` | Wake-to-Sleep `100% / 87.5–89.6%` new at `4,096` opt tok |
 | `tmt1` | `100,353` | `5,331 +/- 145` | `0.77 +/- 0.02` | `4.635 +/- 0.174` | Input-gated trace |
 | `gdn` | `100,101` | `4,134 +/- 94` | `0.99 +/- 0.02` | `4.944 +/- 0.351` | Gated DeltaNet |
 | `cms` | `101,133` | `4,397 +/- 199` | `0.93 +/- 0.04` | `4.636 +/- 0.116` | Continuum Memory System |
-| `titans` | `99,591` | `827 +/- 22` | `4.96 +/- 0.13` | **`4.521 +/- 0.110`** | Best Eval BPB; `7.5x` slower -> Wave 7 `feat/titans-chunked-compiled`! |
+| `titans` | `99,591` | `827 +/- 22` | `4.96 +/- 0.13` | **`4.521 +/- 0.110`** | Best Eval BPB; compiled chunk speedup in PR #26 |
 
-### Buffer-Free Regularization Baselines, Decoupled EWC & LwF-Sleep (`feat/cl-regularization-baselines` @ `e6492d7` -> `feat/buffer-free-lwf-ewc-sleep` @ `ff012d9`)
-- **v1 Audit & Remediation Status:** **`CHANGES_REQUESTED`** (`VPS-AUDIT-CLAUDE-EWC-LWF`, **162 passed in 96.66s**, EWC math/sign exact; H1 path leak + M1 `λ >= 1e4` finding -> `VPS-W8-FIX-EWC-LWF` remediating now).
-- **Decoupled EWC + Buffer-Free LwF-Sleep 5-Seed Head-to-Head (`ff012d9`, 115 passed in 26.89s, `seeds=[11, 22, 33, 44, 55]`, 64 slow updates/arm, `in-audit` via Claude):** Decoupled EWC bypasses AdamW's moment normalization (`45.00%` prior / `100.00%` new at `λ=50,000` vs `16.25% / 100.00%` at `λ=0`), and **0-prior-buffer Plain LwF reached `70.00% / 65.00%`** vs `67,328 B` full-buffer `Sleep Uniform KL (72.50% / 66.25%)`:
+### Buffer-Free Regularization, Decoupled EWC & LwF-Sleep Pareto (`1d9cf76` -> `ff012d9` -> `1371a3d`)
+- **v1 Remediation (`feat/cl-regularization-baselines` @ `1d9cf76`, VPS local, `in re-audit` via Claude):** **162 passed in 110.37s**, clean path scrub, high-`λ` EWC sweep (`λ=10k/30k/100k`, median Fisher diagonal `2.37e-12..2.20e-11` matrix / `5.93e-16..2.36e-14` scoped): `TMT0` Shift Matrix `0.583/1.000` (`10k`) -> `0.667/0.667` (`100k`); `TMT1` **`0.833/0.667`** (`100k`); `Scoped overlap` `0.458/1.000` (`100k`).
+- **v2 Decoupled EWC & Buffer-Free LwF-Sleep (`ff012d9`):** **`APPROVED`** (`claude-sonnet-5-5` on VPS; **0 Crit/High**, 2 Med framing notes, 4 Low; **115 passed in 32.28s**; 5 seeds `11..55` reproduced exactly: `Plain LwF 70%/65%`, `Buffer-Free LwF-Sleep 50%/80%`, `Sleep Uniform KL 72.5%/66.25%`, `Coupled EWC 52.5%/92.5%`, `Decoupled EWC 45%/100%`, `SGD-EWC 85%/53.75%`; [PR Draft #27](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/27-buffer-free-lwf-ewc-sleep.md)).
+- **Wave 9 Held-Out Buffer-Free & 10%-Buffer Hybrid Pareto (`feat/lwf-sleep-pareto` @ `1371a3d`, 126 passed in 36.11s, `in-audit` via Claude):** Dev-tuned (`beta_anchor=4.0, T=0.5`, frozen at `e1a2925`) on `11..33`, then evaluated once on **held-out seeds `44..88`** (`64` slow updates/night; `10%` cap = 6 whole episodes = `6,312 B`): **`10%-Buffer Hybrid LwF-Sleep` Pareto-dominated full-buffer `Sleep Uniform KL` (`75.00% / 67.50%` vs `75.00% / 61.25%`, `-51.4%` total payload)**, while **0-buffer `Plain LwF` led 1-boundary held-out (`77.50% / 68.75%`) and `Rolling Plain LwF` led Night-4 sequential retention (`68.23% / 100.00%`)**:
 
-| Arm (`λ=50,000`, 5 seeds) | Prior Buffer (B) | Anchor (B) | Prior Mean (%) | New Mean (%) | Notes |
+| Held-Out (`44..88`) Arm | Prior Buffer (B) | Anchor (B) | Prior Mean +/- SD (%) | New Mean +/- SD (%) | Format (%) | Wall (s) |
+|---|---:|---:|---:|---:|---:|---:|
+| `Online` | `0` | `0` | `21.250 +/- 17.455` | `100.000 +/- 0.000` | `99.950` | `0.130` |
+| **`Plain LwF` (`0%` buffer)** | `0` | `26,420` | **`77.500 +/- 5.590`** | **`68.750 +/- 6.250`** | `99.856` | `0.382` |
+| `Tuned Buffer-Free LwF-Sleep` | `0` | `26,420` | `75.000 +/- 8.839` | `52.500 +/- 10.458` | `99.606` | `0.517` |
+| `10%-Buffer Raw-Only Sleep KL` | `6,312` | `0` | `42.500 +/- 12.022` | `85.000 +/- 5.590` | `99.454` | `0.546` |
+| `10%-Buffer CE Replay` | `6,312` | `0` | `31.250 +/- 9.882` | `90.000 +/- 9.479` | `99.848` | `0.346` |
+| **`10%-Buffer Hybrid LwF-Sleep`** | `6,312` | `26,420` | **`75.000 +/- 17.678`** | **`67.500 +/- 14.252`** | `99.772` | `0.624` |
+| `Full Sleep Uniform KL (100%)` | `67,328` | `0` | `75.000 +/- 19.764` | `61.250 +/- 16.771` | `99.908` | `0.551` |
+| `FormatControl` | `67,328` | `0` | `100.000 +/- 0.000` | `30.000 +/- 8.149` | `99.930` | `0.554` |
+
+*(4-Night Dev Probe `N4`: `Rolling Plain LwF` **`68.23% prior / 100.00% new`**, `10% Hybrid` `64.58% / 91.67%` with `100.00%` S1-origin & `41.67%` first-new-scope, `Tuned Buffer-Free Sleep` `65.10% / 81.25%`, `Full Sleep KL` `63.54% / 72.92%` -> Wave 10 `R-W10-CODEX-ROLLING-LWF-LONGER` stress-tests 8 nights + revisions!)*
+
+### Compiled Chunked Titans Throughput (`feat/titans-chunked-compiled`, commit `5453297`)
+- **Audit Status:** **`APPROVED`** (`claude-sonnet-5-5` on VPS; **0 Crit/High/Med**, 3 Low notes; **163 passed in 79.60s**; `6,927` episodic & `2,619` online/frozen comparison keys `WORST 9.54e-7 <= 1e-6`, `9ca1ced` checkpoint forward/reverse compatibility, `12/12` guard probes byte-identical; `1.50–1.78x` online/step & `1.12–1.66x` forward/meta speedups; keeps exact `77.41%` / `+53.71 pp` 32-tok recall while cutting benchmark time `27.9s -> 18.3s`; [PR Draft #26](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/26-titans-chunked-compiled.md)).
+
+### 4-Night Clipped Meta-Titans Tier-2 `M` -> Tier-3 Sleep (`feat/meta-titans-multisession`, `9ed8bc6`, `in-audit` via Claude)
+- **Verification (`119 passed in 119.88s`):** Fixed `64` slow updates/night across `seeds=[11, 22, 33]` (`0` wake-only), morning probes start fresh with `M=0` & Titans disabled, zero wrapper leakage, Night-2 `--resume` identical JSON & all `714` tensors across `14` checkpoints. **Scoped Entity-Embedding Sleep KL** reached **`87.50%` (disjoint) / `82.74%` (shared)** at `N4`, lifted S3 revised values `12.50% -> `**`58.33 +/- 7.22%`** (`+45.83 pp`, beating CE Replay's `36.46%` on revisions), and kept **exact `0.0` untouched prior logit drift** across every applicable night (`CE Replay` led overall latest-value at `96.74% / 88.54%`).
+
+| Arm (`M=0` morning probes) | N1 (Disjoint / Shared) | N2 | N3 | N4 (Disjoint / Shared) | Notes |
 |---|---:|---:|---:|---:|---|
-| `Online` | `0` | `0` | `16.25%` | `100.00%` | Baseline forgetting |
-| `CE Replay (100%)` | `67,328` | `0` | `61.25%` | `63.75%` | Full raw replay |
-| `Sleep Uniform KL (100%)` | `67,328` | `0` | **`72.50%`** | `66.25%` | Reproduces `79.2% / 62.5%` on 3-seed subset |
-| `Coupled AdamW-EWC` | `0` | `52,840` | `52.50%` | `92.50%` | High-λ recovery (`λ=0`: `16.25%`) |
-| `Decoupled EWC` | `0` | `52,840` | `45.00%` | `100.00%` | Leaves AdamW moments untouched |
-| `SGD-EWC` | `0` | `52,840` | `85.00%` | `53.75%` | `λ=0` SGD already `66.25% / 57.50%` |
-| `Plain LwF` | `0` | `26,420` | **`70.00%`** | `65.00%` | Closest buffer-free arm to full-buffer Sleep |
-| `Buffer-Free LwF-Sleep` | `0` | `26,420` | `50.00%` | `80.00%` | Tuned in Wave 9 (`feat/lwf-sleep-pareto`) |
-| `FormatControl` | `67,328` | `0` | `100.00%` | `28.75%` | Format/prior ceiling |
+| `Wake-only (M=0)` | `18.75 / 18.75` | `19.79 / 19.79` | `20.14 / 22.50` | `22.40 / 24.40` | `0` slow updates |
+| `Online slow update` | `100.00 / 100.00` | `91.93 / 91.93` | `84.20 / 57.92` | `76.69 / 58.78` | Shared forgetting |
+| `CE Replay` | `100.00 / 100.00` | `96.88 / 96.88` | `93.40 / 85.42` | **`96.74 / 88.54`** | Latest-value leader; S3 revisions `36.46%` |
+| `Unrestricted Sleep KL` | `59.38 / 59.38` | `57.81 / 57.81` | `58.68 / 53.75` | `53.78 / 50.45` | Global logit drift |
+| `Sleep KL + Prior Replay Anchor` | `59.38 / 59.38` | `65.10 / 65.10` | `61.81 / 61.67` | `61.98 / 57.44` | Anchored global KL |
+| **`Scoped Entity-Embedding Sleep KL`** | `85.42 / 85.42` | `83.33 / 83.33` | `84.72 / 77.50` | **`87.50 / 82.74`** | **`0.0` untouched prior drift; `58.33%` S3 rev** |
+| `FormatControl` | `21.88 / 21.88` | `62.76 / 62.76` | `49.48 / 35.00` | `43.62 / 31.55` | Prior/format only |
 
-*(EWC `λ` sweep 0 / 1e3 / 1e4 / 5e4 prior/new%: Coupled `16.25/100` -> `25/100` -> `43.75/100` -> `52.50/92.50`; Decoupled `16.25/100` -> `21.25/100` -> `31.25/100` -> `45/100`; SGD-EWC `66.25/57.50` -> `67.50/57.50` -> `72.50/60` -> `85/53.75`.)*
-
-### Compiled Chunked Titans Throughput (`feat/titans-chunked-compiled`, commit `5453297`, `in-audit` via Claude)
-- **Verification (`163 passed in 21.62s`):** Batches `W_k, W_v, W_q` and compiles sequential 8-token chunks + exact-length tails across boundaries (`T ∈ {1, 7, 8, 9, 15, 16, 17, 32}`, `dim ∈ {32, 64, 128}`); `9ca1ced` checkpoints load bit-exactly; max abs diff `<= 9.54e-7` across logits/M/grads/loss (32-update optimizer/slow weights `<= 1.20e-6` at `dim=128`).
-- **Interleaved CPU Speedup & Exact Accuracy Parity:** Speeds up frozen `step` (`1.29–1.38x`), online `train_step` (`1.52–1.67x`), and `B=8, T=32` meta training (`1.15–1.59x`, full recall bench `27.9s -> 18.3s`) while reproducing **exact** `77.41%` / `+53.71 pp` live−reset `M` 32-distractor recall across seeds `11, 22, 33`. *(Honest throughput gap: `dim=128` online reached `347–670 tok/s` and frozen `step 1,582 tok/s` vs control `tmt0` `514 / 2,467 tok/s`; `6,182 tok/s` remains unmet on this workload.)*
-
-### 3-Tier True 5-Seed Held-Out Validation (`feat/three-tier-heldout-validation`, commit `091ac29`, `in-audit` via Gemini)
-- **Verification (`135 passed in 34.52s`):** Configs frozen on dev seeds `(11, 22, 33)` at `f5a3b1b` before running once on untouched held-out seeds `(44, 55, 66, 77, 88)` (`128` slow updates/arm, `0` rare-chatter writes). **Two-Stage Recovery (`94/34`)** lifted held-out fact writes to **`76.25% (122/160)`**, `98.46%` precision, `0/80` rare chatter, and **`85.00%` prior**, but dropped post-sleep `M=0` wake to `61.25%` (`-8.75 pp` below 70% target), whereas frozen **Learnability Gain (`80/48`)** hit **`71.25%` wake / `80.00%` prior** at `44.38%` fact writes — motivating Wave 9 balanced `80/48` + Anchor-KL recovery (`feat/three-tier-pareto-recovery`).
+### 3-Tier True 5-Seed Held-Out Validation (`feat/three-tier-heldout-validation`, commit `091ac29`)
+- **Audit Status:** **`APPROVED`** (`gemini-4-hydrogen` on Host R; **0 Crit/High/Med**, 1 Low; **135 passed in 44.28s**; verified dev freeze `f5a3b1b`, strictly label-free gating, exact `128` slow updates, and all 5 held-out seeds `44..88`; [PR Draft #30](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/30-three-tier-heldout-validation.md)).
 
 | Split | Arm | Prior/Wake Steps | Final Wake (`M=0`) | Final Prior | Fact Writes | Rare Writes | Fact Precision |
 |---|---|---:|---:|---:|---:|---:|---:|
@@ -248,9 +258,9 @@ Negative and null results are preserved honestly.
 | Test (`44..88`) | `Recurrence+Surprise` | `80 / 48` | `68.75%` | `76.25%` | `31.25% (50/160)` | **`0/80`** | `94.55%` |
 | Test (`44..88`) | `Two-Stage Recovery` | `94 / 34` | `61.25%` | **`85.00%`** | **`76.25% (122/160)`** | **`0/80`** | **`98.46%`** |
 
-### All-Tensor Checkpoint Finiteness (`feat/checkpoint-finite-all`, commit `c0e8404`, VPS local, `in-audit` via Claude)
-- **Verification (`214 passed in 43.59s`):** Rejects `NaN`, `+Inf`, and `-Inf` across ALL floating-point model (`m.*`), optimizer (`o.*` + `o.step`), and runtime tensors atomically before file overwrite on `checkpoint.save` or state mutation on `checkpoint.load` / `Model.restore`, plus portable `README.md` command cleanup.
+### All-Tensor Checkpoint Finiteness (`feat/checkpoint-finite-all`, commit `c0e8404`, VPS local)
+- **Audit Status:** **`APPROVED`** (`claude-sonnet-5-5` on VPS; **0 Crit/High/Med**, 3 Low; **214 passed in 32.51s**; `774/774` poison checks across `29` `titans` + `11` `tmt0` tensors × `NaN`/`+Inf`/`-Inf` on `save`/`load`/multi-layer `Model.restore` rejected atomically + portable `README.md` cleanup; [PR Draft #28](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/28-checkpoint-finite-all.md)).
 
-## Active 12-Thread Cluster Roster (Wake #12: 6 Host R + 6 VPS, 0 Heavy Host L)
-- **Host R (6):** `R-W8-FIX-SCALED-ARCH`, `R-W8-CODEX-JACK-SLEEP-GATED-WAKE`, `R-W8-CODEX-META-TITANS-MULTISESSION`, `R-AUDIT-GEMINI-3TIER-HELDOUT`, `R-W9-CODEX-3TIER-PARETO-80-48`, `R-W9-CODEX-LWF-SLEEP-HYBRID`
-- **VPS (6):** `VPS-AUDIT-CLAUDE-JACK-SLEEP`, `VPS-AUDIT-CLAUDE-META-3TIER`, `VPS-W8-FIX-EWC-LWF`, `VPS-AUDIT-CLAUDE-CHECKPOINT-FINITE`, `VPS-AUDIT-CLAUDE-TITANS-CHUNK`, `VPS-AUDIT-CLAUDE-LWF-EWC-SLEEP`
+## Active 12-Thread Cluster Roster (Wake #13: 6 Host R + 6 VPS, 0 Heavy Host L)
+- **Host R (6):** `R-W9-CODEX-3TIER-PARETO-80-48`, `R-W10-FIX-JACK-SLEEP`, `R-W10-CODEX-JACK-HARD-GATE`, `R-W10-CODEX-ROLLING-LWF-LONGER`, `R-W10-CODEX-TITANS-CHUNK-META-CLIP`, `R-W10-CODEX-MODULAR-TBPTT-BENCH`
+- **VPS (6):** `VPS-REAUDIT-CODEX-SCALED-ARCH`, `VPS-REAUDIT-CLAUDE-EWC-LWF`, `VPS-AUDIT-CLAUDE-META-MULTISESSION`, `VPS-AUDIT-CLAUDE-JACK-WAKE-GATE`, `VPS-AUDIT-CLAUDE-LWF-PARETO`, `VPS-W10-CODEX-SCALED-LWF-MATRIX`
