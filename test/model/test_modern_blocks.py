@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 import math
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import mlx.core as mx
 import mlx.utils as util
@@ -9,6 +13,7 @@ import pytest
 from tmt.model.blocks import BLOCKS
 from tmt.model.modern_blocks import (
     LEVELS, ContinuumMemoryBlock, GatedDeltaNetBlock,
+    _retention_logit, _unit,
     continuum_targets, continuum_update, gated_delta,
 )
 from tmt.model.model import Model
@@ -248,3 +253,180 @@ def test_modern_param_matched_smoke(model_init):
         params, losses = first
         if block != 'tmt0':
             assert params < base * 1.25, (block, params, base, losses[-1])
+
+def test_unit_zero_backward_is_finite():
+    zeros = mx.zeros((2, 3))
+    grad = mx.grad(lambda value: mx.sum(_unit(value)))(zeros)
+    assert mx.all(mx.isfinite(grad)).item()
+    assert mx.allclose(grad, mx.full(zeros.shape, 1e6)).item()
+
+    block = GatedDeltaNetBlock({'dim': 1, 'spread': 2}, {'vocab': 8})
+
+    def step(params):
+        block.update(params)
+        pred, _, _ = block({'enc': mx.array([0.4]), 'x': mx.zeros((1, ))}, block.probe())
+        return mx.sum(pred)
+
+    loss, grads = mx.value_and_grad(step)(block.trainable_parameters())
+    assert mx.isfinite(loss).item()
+    for name, value in util.tree_flatten(grads):
+        assert mx.all(mx.isfinite(value)).item(), name
+
+def test_large_spread_decay_logit_is_finite():
+    logit = _retention_logit(mx.array([1.0, 1.0e4, 1.0e8]))
+    decay = mx.sigmoid(logit)
+    assert mx.all(mx.isfinite(logit)).item()
+    assert bool(mx.all((decay > 0.0) & (decay < 1.0)).item())
+    assert bool(mx.all(decay * (1.0 - decay) > 0.0).item())
+
+    for kind in (GatedDeltaNetBlock, ContinuumMemoryBlock):
+        block = kind({'dim': 4, 'spread': 1.0e8}, {'vocab': 257})
+        decay = mx.sigmoid(block.decay_logit)
+        assert mx.all(mx.isfinite(block.decay_logit)).item()
+        assert bool(mx.all((decay > 0.0) & (decay < 1.0)).item())
+        assert bool(mx.all(decay * (1.0 - decay) > 0.0).item())
+
+def test_gdn_decay_trace_matches_autodiff():
+    block = GatedDeltaNetBlock({'dim': 4, 'spread': 4, 'rank': 2, 'heads': 2}, {'vocab': 257})
+    logits = mx.array([
+        [0.0, 1.5],
+        [-1.0, 3.0],
+        [2.0, -2.0],
+        [0.5, 4.0],
+    ])
+    enc = mx.array([0.2, -0.5, 0.1, 0.7])
+    probe = (mx.arange(8) + 1).astype(mx.float32).reshape((2, 2, 2))
+    keys, values, betas = [], [], []
+
+    def once(block):
+        _, state, aux = block({'enc': enc, 'x': mx.zeros((4, ))}, block.probe())
+        keys.append(mx.stop_gradient(aux['key']))
+        values.append(mx.stop_gradient(aux['value']))
+        betas.append(mx.stop_gradient(aux['beta']))
+        return state, aux
+
+    last = None
+    for logit in logits:
+        block.decay_logit = logit
+        state, aux = once(block)
+        adjusted, traces, _ = block.grads(
+            (mx.array(0), state, aux),
+            {'decay_logit': mx.zeros_like(logit)},
+            probe,
+        )
+        last = adjusted['decay_logit']
+        block.commit(state, traces)
+
+    def unroll(z):
+        memory = mx.zeros((2, 2, 2))
+        for index in range(4):
+            memory, _ = gated_delta(memory, mx.sigmoid(z[index]), betas[index], keys[index], values[index])
+        return mx.sum(memory * probe)
+
+    auto = mx.grad(unroll)(logits)
+    assert float(mx.max(mx.abs(auto[:-1])).item()) > 1e-4
+    assert mx.allclose(last, mx.sum(auto, axis = 0), atol = 1e-4, rtol = 1e-4).item()
+
+    numerical = []
+    eps = 1e-3
+    for head in range(2):
+        shift = mx.array([eps if index == head else 0.0 for index in range(2)])
+        numerical.append((float(unroll(logits + shift).item()) - float(unroll(logits - shift).item())) / (2.0 * eps))
+    assert mx.allclose(last, mx.array(numerical), atol = 1e-3, rtol = 1e-3).item()
+
+def test_cms_decay_trace_matches_autodiff():
+    block = ContinuumMemoryBlock({'dim': 4, 'spread': 8}, {'vocab': 257})
+    logits = mx.array([
+        [0.0, 1.0, 3.0],
+        [-0.5, 2.0, -1.0],
+        [1.5, -2.0, 2.5],
+        [0.2, 0.4, 4.0],
+    ])
+    enc = mx.array([0.3, -0.2, 0.8, -0.4])
+    probe = (mx.arange(12) + 1).astype(mx.float32).reshape((3, 4))
+    writes = []
+
+    last = None
+    for logit in logits:
+        block.decay_logit = logit
+        _, state, aux = block({'enc': enc, 'x': enc}, block.probe())
+        writes.append(mx.stop_gradient(aux['u']))
+        adjusted, traces, _ = block.grads(
+            (mx.array(0), state, aux),
+            {'decay_logit': mx.zeros_like(logit)},
+            probe,
+        )
+        last = adjusted['decay_logit']
+        block.commit(state, traces)
+
+    def unroll(z):
+        states = mx.zeros((3, 4))
+        for index in range(4):
+            decay = mx.sigmoid(z[index])
+            states = decay[:, None] * states + (1.0 - decay[:, None]) * writes[index]
+        return mx.sum(states * probe)
+
+    auto = mx.grad(unroll)(logits)
+    assert float(mx.max(mx.abs(auto[:-1])).item()) > 1e-4
+    assert mx.allclose(last, mx.sum(auto, axis = 0), atol = 1e-4, rtol = 1e-4).item()
+
+    numerical = []
+    eps = 1e-3
+    for level in range(3):
+        shift = mx.array([eps if index == level else 0.0 for index in range(3)])
+        numerical.append((float(unroll(logits + shift).item()) - float(unroll(logits - shift).item())) / (2.0 * eps))
+    assert mx.allclose(last, mx.array(numerical), atol = 1e-3, rtol = 1e-3).item()
+
+def _rewrite_checkpoint(path, dest, key, value) -> None:
+    import json
+
+    with open(path, 'rb') as handle:
+        size = int.from_bytes(handle.read(8), 'little')
+        header = json.loads(handle.read(size))
+
+    tensors = dict(mx.load(path))
+    tensors[key] = value
+    mx.save_safetensors(dest, tensors, metadata = {'tmt': header['__metadata__']['tmt']})
+
+@pytest.mark.parametrize('block', MODERN)
+@pytest.mark.parametrize('fault', ['nan', 'inf', 'shape', 'dtype'])
+def test_modern_runtime_restore_and_load(block, fault, tmp_path, model_init, model_snapshot):
+    from tmt.runtime.checkpoint import load, save
+
+    model: Model = model_init({'block': block, 'layers': 1})
+    model.train_step((65, 66, False))
+    before = model_snapshot(model)
+    saved = model.snapshot()
+    key = 'memory' if block == 'gdn' else 'states'
+    original = saved[0][key]
+
+    if fault == 'nan': bad = mx.full(original.shape, float('nan'), dtype = original.dtype)
+    elif fault == 'inf': bad = mx.full(original.shape, float('inf'), dtype = original.dtype)
+    elif fault == 'shape': bad = mx.zeros((1, ), dtype = original.dtype)
+    else: bad = original.astype(mx.float16)
+
+    fields = [{**item} for item in saved]
+    fields[0][key] = bad
+    with pytest.raises(ValidationError): model.blocks[0].validate_runtime(fields[0])
+    with pytest.raises(ValidationError): model.restore(fields)
+    assert model_snapshot(model) == before
+
+    path = tmp_path / 'ok.safetensors'
+    broken = tmp_path / f'{fault}.safetensors'
+    save(path, model, model.config, model.tokenizer.mergelist())
+    _rewrite_checkpoint(path, broken, f'm.blocks.0.{key}', bad)
+    with pytest.raises(ValidationError): load(broken)
+
+def test_modern_blocks_import_in_fresh_interpreter():
+    src = Path(__file__).resolve().parents[2] / 'src'
+    env = os.environ.copy()
+    env['PYTHONPATH'] = os.pathsep.join([str(src), env.get('PYTHONPATH', '')])
+    env['PYTHONDONTWRITEBYTECODE'] = '1'
+    code = '\n'.join([
+        'from tmt.model.modern_blocks import ContinuumMemoryBlock, GatedDeltaNetBlock',
+        'from tmt.model.blocks import BLOCKS',
+        'assert BLOCKS["gdn"] is GatedDeltaNetBlock',
+        'assert BLOCKS["cms"] is ContinuumMemoryBlock',
+    ])
+    result = subprocess.run([sys.executable, '-c', code], env = env, capture_output = True, text = True)
+    assert result.returncode == 0, result.stderr

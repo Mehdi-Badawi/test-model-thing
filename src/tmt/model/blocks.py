@@ -298,8 +298,13 @@ LOSSES: dict[str, Any] = {
     'tmt0': TMT0Loss
 }
 
-# gdn/cms import this module, so they register after Block exists.
-from tmt.model.modern_blocks import ContinuumMemoryBlock, GatedDeltaNetBlock
+# modern_blocks imports this module. If that import is still in progress the
+# classes do not exist yet; modern_blocks registers them as it finishes.
+import sys as _sys
 
-BLOCKS['gdn'] = GatedDeltaNetBlock
-BLOCKS['cms'] = ContinuumMemoryBlock
+_loading = _sys.modules.get('tmt.model.modern_blocks')
+if _loading is None or hasattr(_loading, 'GatedDeltaNetBlock'):
+    from tmt.model.modern_blocks import ContinuumMemoryBlock, GatedDeltaNetBlock
+
+    BLOCKS['gdn'] = GatedDeltaNetBlock
+    BLOCKS['cms'] = ContinuumMemoryBlock
