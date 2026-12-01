@@ -160,8 +160,12 @@ def evaluate(model: Model, corpus: cl.Corpus):
 
 
 def sleep_arm(config, state, corpus, seed, updates):
-    """Wake on both formats during warmup and one format during the shift, then run
-    `updates` batched sleep steps of BATCH episodes each.
+    """Restore the warmed-up state, ingest wake documents, then run `updates` batched
+    sleep steps of BATCH episodes each.
+
+    Warmup training beforehand uses both `Save` and `Read` formats; this function
+    restores that trained state and runs wake ingestion using only the `Save` format
+    for both the prior and shift phases.
 
     Optimized tokens equal `updates * BATCH`; wake tokens are reported separately.
     """
