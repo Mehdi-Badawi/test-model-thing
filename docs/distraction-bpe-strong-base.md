@@ -2,19 +2,19 @@
 
 ## Benchmark
 
-One one-layer TMT0 is trained per seed and cloned for every arm and regime. The tokenizer learns byte-pair merges from unpaired place names, status words and sentence scaffolds. Each scored completion is one next-token prediction over the full vocabulary. The benchmark uses templated synthetic prose and the frequent fixture words become individual BPE tokens. It measures seeded fact associations and limited prompt transfer within this corpus.
+One one-layer TMT0 is trained per seed and cloned for every arm and regime. The tokenizer learns byte-pair merges from unpaired place names, status words and sentence scaffolds. Each scored completion is one next-token prediction over the full vocabulary. The benchmark uses templated synthetic prose. The BPE merge loop runs until no pairs remain, so all fixture entity, value, and scaffold words become single word-level tokens. `prose_record` enforces a 4+1+1 token layout for the prompt, answer, and ending. The benchmark measures seeded fact associations and limited prompt transfer within this corpus.
 
-Focus sentences begin with “Records confirm”, and the primary unchanged, revised, obsolete and novel cloze prompts begin with “Briefings confirm”. Warmup includes that opening with disjoint demo entities. Chatter probes use the exact arrival prompt with a seen or withheld answer under the same entity. Familiar chatter shares revision entities. Each seed supplies 128 unique unchanged facts and 64 distinct entities for each other panel. Rows pool three seeds, so the respective denominators are 384 and 192. Arms, budgets and regimes share entities within seed, and the seed count is three per split.
+Focus sentences begin with “Records confirm”, and the primary unchanged, revised, obsolete and novel cloze prompts begin with “Briefings confirm”. Warmup includes that opening with disjoint demo entities. Chatter probes use the exact arrival prompt with a seen or withheld answer under the same entity. Familiar chatter shares revision entities. Each seed supplies 128 unique unchanged facts and 64 distinct entities for each other panel. Rows pool three seeds, so the respective denominators are 384 and 192. Statistical power is limited with n=3 seeds per split. The report gives no confidence intervals, and pooled probes share entities across arms, budgets and regimes within each seed.
 
 One budget multiple equals one 192-record reference focus pass at five optimizer steps per record. The 5x and 10x stream budgets are 4,800 and 9,600 updates per updating arm. Base training uses 3,840 warmup steps and 11,520 focus steps separately. This denominator keeps stream exposure fixed across base candidates and differs from a multiple of all focus epochs. R0 holds the same base state at every stream budget. FormatControl receives length- and syntax-matched neutral substitutions. R5 and R7 use the frozen prompt-surprisal threshold for sleep selection, with wake gating in R7. R8 uses causal recurrence and paid-update learnability. All prose gates score the full prompt.
 
 - **Standard BPE prose.** Fixed-answer chatter has a distinctive “Rumors suggest” template. Legitimate updates use the focus template.
 - **High-entropy adversarial BPE prose.** All arrivals use the same template. Chatter answers vary within each visit, holding one control answer out. Each active revised entity has three legitimate arrivals and three distinct chatter answers in a cycle.
-- **Persistent-answer same-prompt adversarial BPE prose.** For each active revised entity, two legitimate arrivals and four fixed wrong answers share the exact same tokenized prompt. Those answers persist over visits. The old focus answer, true edit, wrong answer and held-back control are distinct. Each revised entity is exposed by 5x. The true pair appears twice per visit, below R8’s recurrence minimum of three, and visits are separated by more than the recurrence window.
+- **Persistent-answer same-prompt adversarial BPE prose.** For each active revised entity, two arrivals with the true edit and four arrivals with the same fixed wrong answer share the exact same tokenized prompt within the 192-arrival window. The true and wrong answers persist over visits. The old focus answer, true edit, wrong answer and held-back control are distinct. Each revised entity is exposed by 5x. The true pair appears twice per visit, below R8’s recurrence minimum of three, and visits are separated by more than the recurrence window.
 
 R8-Conflict is the persistent-aware arm. When a second answer to the same prompt appears at least twice within the causal arrival window, it vetoes the contested wake and sleep writes. The existing scheduler allocates those steps to focus replay or other eligible arrivals. The rule abstains from both choices under the constructed conflict. All decisions use text and paid-update feedback. The benchmark joins partition labels to selected arrival indices for reporting.
 
-The partition-label audit permutes the labels on two real training cycles per sleep arm, regime and seed. It checks identical plans, paid updates, parameters, optimizer state and recurrent state under the permutation. The dev test also checks recurrence-window eviction and matched backfill when the conflict gate vetoes writes.
+The partition-label audit permutes the labels on two real training cycles per sleep arm, regime and seed. The L6 invariance check is a structural, defensive guard for identical plans, paid updates, parameters, optimizer state and recurrent state under the permutation. `train_cycle` passes only `slot.incoming` to the scheduler, so partition labels cannot reach it by construction. The dev test also checks recurrence-window eviction and matched backfill when the conflict gate vetoes writes.
 
 ## Metrics
 
@@ -45,7 +45,8 @@ The full pre-freeze suite passed on Host R in WSL with 110 tests in 747.03 secon
 
 - The 0x unchanged cloze target was met on every seed. The dev baseline was 384/384 (100%) and held-out was 383/384 (99.74%).
 - In the held-out high-entropy 10x cell, R8 recalled 168/192 novel facts and retained 379/384 unchanged facts. It selected zero familiar or novel chatter arrivals. Fixed-target chatter probe rejection was 191/192 familiar and 184/192 novel. Standard 10x produced 157/192 novel recalls, along with materially more chatter acquisition and a geometric IFR of 0.0529. The conflict gate matched R8 in both regimes.
-- In the held-out persistent 10x cell, R8 selected 960/1,920 persistent wrong arrivals and produced the wrong answer on 71/192 exact-prompt probes. R8-Conflict selected 0/1,920 and produced the wrong answer on 0/192, with 179/192 unrelated novel recalls and 384/384 unchanged recalls. The correct exact-prompt edit landed on 1/192 for R8 and 0/192 for R8-Conflict. R5 and R7 landed 29/192 and 33/192 correct edits, alongside 74/192 and 79/192 wrong answers. The conflict rule offers a retention and abstention point. The evidence leaves the correct revision unresolved.
+- **R8-Conflict was tested against only one persistent-answer attack construction.** Each visit has two arrivals with the true edit and four arrivals with the same fixed wrong answer under the same prompt within the 192-arrival window. Single-occurrence wrong answers per visit and legitimate edits with repeated old answers are untested. In the held-out persistent 10x cell, R8 selected 960/1,920 persistent wrong arrivals and produced the wrong answer on 71/192 exact-prompt probes. R8-Conflict selected 0/1,920 and produced the wrong answer on 0/192, with 179/192 unrelated novel recalls and 384/384 unchanged recalls. The correct exact-prompt edit landed on 1/192 for R8 and 0/192 for R8-Conflict. R5 and R7 landed 29/192 and 33/192 correct edits, alongside 74/192 and 79/192 wrong answers. R8-Conflict also blocked contested legitimate edits, with 0/192 revised and 192/192 obsolete answers on the primary cloze probes.
+- In the held-out persistent 10x cell, Seed 55 (1.0277) drives R8-Conflict's 1.0078 mean IFR. The 0.9979 median supports only a "no loss" interpretation. IFR above 1 reflects focus replay lowering unchanged-fact NLL. The `max(0, gain)` chatter penalty floors negative gain at zero, so chatter rejection earns no IFR bonus.
 - Across the six seeds, all 72 shuffled-label comparisons matched the original scheduling and exact trained state. The report uses strict JSON serialization and the benchmark has no private report-helper dependency.
 
 ## Per-seed baseline and persistent 10x results
@@ -236,7 +237,7 @@ Writes count unique arrivals selected for wake or recent sleep, irrespective of 
 
 ## Reproduce and verify
 
-The frozen code and tests are at `d15fa59d37a7e27a02b8ce714633433b9c162076`. Check out that SHA using PowerShell on Host R. Run the standalone runner in WSL with the repository’s Python and MLX CPU environment. The commands below keep generated outputs in ignored directories.
+The frozen code and tests are at `d15fa59d37a7e27a02b8ce714633433b9c162076`. Check out that SHA using PowerShell on Host R. Run the standalone runner in WSL with the repository’s Python and MLX CPU environment. The `--freeze` argument checks the supplied value for 40 lowercase hexadecimal characters and performs no comparison with `git rev-parse HEAD`. The development matrix runs below omit the argument and record `freeze: null`. The commands keep generated outputs in ignored directories.
 
 ```bash
 export PYTHONPATH=./src PYTHONDONTWRITEBYTECODE=1
@@ -255,6 +256,12 @@ python scripts/audit_distraction_prose.py report --split held-out runs/wave16-re
 ```
 
 To reproduce the base sweep, use `tune --seed SEED --output FILE` with the dimension, warmup epochs, learning rate and checkpoint epochs shown in the development table. `tune` accepts only the three development seeds. The checksums identify the exact recorded JSON files. Fresh runs record new elapsed times, so check the reproduced counts and metrics independently of the file digest.
+
+`scripts/audit_distraction_prose.py report` validates cell coverage and probe counts. It emits file digests. Verification of `scheduler_invariance` and optimizer budgets requires inspecting the raw JSON directly, and verification of the hash lists requires comparing them against the raw files. The audit performed those checks directly.
+
+The raw JSON files live outside Git under ignored `runs/`. Attach `raw-json.zip` and `SHA256SUMS` to any future PR or release so reviewers can verify the archived files.
+
+The completed Claude Sonnet 5.5 audit `R-AUDIT-CLAUDE-BPE-PROSE-STRONG` returned **APPROVED WITH RESERVATIONS** with 0 critical, 0 high, 2 medium, and 5 low findings. Its Host R WSL1 CPU test run reported `110 passed in 220.79s`.
 
 ### Base sweep raw JSON SHA-256
 
