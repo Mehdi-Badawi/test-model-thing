@@ -1,14 +1,14 @@
 # Wave 16 Titans conflict erasure ablation
 
-On held-out seeds, the prediction-based detector reached 97.9% F1 through night 8. Masking and erasure each improved night-8 revised-fact accuracy by 5 percentage points over their matched controls. The combined arm reached 90%, compared with 80% for scoped KL. Direct memory reads improved the weakest Wake teacher, seed 88, from 38.28% to 70.31% on night 8. Its latest-fact morning accuracy still ranged from 50.00% to 54.17% across arms.
+On held-out seeds, the prediction-based detector reached 97.9% F1 through night 8. At 8N, both masking and active erasure yielded +5 pp in revised-fact accuracy over their matched controls (one additional corrected fact each across 20 held-out revised facts, seed-driven — Seed 77 for mask@beta=0 and erase-without-mask, Seed 44 for erase-with-mask, SD 11.18 pp, not statistically distinguishable). The combined arm reached 90%, compared with 80% for scoped KL. `Erase + mask` and `Mask only` tied at 88.06% on 8N latest-fact accuracy. At 4N, masking with erasure yielded a 0 pp held-out revised-fact delta. On dev, mask@beta=0 yielded -8.33 pp at 4N and +8.33 pp at 8N. Direct memory reads improved the weakest Wake teacher, seed 88, from 38.28% to 70.31% on night 8. Its latest-fact morning accuracy still ranged from 50.00% to 54.17% across arms.
 
 ## Protocol
 
-Host R ran MLX CPU 0.32.5 using the 8, 16, 32 and 64-token Titans buckets from base commit `f999b2c53209214db55fc697b37425083f970fc1`. Dev seeds were 11, 22 and 33. The held-out seeds were 44, 55, 66, 77 and 88. The 4N run is the first four nights of the 8N stream. Dev and held-out share the synthetic entity pool, which is outside the pretraining entity set. The holdout is by seed.
+Host R ran MLX CPU 0.32.5 using the 8, 16, 32 and 64-token Titans buckets from base commit `f999b2c53209214db55fc697b37425083f970fc1`. Dev seeds were 11, 22 and 33. The held-out seeds were 44, 55, 66, 77 and 88. The 4N run is the first four nights of the 8N stream. The dev and held-out splits share the same synthetic entity pool outside the pretraining entity set. They are separated by seed only.
 
 Each night presents 16 facts in four independent contexts. Each context contains all four values and ends with 32 distractor tokens. After night 1, every night contains eight novel entities, four unchanged repeats and four revised repeats. Each revised entity is paired with an unchanged entity with the same previous value and last-seen night. Groups and support order are shuffled. All arms share the same source weights, facts, wrapper schedule, noise and pre-arrival conflict flags.
 
-A frozen reference model saves the memory and momentum read vectors for each observed entity, averaged over its eight Wake presentations. At the next arrival, exact entity ID routes to the stored vectors. The bias-free decoder scores the four values from the prior memory read. A flag requires a routed trace and a top predicted logit strictly greater than the logit of the observed value token. The detector reads the bank before the current context writes. Historical values and revision status are used for scoring and dev calibration. At inference the detector consumes the prior model read and the currently observed token.
+A frozen reference model saves the memory and momentum read vectors for each observed entity, averaged over its eight Wake presentations. At the next arrival, exact entity ID routes to the stored vectors. A weight-only readout (decoder bias dropped) scores the four values from the prior memory read. `Decoder.decode` is `nn.Linear(dim, vocab, bias=True)`. A flag requires a routed trace and a top predicted logit strictly greater than the logit of the observed value token. The `margin` calculation assumes the observed token is in `VALUES`. The detector reads the bank before the current context writes. Historical values and revision status are used for scoring and dev calibration. At inference the detector consumes the prior model read and the currently observed token.
 
 All arms bind the same past reads to the current keys with a ridge-regularized dual basis. Active erasure subtracts a rank-one contribution from both memory and momentum per flagged key, scaled by beta, before processing the new context. The Sleep mask multiplies the flagged prior prediction's unnormalized probability by 0.10 before renormalization. Each arm takes 64 scoped KL updates per night, with two 16-row replay batches per update. Only current entity embeddings can move. All arm-nights passed the zero-logit-drift check for untouched prior entities. Morning probes start in fresh state with the fast path disabled and use four wrapper pairs absent from training.
 
@@ -55,6 +55,8 @@ The table gives seed means at the specified night. Wake is current-fact teacher 
 | Held-out | 8 | Erase only | 94.38 | 87.22 | 86.25 | 85.00 | 90.00 | 85.00 | 0.00 |
 
 Dev beta selection averaged paired erasure effects on revised and unchanged-repeat accuracy across both masking conditions, both endpoints and all three dev seeds. Candidates 0.25, 0.50 and 1.00 scored +2.08, +3.12 and +4.17 points. The freeze used beta 1.00 for both active arms.
+
+At held-out 4N, both erase arms scored 90.0% on novel entities versus 92.5% in both arms without erasure, a drop of one fact across 40 novel arrivals.
 
 The paired contrasts below give mean and sample SD across seeds. Interaction is the change in the masking effect when erasure is enabled. At 4N, masking alone added 5 points on revised facts and erasure alone added 10. With masking already enabled, erasure added 5 revised-fact points at both endpoints. At 8N, both main effects on revised facts were +5 points and the interaction averaged zero. The combined arm tied mask-only on latest-fact accuracy at 8N. Each held-out endpoint contains 20 revised facts across five seeds. A 5-point mean difference corresponds to one additional corrected fact across those seeds. The two endpoints share the same training prefix.
 
@@ -106,7 +108,7 @@ The paired contrasts below give mean and sample SD across seeds. Interaction is 
 
 The dev comparison used the original clipped pretraining and an equal-weight auxiliary loss on the incoming memory read. Both used the same 192 updates, batches of 48 episodes and random seeds. The auxiliary objective yielded 90.43%, 30.08% and 24.80% raw noisy Wake for seeds 11, 22 and 33. Original clipped pretraining yielded 95.31%, 94.14% and 69.14%. Seed 33's 96.29% direct read from the same original weights showed that the weaker standard query path left decodable content in memory.
 
-The frozen intervention kept original pretraining. It reads memory with the write key before the query writes and substitutes the bias-free decoder's relative scores among the four values. The total probability of those values and the probabilities of every other token are preserved before masking. Each raw-to-direct pair below uses the same weights and context state in the Scoped KL arm. All four Sleep arms use the direct teacher, so the factorial results estimate erasure and masking effects conditional on that teacher.
+The frozen intervention kept original pretraining. It reads memory with the write key before the query writes and substitutes relative scores among the four values from the weight-only readout (decoder bias dropped). The total probability of those values and the probabilities of every other token are preserved before masking. Each raw-to-direct pair below uses the same weights and context state in the Scoped KL arm. All four Sleep arms use the direct teacher, so the factorial results estimate erasure and masking effects conditional on that teacher.
 
 Morning entries list Scoped KL, Mask only, Erase + mask and Erase only in that order.
 
@@ -138,6 +140,10 @@ The fixed-weight diagnostic below uses 512 fresh single-session episodes per con
 
 Freeze commit `d027727e5ce2dcee28d442776b57c049e87fc50f`. The full WSL suite passed **191 tests in 96.01 s** before the freeze. The held-out runner used three independent CPU workers and completed in 266.90 s. The Windows PowerShell verification matched the clean checkout with the freeze before and after the held-out run.
 
+Claude Sonnet 5.5 completed the cross-family audit `R-AUDIT-CLAUDE-TITANS-ERASE-ABLATION` with a verdict of **APPROVED WITH RESERVATIONS**. Its Host R WSL1 run reported **191 passed in 121.96s**.
+
+Repo policy gitignores the raw JSON and JSONL run artifacts under `runs/wave16/*`. The headline tables rest on the frozen-run attestation and the SHA-256 fingerprints below. The exact CLI commands provide a way to reproduce the results from the freeze.
+
 Run from the repository root in an MLX CPU environment configured with a working C++ toolchain.
 
 ```bash
@@ -154,3 +160,7 @@ The dev-teacher command reproduces the diagnostic comparisons in a single JSON o
 | `runs/wave16/dev-teacher-exploration.jsonl` | `1982553ac194c2dc2e4a3c768501d83eb0d902f4cce02f4f2d7c7ea4c677068f` |
 | `runs/wave16/dev.json` | `cc33dd8c2f4f9335d3615af218d28c38804afda7bd3ee90f40111a7708ae2958` |
 | `runs/wave16/held-out.json` | `f67e168aa53cdf7cb33d6fd3eb3c30e9b53688052c4efe8ee5c01541d5a75c81` |
+
+### Deferred beyond freeze `d027727`
+
+At the freeze, the runner's `--freeze` check covered SHA format only. Live `HEAD` and clean-tree checks were performed separately in PowerShell. The CLI format check was subsequently tightened in `feat/titans-entity-free-erase`. Held-out seed stream tests, unit coverage for frozen-off `memory_read_weight=0.0`, and runner script tests remain deferred beyond `d027727`.
