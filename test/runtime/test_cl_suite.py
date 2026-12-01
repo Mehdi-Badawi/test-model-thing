@@ -133,6 +133,10 @@ def test_scaled_architectures_use_two_layers_and_matched_parameter_counts(block)
     assert len(model.blocks) == 2
     assert (model.batch_size, model.seq_len) == (16, 8)
     assert 99_000 <= model.count() <= 102_000
+    model.reset(batch_size=suite.BATCH)
+    assert suite.tensor_bytes(model.parameters()) == (
+        suite.tensor_bytes(model.trainable_parameters()) + suite.tensor_bytes(model.snapshot())
+    )
 
 
 def without_timing(value):
@@ -183,6 +187,7 @@ def test_real_cli_report_and_determinism(tmp_path, monkeypatch, capsys):
         assert training['wake_tokens'] == (512 if row['method'] == suite.SLEEP else 0)
         assert training['parameters'] > 0 and training['wall_seconds'] > 0
         assert training['memory_bytes'] == sum(training['memory'].values()) > 0
+        assert training['memory']['parameter_bytes'] == 4 * training['parameters']
         assert all(math.isfinite(value) for value in row['after'].values())
         if row['method'] == suite.ADAPTER:
             assert row['detached'] == {'after': row['before'], 'matches_warmup': True}

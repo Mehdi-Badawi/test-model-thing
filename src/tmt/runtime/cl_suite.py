@@ -197,9 +197,10 @@ def adaptation(config, state, method, seed, prior, shift, schedule, updates):
     elif method == SLEEP:
         auxiliary_bytes = tensor_bytes(model.consolidation.checkpoint_tensors())
     elif teacher is not None:
-        auxiliary_bytes = tensor_bytes(teacher.parameters()) + tensor_bytes(teacher.snapshot())
+        auxiliary_bytes = tensor_bytes(teacher.trainable_parameters()) + tensor_bytes(teacher.snapshot())
     parameters = model.count()
-    parameter_bytes = tensor_bytes(model.parameters())
+    # Module.parameters() also contains frozen recurrent fields counted by snapshot().
+    parameter_bytes = tensor_bytes(model.trainable_parameters())
     optimizer_bytes = tensor_bytes(model.optimizer.opt.state)
     optimized_parameters = parameters
     if adapter is not None:
