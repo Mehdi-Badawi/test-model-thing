@@ -160,7 +160,8 @@ def evaluate(model: Model, corpus: cl.Corpus):
 
 
 def sleep_arm(config, state, corpus, seed, updates):
-    """Wake on two formats, then run `updates` batched sleep steps of BATCH episodes each.
+    """Wake on both formats during warmup and one format during the shift, then run
+    `updates` batched sleep steps of BATCH episodes each.
 
     Optimized tokens equal `updates * BATCH`; wake tokens are reported separately.
     """

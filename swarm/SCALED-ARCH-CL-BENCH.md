@@ -63,9 +63,9 @@ Replay delivered 83.3–100% unchanged recall and lowered updated recall relativ
 
 ## Reproduce
 
-Use an environment with MLX and the repository root on `PYTHONPATH`. Add `--json` with an output path to save the per-seed metrics, training budgets, and aggregates.
+Use an environment with MLX and `PYTHONPATH=./src` (or install the package) so `tmt` imports from a source checkout. Add `--json` with an output path to save the per-seed metrics, training budgets, and aggregates.
 
 ```bash
-python -m pytest -q
-python scripts/benchmark_scaled_archs.py
+PYTHONPATH=./src python -m pytest -q
+PYTHONPATH=./src python scripts/benchmark_scaled_archs.py
 ```

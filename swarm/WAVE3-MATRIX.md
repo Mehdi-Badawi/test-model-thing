@@ -20,9 +20,9 @@ The timing column measures post-warmup adaptation. Each sleep arm includes 304 p
 
 ## Reproduce
 
-The full suite, now 217 tests, includes 
+The full suite, now 217 tests, includes the continual-learning matrix tests. Set `PYTHONPATH=./src` (or install the package) so `tmt` imports from a source checkout.
 
 ```bash
-python -m pytest -q
-python -m tmt.runtime.cl_matrix --json cl-matrix.json
+PYTHONPATH=./src python -m pytest -q
+PYTHONPATH=./src python -m tmt.runtime.cl_matrix --json cl-matrix.json
 ```
