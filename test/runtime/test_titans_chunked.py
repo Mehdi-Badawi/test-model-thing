@@ -94,15 +94,20 @@ def test_compiled_online_step_matches_eager_updates(model_init, loss_name):
                 model.encoder.freeze()
                 model.encoder.embed.weight = model.encoder.embed.weight * 0.9
                 mx.eval(model.encoder.parameters())
+        if index == 4:
+            candidate.freeze()
+            reference.freeze()
 
         parameters = reference.trainable_parameters()
 
-        def objective(params):
+        def objective(params, _probe):
             reference.update(params)
             return reference._training_loss(reference.step(token), target)
 
         try:
-            (expected, (states, _, logits, stop, terms)), grads = mx.value_and_grad(objective)(parameters)
+            (expected, (states, _, logits, stop, terms)), (grads, _) = mx.value_and_grad(
+                objective, argnums = (0, 1),
+            )(parameters, mx.array(0.0))
         finally:
             reference.update(parameters)
         for block, fields in zip(reference.blocks, states, strict = True):

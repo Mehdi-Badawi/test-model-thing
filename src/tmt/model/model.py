@@ -150,7 +150,7 @@ class Model(nn.Module):
 
     def _train_titans_step(self, current, target, metrics):
         if self._titans_train is None:
-            def objective(trainable, parameters, token, label):
+            def objective(trainable, parameters, token, label, _probe):
                 # Include frozen fast state and any frozen slow weights as live
                 # inputs. Differentiate only the trainable parameter tree.
                 original = self.parameters()
@@ -161,7 +161,16 @@ class Model(nn.Module):
                 finally:
                     self.update(original)
 
-            self._titans_train = mx.compile(mx.value_and_grad(objective))
+            @mx.compile
+            def train(trainable, parameters, token, label):
+                # The eager step differentiates a probe too. Keep one scalar
+                # so value_and_grad also accepts an entirely frozen model.
+                result, (grads, _) = mx.value_and_grad(objective, argnums = (0, 4))(
+                    trainable, parameters, token, label, mx.array(0.0),
+                )
+                return result, grads
+
+            self._titans_train = train
 
         (loss, (states, _, output, stop, terms)), grads = self._titans_train(
             self.trainable_parameters(), self.parameters(), mx.array(current), mx.array(target),
