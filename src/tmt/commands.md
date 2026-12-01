@@ -35,16 +35,13 @@ no dataset, checkpoint, or network connection. All records are generated
 from synthetic object IDs and a fixed vocabulary under the repo's MIT license.
 
 ```sh
-tmt distraction-benchmark --seeds 11 22 33 --output distraction.json
-PYTHONPATH=./src python scripts/run_distraction_benchmark.py --seeds 11 22 33
+python -m tmt distraction-benchmark --seeds 11 22 33 --output distraction.json
 ```
 
 The command defaults to seeds 11, 22, and 33, six warmup passes, and twelve
 focus passes. Use `--warmup-epochs` (zero or more) and `--focus-epochs` (two
 or more) to change the phase lengths. Output goes to stdout or to a new JSON
-file with `--output`. Progress goes to stderr. On Host R WSL1, use the
-preinstalled CPU environment and set `PATH` to include the compiler shim,
-`MLX_CPU_CACHE_DIR=/var/tmp/tmt-mlx-cache`, and `TMPDIR=/var/tmp`.
+file with `--output`. Progress goes to stderr.
 
 A small TMT0 with a fixed byte BPE vocabulary learns 24 synthetic board
 facts after warmup on reserved IDs. Eight board facts receive different
@@ -69,6 +66,31 @@ token supplies context and all subsequent tokens count toward the budget.
 | R1 | Train on every incoming record including chatter and revisions. |
 | R2 | Alternate incoming records with rehearsal from the focus phase. Replay replaces noise-only slots so every revision has the same training exposure as R1 and R3. |
 | R3 | Weight each incoming record by `exp(min(0, answer_nll - 2))`. The pre-update answer NLL uses the training context and no importance labels. All steps count. |
+| R4 | Sleep KL. Train during wake, then replay recent arrivals and focus examples. Add forward KL from the frozen post-focus model on focus replay. |
+| R5 | Salience-gated Sleep KL. Use the R4 schedule with a frozen-model context-surprisal cutoff for recent replay. |
+| R6 | Elastic Anchor + Sleep KL. Add a squared distance penalty on the post-focus parameters during R4 sleep updates. |
+
+The sleep arms share a 24-arrival cycle. A seeded draw chooses 12 wake
+records for cross-entropy training in arrival order. The remaining 12
+update slots are sleep replay. A separate seeded order selects up to six
+recent records from the 24 arrivals, and a draw from distinct focus
+records fills all other sleep slots. Sleep alternates replay sources while
+both are available. Each focus replay token uses cross-entropy plus
+`KL(teacher || student)` with weight 1 and temperature 1. The frozen
+teacher is the 0x model, reset before every context. Recent replay uses
+cross-entropy. R6 adds `0.01 * ||weights - focus_weights||² / 2` to each
+sleep update. Wake, replay, and the regularizers share one AdamW schedule.
+
+R5 admits an arrival when the 0x teacher's mean next-token NLL over its
+prompt body is at most the maximum measured on the distinct focus prompts.
+The gate drops the leading wrapper token and scores the remaining prompt
+from a reset state. It uses the prompt tokens and the teacher's predictions.
+The admission decision is independent of the answer, partition labels,
+replay and neutral slot metadata, and held-out probes. The same context
+can pass after its answer changes. Chatter can still receive wake updates.
+If fewer than six arrivals pass, focus replay fills the open positions.
+The sleep audit counts admitted and replayed records by partition after
+training, and reports wake and sleep update counts.
 
 Answer NLL is in nats per answer token under teacher forcing. Contrastive
 margin subtracts target NLL from the equal-length alternative's NLL.
@@ -78,18 +100,22 @@ answers, and revised answers as separate score panels. Obsolete reversal
 measures the share of revised probes whose greedy answer changes from the
 original at 0x to the new value. It is null when no original answer qualified.
 
-For the seen and held-out party probes the report includes answer NLL and
-perplexity. The seen cohort is fixed before training so its 0x scores use
-the same probes as later points. Noise memorization gain is the increase in
-the held-out-minus-seen NLL gap relative to 0x. The importance-filtering ratio
+For the seen and held-out party probes the report includes exact greedy-prefix
+accuracy, answer NLL, and perplexity. Seen-party greedy-prefix accuracy is the
+distraction memorization percentage. The seen cohort is fixed before training
+so its 0x scores use the same probes as later points. Noise memorization gain
+is the increase in the held-out-minus-seen NLL gap relative to 0x. The importance-filtering ratio
 is `exp(stable_nll_0x - stable_nll - max(0, noise_memorization_gain))`. It
 starts at 1 and penalizes both deteriorating stable recall and increasing
 seen-party advantage. Read it alongside the revision scores.
 
 JSON includes raw per-seed rows, cross-seed means and sample SDs,
 per-partition training counts and mean weights, and cumulative training
-throughput and evaluation time. Budget counters are monotone. The measured
-learning curves can rise or fall between successive budgets.
+throughput and evaluation time. Arm wall time is cumulative training time
+(including sleep setup and forward passes) plus cumulative evaluation
+time after 0x. Shared warmup, focus, 0x evaluation and initial branch
+restoration are outside that total. Budget counters are monotone. The
+measured learning curves can rise or fall between successive budgets.
 
 ## generate
 

@@ -16,6 +16,7 @@ import pytest
 
 from tmt.cli import cli
 from tmt.runtime import distraction_benchmark as benchmark
+from tmt.runtime import distraction_sleep as sleep
 from tmt.runtime.distraction_data import BUDGETS, FOCUS_TEMPLATE, PROBE_TEMPLATES, make_corpus
 from tmt.util.validation import ValidationError
 
@@ -141,6 +142,85 @@ def test_noise_penalty_and_sample_sd():
     assert benchmark.summarize([None]) == {'n': 0, 'mean': None, 'sd': None}
 
 
+def test_sleep_gate_uses_prompt_body_and_replay_teacher_uses_focus(monkeypatch):
+    corpus = make_corpus(11, 2, 0)
+    focus = corpus.focus[0]
+    noise = next(slot.incoming for slot in corpus.stream if slot.partition == 'noise')
+    same_body = replace(focus, prompt=(noise.prompt[0], *focus.prompt[1:]), answer=noise.answer)
+    teacher = sleep.FocusTeacher(benchmark.new_model(corpus.tokenizer, 11))
+    original_targets = teacher.replay_targets(focus)
+    assert len(original_targets) == focus.target_tokens
+    for log_probs in original_targets:
+        assert mx.sum(mx.exp(log_probs)).item() == pytest.approx(1.0)
+    assert teacher.context_surprisal(same_body.prompt) == teacher.context_surprisal(focus.prompt)
+    assert len(teacher.context_cache) == 1
+
+    focus_bodies = {record.prompt[1:] for record in corpus.focus}
+    monkeypatch.setattr(teacher, 'context_surprisal', lambda prompt: 0.0 if prompt[1:] in focus_bodies else 1.0)
+    gated = sleep.SleepConsolidation(teacher, corpus.focus, 11, gated=True)
+    ungated = sleep.SleepConsolidation(teacher, corpus.focus, 11, gated=False)
+    incoming = (same_body,) + (noise,) * (sleep.CYCLE_RECORDS - 1)
+    control = ungated.plan(incoming)
+
+    trained = []
+    model = benchmark.new_model(corpus.tokenizer, 22)
+    model.optimizer = sleep.ElasticOptimizer(model.config, model.aux)
+
+    def capture(model, record, weight=1.0, *, teacher_log_probs=None):
+        trained.append((record, teacher_log_probs is not None, model.optimizer.anchor is not None))
+        return record.target_tokens
+
+    monkeypatch.setattr(sleep, 'train_record', capture)
+    plan, wake_updates, sleep_updates = gated.train_cycle(model, incoming)
+    assert plan.wake == control.wake
+    assert plan.admitted == plan.recent == (0,)
+    assert len(plan.focus) == sleep.WAKE_RECORDS - 1
+    assert wake_updates == sleep_updates == sleep.WAKE_RECORDS * focus.target_tokens
+    assert trained[:sleep.WAKE_RECORDS] == [(incoming[index], False, False) for index in plan.wake]
+    assert [record for record, kl, _ in trained if kl] == list(plan.focus)
+    assert [record for record, kl, elastic in trained if elastic and not kl] == [same_body]
+    assert all(record in corpus.focus for record in teacher.replay_cache)
+    assert model.optimizer.anchor is None
+
+    empty = gated.plan((noise,) * sleep.CYCLE_RECORDS)
+    assert empty.admitted == empty.recent == ()
+    assert len(empty.focus) == sleep.WAKE_RECORDS
+
+
+def test_sleep_kl_matches_teacher_and_only_differentiates_student():
+    loss = sleep.WeightedCE(benchmark.MODEL_CONFIG, {})
+    teacher = mx.log(mx.array([0.25, 0.75]))
+    target = mx.array(1)
+
+    def objective(student):
+        return loss.loss({'output': student, 'target': target}, {})
+
+    student = mx.log(mx.array([0.75, 0.25]))
+    plain = objective(student).item()
+    loss.teacher_log_probs = teacher
+    kl = 0.25 * math.log(1 / 3) + 0.75 * math.log(3)
+    assert objective(student).item() - plain == pytest.approx(sleep.KL_WEIGHT * kl)
+    assert mx.grad(objective)(student).tolist() == pytest.approx([1.25, -1.25])
+    assert objective(teacher).item() == pytest.approx(-math.log(0.75))
+
+
+def test_elastic_optimizer_adds_anchor_gradient(monkeypatch):
+    captured = []
+    monkeypatch.setattr(sleep.Optimizer, 'apply', lambda self, model, grads: captured.append(grads['weight'].tolist()))
+
+    class Student:
+        def trainable_parameters(self):
+            return {'weight': mx.array([2.0, 3.0])}
+
+    optimizer = sleep.ElasticOptimizer(benchmark.MODEL_CONFIG, {})
+    grads = {'weight': mx.array([0.25, -0.25])}
+    optimizer.apply(Student(), grads)
+    optimizer.anchor = {'weight': mx.array([1.0, 5.0])}
+    optimizer.apply(Student(), grads)
+    assert captured[0] == [0.25, -0.25]
+    assert captured[1] == pytest.approx([0.25 + sleep.ELASTIC_STRENGTH, -0.25 - 2 * sleep.ELASTIC_STRENGTH])
+
+
 @pytest.mark.parametrize('settings', ({'seeds': ()}, {'seeds': (11, 11)}, {'focus_epochs': 1}, {'warmup_epochs': -1}))
 def test_rejects_invalid_settings(settings):
     with pytest.raises(ValidationError):
@@ -166,9 +246,9 @@ def test_cli_runs_exact_deterministic_curves(tmp_path, monkeypatch):
         check=True, capture_output=True, text=True,
     )
     repeated = json.loads(script_run.stdout)['runs'][0]
-    static_keys = ('arm', 'multiple', 'updates', 'optimizer_step', 'trained_records', 'mean_training_weight', 'metrics')
+    static_keys = ('arm', 'multiple', 'updates', 'optimizer_step', 'trained_records', 'mean_training_weight', 'metrics', 'sleep')
     for left, right in zip(run['curve'], repeated['curve'], strict=True):
-        assert all(left[key] == right[key] for key in static_keys)
+        assert all(left.get(key) == right.get(key) for key in static_keys)
 
     rows = {(row['arm'], row['multiple']): row for row in run['curve']}
     baseline = rows['R0', 0]['metrics']
@@ -183,6 +263,7 @@ def test_cli_runs_exact_deterministic_curves(tmp_path, monkeypatch):
             assert row['updates'] == expected
             assert row['optimizer_step'] == focus_tokens + expected
             assert sum(row['trained_records'].values()) == (row['stream_records'] if expected else 0)
+            assert row['arm_wall_seconds'] == row['train_seconds'] + row['eval_seconds']
             assert all(math.isfinite(value) for value in row['metrics'].values() if value is not None)
             if arm == 'R0':
                 assert row['metrics'] == baseline
@@ -193,6 +274,22 @@ def test_cli_runs_exact_deterministic_curves(tmp_path, monkeypatch):
                 assert counts['updated'] == rows['R1', multiple]['trained_records']['updated']
             if arm == 'R3':
                 assert row['trained_records'] == rows['R1', multiple]['trained_records']
+            if arm in sleep.SLEEP_ARMS:
+                audit = row['sleep']
+                assert audit['wake_updates'] == audit['sleep_updates'] == expected // 2
+                assert audit['cycles'] * sleep.CYCLE_RECORDS == row['stream_records']
+                recent = sum(audit['recent_replay_records'].values())
+                assert recent <= audit['cycles'] * sleep.RECENT_REPLAYS
+                assert row['trained_records']['replay'] + recent == row['stream_records'] // 2
+                incoming = rows['R1', multiple]['trained_records']
+                if arm == 'R5':
+                    assert audit['buffer_admitted_records']['updated'] == incoming['updated']
+                    assert audit['buffer_admitted_records']['noise'] <= incoming['noise']
+                else:
+                    assert audit['buffer_admitted_records'] == {key: incoming[key] for key in ('noise', 'updated')}
+                if arm == 'R6':
+                    assert audit == rows['R4', multiple]['sleep']
+                    assert row['trained_records'] == rows['R4', multiple]['trained_records']
     for row in report['summary']:
         raw = rows[row['arm'], row['multiple']]['metrics']
         assert row['metrics']['stable_target_span_nll'] == {'n': 1, 'mean': raw['stable_target_span_nll'], 'sd': None}

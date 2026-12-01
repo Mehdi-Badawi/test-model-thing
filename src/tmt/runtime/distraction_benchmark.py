@@ -11,15 +11,18 @@ from typing import Any
 import mlx.core as mx
 from mlx.utils import tree_map
 
-from tmt.model.blocks import CEOnlyLoss
 from tmt.model.model import Model
 from tmt.model.tokenizers import BPE
 from tmt.runtime import checkpoint
 from tmt.runtime.distraction_data import BUDGETS, PROBE_TEMPLATES, Corpus, Fact, Record, Slot, make_corpus
+from tmt.runtime.distraction_sleep import (
+    CYCLE_RECORDS, ELASTIC_STRENGTH, KL_WEIGHT, RECENT_REPLAYS, SLEEP_ARMS, WAKE_RECORDS,
+    ElasticOptimizer, FocusTeacher, SleepConsolidation, SleepPlan, WeightedCE, train_record,
+)
 from tmt.util import validation
 
 
-ARMS = ('R0', 'FormatControl', 'R1', 'R2', 'R3')
+ARMS = ('R0', 'FormatControl', 'R1', 'R2', 'R3', *SLEEP_ARMS)
 DEFAULT_SEEDS = (11, 22, 33)
 DEFAULT_FOCUS_EPOCHS = 12
 DEFAULT_WARMUP_EPOCHS = 6
@@ -28,13 +31,6 @@ MODEL_CONFIG = {
     'dim': 48, 'layers': 1, 'spread': 4, 'loss': 'ceonly', 'lr': (1, 2, 0.025),
 }
 SURPRISE_THRESHOLD = 2.0
-
-
-class WeightedCE(CEOnlyLoss):
-    weight = 1.0
-
-    def loss(self, fields, metrics):
-        return self.weight * super().loss(fields, metrics)
 
 
 def new_model(tokenizer: BPE, seed: int) -> Model:
@@ -65,15 +61,6 @@ class ModelState:
         model.optimizer.opt.state = tree_map(mx.array, self.optimizer)
         model.optimizer.compiled = None
         model.optimizer.evaluate(model)
-
-
-def train_record(model: Model, record: Record, weight: float = 1.0) -> int:
-    model.reset()
-    model.loss.weight = weight
-    tokens = record.tokens
-    for current, target in zip(tokens, tokens[1:]):
-        model.train_step((current, target, False))
-    return record.target_tokens
 
 
 def next_logits(model: Model, token: int) -> mx.array:
@@ -117,7 +104,7 @@ class ProbeScore:
     alternative_match: bool
 
 
-def score_fact(model: Model, fact: Fact, assess_greedy: bool = True) -> tuple[ProbeScore, ...]:
+def score_fact(model: Model, fact: Fact, *, contrastive: bool = True) -> tuple[ProbeScore, ...]:
     def encode(text: str) -> tuple[int, ...]:
         return tuple(model.tokenizer.encode(text.encode('ascii')))
 
@@ -129,12 +116,11 @@ def score_fact(model: Model, fact: Fact, assess_greedy: bool = True) -> tuple[Pr
         after_prompt = model.snapshot()
         nll = target_span_nll(model, logits, target)
         margin = 0.0
-        generated = ()
-        if assess_greedy:
+        if contrastive:
             model.restore(after_prompt)
             margin = target_span_nll(model, logits, alternative) - nll
-            model.restore(after_prompt)
-            generated = greedy_prefix(model, logits, len(target))
+        model.restore(after_prompt)
+        generated = greedy_prefix(model, logits, len(target))
         scores.append(ProbeScore(nll, margin, generated == target, generated == alternative))
     return tuple(scores)
 
@@ -152,10 +138,10 @@ def evaluate(
             ProbeScore(score.nll + score.margin, -score.margin, score.alternative_match, score.greedy_match)
             for score in plasticity
         ]
-        seen_nll, unseen_nll = (
-            mean(score.nll for fact in cohort for score in score_fact(model, fact, assess_greedy=False))
+        noise = [
+            [score for fact in cohort for score in score_fact(model, fact, contrastive=False)]
             for cohort in (corpus.noise_seen, corpus.noise_unseen)
-        )
+        ]
     finally:
         model.restore(runtime)
         model.evaluate()
@@ -174,11 +160,14 @@ def evaluate(
         'obsolete_greedy_prefix_accuracy': mean(old_matches),
         'obsolete_reversal_eligible': sum(eligible),
         'obsolete_reversal_rate': mean(reversals) if reversals else None,
-        'noise_seen_target_span_nll': seen_nll,
-        'noise_unseen_target_span_nll': unseen_nll,
-        'noise_seen_perplexity': exp(seen_nll),
-        'noise_unseen_perplexity': exp(unseen_nll),
     })
+    for cohort, scores in zip(('noise_seen', 'noise_unseen'), noise, strict=True):
+        nll = mean(score.nll for score in scores)
+        metrics.update({
+            f'{cohort}_target_span_nll': nll,
+            f'{cohort}_perplexity': exp(nll),
+            f'{cohort}_greedy_prefix_accuracy': mean(score.greedy_match for score in scores),
+        })
     return metrics, old_matches
 
 
@@ -207,6 +196,31 @@ def train_slot(model: Model, slot: Slot, arm: str) -> tuple[str, int, float]:
     return partition, train_record(model, record, weight), weight
 
 
+class SleepAudit:
+    """Join schedule decisions to partition labels after training for reporting."""
+
+    def __init__(self):
+        self.wake_updates = self.sleep_updates = self.cycles = 0
+        self.admitted = dict.fromkeys(('noise', 'updated'), 0)
+        self.recent = self.admitted.copy()
+
+    def add(self, slots: tuple[Slot, ...], plan: SleepPlan, wake_updates: int, sleep_updates: int):
+        self.cycles += 1
+        self.wake_updates += wake_updates
+        self.sleep_updates += sleep_updates
+        for index in plan.admitted:
+            self.admitted[slots[index].partition] += 1
+        for index in plan.recent:
+            self.recent[slots[index].partition] += 1
+
+    def report(self, threshold: float | None) -> dict:
+        return {
+            'cycles': self.cycles, 'wake_updates': self.wake_updates, 'sleep_updates': self.sleep_updates,
+            'gate_threshold_nats': threshold,
+            'buffer_admitted_records': self.admitted.copy(), 'recent_replay_records': self.recent.copy(),
+        }
+
+
 def run_seed(seed: int, focus_epochs: int, warmup_epochs: int, progress: Callable[[str], None]) -> dict:
     started = perf_counter()
     corpus = make_corpus(seed, focus_epochs, warmup_epochs)
@@ -230,6 +244,8 @@ def run_seed(seed: int, focus_epochs: int, warmup_epochs: int, progress: Callabl
         if arm != 'R0':
             model = new_model(corpus.tokenizer, seed)
             state.restore(model)
+        sleep = None
+        audit = SleepAudit() if arm in SLEEP_ARMS else None
         updates = 0
         partition_counts = dict.fromkeys(('neutral', 'noise', 'updated', 'replay'), 0)
         weight_sums = partition_counts.copy()
@@ -240,11 +256,29 @@ def run_seed(seed: int, focus_epochs: int, warmup_epochs: int, progress: Callabl
             metrics = baseline_metrics
             if arm != 'R0' and multiple:
                 start = perf_counter()
-                for index in range(previous, end):
-                    partition, steps, weight = train_slot(model, corpus.stream[index], arm)
-                    partition_counts[partition] += 1
-                    weight_sums[partition] += weight
-                    updates += steps
+                if audit is None:
+                    for slot in corpus.stream[previous:end]:
+                        partition, steps, weight = train_slot(model, slot, arm)
+                        partition_counts[partition] += 1
+                        weight_sums[partition] += weight
+                        updates += steps
+                else:
+                    if sleep is None:
+                        teacher = new_model(corpus.tokenizer, seed)
+                        teacher.update(state.parameters)
+                        if arm == 'R6':
+                            model.optimizer = ElasticOptimizer(model.config, model.aux)
+                            state.restore(model)
+                        sleep = SleepConsolidation(FocusTeacher(teacher), corpus.focus, seed, gated=arm == 'R5')
+                    for index in range(previous, end, CYCLE_RECORDS):
+                        slots = corpus.stream[index:min(index + CYCLE_RECORDS, end)]
+                        plan, wake_steps, sleep_steps = sleep.train_cycle(model, tuple(slot.incoming for slot in slots))
+                        updates += wake_steps + sleep_steps
+                        audit.add(slots, plan, wake_steps, sleep_steps)
+                        for selected in (*plan.wake, *plan.recent):
+                            partition_counts[slots[selected].partition] += 1
+                        partition_counts['replay'] += len(plan.focus)
+                    weight_sums = partition_counts.copy()
                 train_seconds += perf_counter() - start
                 if updates != multiple * corpus.focus_tokens or int(model.optimizer.opt.step.item()) != focus_step + updates:
                     raise RuntimeError(f'{arm} {multiple}x optimizer budget mismatch')
@@ -266,9 +300,12 @@ def run_seed(seed: int, focus_epochs: int, warmup_epochs: int, progress: Callabl
                 },
                 'train_seconds': train_seconds,
                 'eval_seconds': eval_seconds,
+                'arm_wall_seconds': train_seconds + eval_seconds,
                 'updates_per_second': updates / train_seconds if updates else None,
                 'metrics': metrics,
             })
+            if audit is not None:
+                rows[-1]['sleep'] = audit.report(sleep.threshold if sleep is not None else None)
             previous = end
         progress(f'seed {seed}: {arm} complete, {updates} updates in {train_seconds:.2f}s training')
 
@@ -319,11 +356,11 @@ def run_benchmark(
             'updates': first['updates'],
             'metrics': {key: summarize(row['metrics'][key] for row in group) for key in first['metrics']},
             **{key: summarize(row[key] for row in group) for key in (
-                'train_seconds', 'eval_seconds', 'updates_per_second',
+                'train_seconds', 'eval_seconds', 'arm_wall_seconds', 'updates_per_second',
             )},
         })
     return {
-        'benchmark': 'focus-distraction-v1',
+        'benchmark': 'focus-distraction-v2',
         'dataset_license': 'MIT',
         'seeds': list(seeds),
         'settings': {
@@ -332,6 +369,12 @@ def run_benchmark(
             'model': checkpoint.group_config(MODEL_CONFIG),
             'surprise_threshold_nats': SURPRISE_THRESHOLD,
             'probe_templates': list(PROBE_TEMPLATES),
+            'sleep': {
+                'cycle_records': CYCLE_RECORDS, 'wake_records': WAKE_RECORDS,
+                'recent_replays_max': RECENT_REPLAYS, 'focus_kl_weight': KL_WEIGHT,
+                'elastic_strength': ELASTIC_STRENGTH,
+                'gate': 'mean wrapper-stripped prompt surprisal at 0x, at most the focus maximum',
+            },
         },
         'wall_seconds': perf_counter() - start,
         'seed_wall_seconds': summarize(run['wall_seconds'] for run in runs),
