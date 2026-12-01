@@ -15,6 +15,7 @@ import tmt.util.validation as validation
 import tmt.model.model as model
 import tmt.model.blocks as blocks
 import tmt.model.tokenizers as tokenizers
+from tmt.runtime.consolidation import ConsolidationConfig
 
 # seed
 
@@ -84,6 +85,7 @@ def validate_config(config: blocks.Config) -> None:
     validation.require(config['lr'][1] > config['lr'][0], 'invalid learning rate bounds')
 
     for value, name in zip((config['temp'], config['lr'][2]), ('temp', 'lr rate')): validation.finite(value, name)
+    ConsolidationConfig.from_model_config(config)
 
 def validate_headers(path: validation.FilePath) -> tuple[blocks.Config, tokenizers.Merges | None]:
     with validation.trycatch((UnicodeDecodeError, json.JSONDecodeError), 'failed to decode checkpoint header', True):
@@ -230,12 +232,16 @@ def save(path: validation.FilePath, m: model.Model, config: blocks.Config, merge
     validate_config(config)
     meta = dump_headers(config, merges)
 
+    memory_config = None if m.consolidation is None else m.consolidation.config
+    validation.require(memory_config == ConsolidationConfig.from_model_config(config), 'consolidation config mismatch')
     m.optimizer.opt.init(m.trainable_parameters())
     parameters = flatten(m.parameters(), 'm')
     for index, block in enumerate(m.blocks):
         for name, value in block.checkpoint_fields().items():
             parameters[f'm.blocks.{index}.{name}'] = value
     parameters.update(flatten(m.optimizer.opt.state, 'o'))
+    if m.consolidation is not None:
+        parameters.update(flatten(m.consolidation.checkpoint_tensors(), 'c'))
     m.optimizer.evaluate(m)
 
     path = Path(path)
@@ -284,7 +290,11 @@ def load(
             for name in block.dynamicfields
         }
 
-        validation.key_difference(tensors, expected, 'checkpoint tensors')
+        core_tensors = tensors
+        if m.consolidation is not None:
+            m.consolidation.restore_tensors({key[2:]: value for key, value in tensors.items() if key.startswith('c.')})
+            core_tensors = {key: value for key, value in tensors.items() if not key.startswith('c.')}
+        validation.key_difference(core_tensors, expected, 'checkpoint tensors')
         for key, value in expected.items():
             if key in dynamic:
                 validation.array_shape(tensors[key], (None, *value.shape[1:]), value.dtype, f'checkpoint tensors: {key}')

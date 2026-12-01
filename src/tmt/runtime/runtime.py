@@ -19,6 +19,8 @@ import math
 import time
 import threading
 import signal
+from collections import deque
+from dataclasses import asdict
 
 # util
 
@@ -186,6 +188,11 @@ class TrainingRun:
                 self.model = model.Model(config, merges)
                 self.config = config
 
+        validation.require(
+            self.model.consolidation is None or (self.model.batch_size, self.model.seq_len) == (1, 1),
+            'wake/sleep training requires batch_size=1 and seq_len=1',
+        )
+
         # directories
 
         self.checkpoint = Path(path)
@@ -278,6 +285,8 @@ class TrainingRun:
         self.sample_dir.mkdir(parents = True, exist_ok = True)
 
         destination = self.sample_dir / f'step_{step:012d}.bin'
+        if self.model.consolidation is not None:
+            destination = self.sample_dir / f'wake_{self.completed:012d}_step_{step:012d}.bin'
         destination.write_bytes(sampled)
 
         self.report('samples.jsonl', {
@@ -331,6 +340,8 @@ class TrainingRun:
             return
 
         start = self.completed
+        memory = self.model.consolidation
+        if memory is not None: prefix = deque(maxlen = memory.config.context_length - 1)
 
         for data in self.files.get():
             self.check_interrupt()
@@ -338,6 +349,7 @@ class TrainingRun:
             data = self.model.tokenizer.encode(data)
 
             self.model.reset()
+            if memory is not None: prefix.clear()
 
             for index in range(len(data)):
                 self.check_interrupt()
@@ -347,9 +359,15 @@ class TrainingRun:
                 components: dict[str, float] = {}
 
                 target = 256 if end else data[index + 1]
-                loss, (_, _) = self.model.train_step((data[index], target, end), components)
+                inputs = (data[index], target, end)
+                if memory is None:
+                    loss, _ = self.model.train_step(inputs, components)
+                    name = self.model.loss.nll
+                else:
+                    loss, _ = memory.wake_step(self.model, inputs, tuple(prefix), components)
+                    prefix.append(data[index])
+                    name = 'wake_ce'
 
-                name = self.model.loss.nll
                 nll, scored_bytes = 0.0, 0
                 if name is not None and target != 256 and name in components:
                     nll = components[name]
@@ -435,7 +453,9 @@ class TrainingRun:
             if self.resume and (self.manifest_dir / 'manifest.json').exists():
                 (self.manifest_dir / 'manifest.json').rename(self.manifest_dir / f'manifest_old_{self.stamp[1]}.json')
 
-            for name in ('loss.jsonl', 'samples.jsonl', 'eval.jsonl'):
+            logs = ['loss.jsonl', 'samples.jsonl', 'eval.jsonl']
+            if self.model.consolidation is not None: logs.append('sleep.jsonl')
+            for name in logs:
                 with open(self.manifest_dir / name, 'a' if self.resume else 'w'): pass
 
             self.write_manifest(str(self.checkpoint.resolve()) if self.resume else None)
@@ -446,6 +466,12 @@ class TrainingRun:
                 self.stop_reason = budget.stop_reason(self.completed)
             finally:
                 self.training_elapsed = budget.elapsed()
+
+            if self.model.consolidation is not None:
+                self.check_interrupt()
+                sleep_report = self.model.consolidation.sleep(self.model)
+                self.report('sleep.jsonl', asdict(sleep_report))
+                self.evaluated = 0
 
             if self.completed != self.evaluated: self.report_eval()
             self.check_interrupt()

@@ -22,7 +22,7 @@ type Fields = dict[str, mx.array | None]
 type FwdOutput = tuple[mx.array, Fields, Fields]
 type BwdOutput = tuple[GradTree, Fields, Fields]
 
-type ConfigValue = int | float | bool | tuple[ConfigValue, ...]
+type ConfigValue = int | float | bool | tuple[ConfigValue, ...] | dict[str, ConfigValue]
 type Config = dict[str, ConfigValue]
 
 type BlockSchema = dict[str, tuple[tuple[int | None, ...], mx.Dtype]]

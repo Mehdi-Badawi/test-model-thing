@@ -7,9 +7,10 @@ import mlx.utils as util
 
 import tmt.model.blocks as blocks
 import tmt.model.tokenizers as tokenizers
+from tmt.runtime.consolidation import Consolidation, ConsolidationConfig
 import tmt.util.validation as validation
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 type ModelInputs = tuple[int, int, bool]
@@ -96,7 +97,12 @@ class Model(nn.Module):
 
         validation.instance(self.loss, blocks.Loss, 'loss')
 
+        memory = ConsolidationConfig.from_model_config(config)
+        self._consolidation = None if memory is None else Consolidation(memory, self.aux['vocab'], config['dim'])
         mx.eval(self.parameters())
+
+    @property
+    def consolidation(self) -> Consolidation | None: return self._consolidation
 
     # utility
 
@@ -139,7 +145,9 @@ class Model(nn.Module):
         temp = mx.maximum(0.1, self.config['temp'] * (1.0 - self.config['temp'] * entropy)).item()
         return mx.random.categorical(output / temp, key = key)
 
-    def step(self, byte: mx.array, probes: list[mx.array] = [], frozen: bool = False) -> tuple[blocks.FwdOutput, tuple[mx.array, mx.array]]:
+    def step(
+        self, byte: mx.array, probes: list[mx.array] = [], frozen: bool = False, *, fast: bool = True
+    ) -> tuple[blocks.FwdOutput, tuple[mx.array, mx.array]]:
         validation.require(all(block.batch_size == 1 for block in self.blocks), 'reset to one lane before a scalar step')
         x = enc = self.encoder(byte)
         states, auxiliary = [], []
@@ -154,7 +162,11 @@ class Model(nn.Module):
             states.append(state)
             auxiliary.append(aux)
 
-        return (x, states, auxiliary), self.decoder(x)
+        logits, stop = self.decoder(x)
+        if fast and self.consolidation is not None:
+            logits = self.consolidation.predict(x, logits)
+            stop = mx.softmax(logits)[256:257]
+        return (x, states, auxiliary), (logits, stop)
 
     def merge_gradients(self, grads: blocks.GradTree, index: int, adjusted: blocks.GradTree, aux: blocks.Fields, templates) -> None:
         validation.arrays_match(dict(util.tree_flatten(adjusted)), templates, 'adjusted gradient')
@@ -173,7 +185,10 @@ class Model(nn.Module):
             validation.array_shape(rows, (ids.shape[0], weight.shape[1]), weight.dtype, 'sparse encoder gradient rows')
             grads['encoder']['embed']['weight'] = weight.at[ids].add(rows)
 
-    def train_step(self, inputs: ModelInputs, metrics: dict[str, float] | None = None) -> tuple[mx.array, ...]:
+    def train_step(
+        self, inputs: ModelInputs, metrics: dict[str, float] | None = None, *,
+        logit_loss: Callable[[mx.array], dict[str, mx.array]] | None = None
+    ) -> tuple[mx.array, ...]:
         current, target, _ = inputs
 
         byte = mx.array(current)
@@ -181,7 +196,7 @@ class Model(nn.Module):
 
         def fwd(params, probes: list[mx.array]):
             self.update(params)
-            (x, states, auxiliary), (output, stop) = self.step(byte, probes)
+            (x, states, auxiliary), (output, stop) = self.step(byte, probes, fast = False)
 
             terms = {}
             tgt = mx.array(target)
@@ -191,6 +206,10 @@ class Model(nn.Module):
                 'target': tgt, 'target_emb': mx.stop_gradient(self.encoder(tgt))
             }, terms)
 
+            if logit_loss is not None:
+                extra = logit_loss(output)
+                loss = loss + sum(extra.values())
+                terms.update(extra)
             return loss, (states, auxiliary, output, stop, terms)
 
         (loss, (states, auxiliary, output, stop, terms)), (grads, probegrads) = (
