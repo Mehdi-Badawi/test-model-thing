@@ -94,6 +94,34 @@ tmt benchmark runs/run/model.safetensors benchmark.json --seed 325
 tmt sweep grid.json sweep.json --seed 325
 ```
 
+### Wake and sleep consolidation
+
+Add the following entry under `custom` in the model config to enable consolidation for a new training run.
+
+```json
+{
+  "consolidation": {
+    "capacity": 128,
+    "context_length": 16,
+    "fast_lr": 1.0,
+    "sleep_steps": 64,
+    "teacher_weight": 1.0,
+    "anchor_weight": 1.0,
+    "seed": 11
+  }
+}
+```
+
+During wake, each observed next token updates a fast residual on the decoder. The reservoir keeps up to `capacity` bounded token contexts, their targets, and FP16 logits from before and after the fast update. At the end of the run, sleep takes `sleep_steps` slow optimizer steps on shuffled replay. Each step uses the configured model loss plus KL penalties against the adapted teacher and the arrival prediction. Sleep then clears the residual and records its metrics in `sleep.jsonl`. Checkpoints carry the reservoir and any active residual across sessions.
+
+For test-time adaptation from Python, call `model.consolidation.wake_step(model, (token, observed_target, end), prefix)`. Ordinary inference uses the residual when enabled. Pass `fast=False` to `model.step` to score slow weights directly. Replayed prefixes reconstruct recurrent state with gradients detached at the scored token's context boundary.
+
+Capture `control = model.consolidation.format_control()` before a new session to run the prior-stream ablation. On that control arm, call `model.consolidation.sleep(model, control=control)` after wake to use the same step budget and loss on prior clauses. The synthetic comparison tests three seeds and scores factual labels separately from punctuation probability.
+
+```bash
+PYTHONPATH=./src pytest -q -s test/runtime/test_sleep_consolidation.py -k sequential_forgetting_comparison
+```
+
 ## Contributing
 
 There aren't really that many rules to contributing here! Just be nice, abide by the GitHub community guidelines, and don't go _too_ off topic. I try to be as welcoming as possible, in the spirit of open source.

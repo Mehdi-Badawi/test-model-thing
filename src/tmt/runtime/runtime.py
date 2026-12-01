@@ -18,6 +18,8 @@ import math
 import time
 import threading
 import signal
+from collections import deque
+from dataclasses import asdict
 
 # util
 
@@ -263,6 +265,8 @@ class TrainingRun:
         self.sample_dir.mkdir(parents = True, exist_ok = True)
 
         destination = self.sample_dir / f'step_{step:012d}.bin'
+        if self.model.consolidation is not None:
+            destination = self.sample_dir / f'wake_{self.completed:012d}_step_{step:012d}.bin'
         destination.write_bytes(sampled)
 
         self.report('samples.jsonl', {
@@ -309,12 +313,15 @@ class TrainingRun:
 
     def single_pass(self) -> None:
         start = self.completed
+        memory = self.model.consolidation
+        if memory is not None: prefix = deque(maxlen = memory.config.context_length - 1)
 
         for data in self.files.get():
             self.check_interrupt()
             data = self.model.tokenizer.encode(data)
 
             self.model.reset()
+            if memory is not None: prefix.clear()
 
             for index in range(len(data)):
                 self.check_interrupt()
@@ -323,7 +330,14 @@ class TrainingRun:
                 components: dict[str, float] = {}
 
                 target = 256 if end else data[index + 1]
-                loss, (_, _) = self.model.train_step((data[index], target, end), components)
+                inputs = (data[index], target, end)
+                if memory is None:
+                    loss, _ = self.model.train_step(inputs, components)
+                    name = self.model.loss.nll
+                else:
+                    loss, _ = memory.wake_step(self.model, inputs, tuple(prefix), components)
+                    prefix.append(data[index])
+                    name = 'wake_ce'
 
                 self.completed += 1
 
@@ -334,7 +348,6 @@ class TrainingRun:
                     total = self.loss_components.get(name, 0.0)
                     self.loss_components[name] = total + value
 
-                name = self.model.loss.nll
                 if name is not None and target != 256 and name in components:
                     self.nll_sum += components[name]
                     self.nll_bytes += len(self.model.tokenizer.decode(target))
@@ -367,7 +380,9 @@ class TrainingRun:
             if self.resume and (self.manifest_dir / 'manifest.json').exists():
                 (self.manifest_dir / 'manifest.json').rename(self.manifest_dir / f'manifest_old_{self.stamp[1]}.json')
 
-            for name in ('loss.jsonl', 'samples.jsonl', 'eval.jsonl'):
+            logs = ['loss.jsonl', 'samples.jsonl', 'eval.jsonl']
+            if self.model.consolidation is not None: logs.append('sleep.jsonl')
+            for name in logs:
                 with open(self.manifest_dir / name, 'a' if self.resume else 'w'): pass
 
             checkpoint.write_json(self.manifest_dir / 'manifest.json', run_manifest(
@@ -383,6 +398,12 @@ class TrainingRun:
             ))
 
             while self.completed < self.updates: self.single_pass()
+
+            if self.model.consolidation is not None:
+                self.check_interrupt()
+                sleep_report = self.model.consolidation.sleep(self.model)
+                self.report('sleep.jsonl', asdict(sleep_report))
+                self.evaluated = 0
 
             if self.completed != self.evaluated: self.report_eval()
             self.check_interrupt()
