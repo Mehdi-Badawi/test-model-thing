@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import tmt.runtime.runtime as runtime
 import tmt.runtime.checkpoint as checkpoint
-import tmt.runtime.benchmark as benchmark
 import tmt.model.tokenizers as tokenizers
 import tmt.cli.commands as commands
 import tmt.util.validation as validation
@@ -126,17 +125,21 @@ def handle_train(args: argparse.Namespace, parser: argparse.ArgumentParser) -> N
     ).run()
 
 def handle_evaluate(args: argparse.Namespace, _: argparse.ArgumentParser) -> None:
+    from tmt.runtime.benchmark import bpb_score
+
     validation.positive(args.max_bytes, 'max bytes')
 
-    checkpoint.write_json(args.output, benchmark.bpb_score(
+    checkpoint.write_json(args.output, bpb_score(
         checkpoint.load(args.checkpoint)[0],
         list(checkpoint.ByteFiles.load(args.data, args.max_bytes)),
         args.windows
     ))
 
 def handle_benchmark(args: argparse.Namespace, _: argparse.ArgumentParser) -> None:
+    from tmt.runtime.benchmark import benchmark
+
     validation.seed(args.seed)
-    checkpoint.write_json(args.output, benchmark.benchmark(
+    checkpoint.write_json(args.output, benchmark(
         checkpoint.load(args.checkpoint)[0],
         args.cola_data, args.seed,
         args.epochs, args.split
@@ -162,7 +165,8 @@ def handle_sweep(args: argparse.Namespace, _: argparse.ArgumentParser) -> None:
         args.name, args.seed, args.updates,
         
         (args.log_interval, args.save_interval, args.eval_interval, args.sample_interval),
-        (args.sample_prompt, args.sample_seed, args.sample_length), args.max_bytes
+        (args.sample_prompt, args.sample_seed, args.sample_length), args.max_bytes,
+        workers = args.workers
     )
 
 def handle_inspect(args: argparse.Namespace, _: argparse.ArgumentParser) -> None:

@@ -289,6 +289,11 @@ SWEEP: Arguments = {
         'default': 'data/dev/**',
         'help': 'quoted raw-file development glob'
     },
+    '--workers': {
+        'type': int,
+        'default': 1,
+        'help': 'maximum concurrent training processes; default: 1'
+    },
     '--config': {
         'default': 'model.json',
         'help': 'base model JSON; default: model.json in current folder'
@@ -304,7 +309,7 @@ COMMANDS: list[Command] = [
     Command('evaluate', 'score next-token predictions', (EVAL, )),
     Command('benchmark', 'run byte and CoLA benchmarks', (BENCHMARK, )),
     Command('generate', 'generate bytes until stop or byte limit', (GENERATE, )),
-    Command('sweep', 'run a sequential model grid', (SWEEP, )),
+    Command('sweep', 'run a model grid', (SWEEP, )),
     Command('inspect', 'show checkpoint state and run status', (INSPECT, )),
     Command('help', 'read the bundled command manual or one topic')
 ]

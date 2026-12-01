@@ -18,7 +18,14 @@ Each `loss.jsonl` row has the fields `completed`, `opt_step`, `loss`, `loss_mean
 
 ## sweep
 
-(WIP)
+`tmt sweep GRID OUTPUT --seed SEED [--workers N]` runs one training job per grid candidate.
+The default of one worker runs in sequence and stops at the first failure.
+With two or more workers, each candidate runs in a fresh process with its own checkpoint directory.
+
+The coordinator updates `results.jsonl` as candidates finish, keeping rows in grid order.
+Parallel rows include `run.status`, `run.error`, and `run.elapsed` in seconds.
+`sweep.json` reports `complete_with_errors` when some candidates fail.
+The sweep selects the successful candidate with the lowest development bits per byte and exits with an error if every candidate fails.
 
 ## evaluate
 
