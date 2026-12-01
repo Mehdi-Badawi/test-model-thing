@@ -100,7 +100,8 @@ def batches(documents, *, stop):
         yield current, target
 
 
-def train(model: Model, schedule, updates: int, *, adapter: cl.DecoderAdapter | None = None) -> TimedTraining:
+def train(model: Model, schedule, updates: int, *, adapter: cl.DecoderAdapter | None = None,
+          observe=None) -> TimedTraining:
     def optimizer_step():
         return model.optimizer.opt.state['step'].item() if adapter is None else adapter.optimizer_step
 
@@ -113,6 +114,8 @@ def train(model: Model, schedule, updates: int, *, adapter: cl.DecoderAdapter | 
             mx.eval(logits)
         else:
             adapter.train_window(model, current, target, reset=True)
+        if observe is not None:
+            observe(current)
         tokens += sum(map(len, target))
     elapsed = perf_counter() - start
     if optimizer_step() - step != updates or tokens != updates * BATCH * WIDTH:
@@ -142,29 +145,42 @@ def lm_bpb(model: Model) -> float:
 
 
 def evaluate(model: Model, corpus: cl.Corpus, adapter: cl.DecoderAdapter | None = None):
-    scores, margins = {}, []
-    choices = mx.array(list(CHOICES.encode('ascii')))
+    scores = {}
     for partition in cl.PARTITIONS:
-        facts = getattr(corpus, partition)
-        prompts = [f'Rave code -> {fact.name}'.encode('ascii') for fact in facts]
-        spans = mx.array([ord(fact.target) for fact in facts])
-        obsolete = mx.array([ord(fact.alternative) for fact in facts])
-        source = [list(prompt + fact.target.encode()) for prompt, fact in zip(prompts, facts)]
-        target = mx.array([row[1:] + [ord('.')] for row in source])
-        features, logits = model.rollout_window(source, reset=True, fast=False)
-        if adapter is not None:
-            logits = adapter(features, logits)
-        nll = mx.logsumexp(logits, axis=-1) - mx.take_along_axis(logits, target[..., None], axis=-1)[..., 0]
-        position = len(prompts[0]) - 1
-        probe = logits[:, position]
-        predicted = choices[mx.argmax(probe[:, choices], axis=-1)]
-        scores[f'{partition}_target_span_nll'] = mx.mean(nll[:, position]).item()
-        scores[f'{partition}_recall_pct'] = 100 * mx.mean(predicted == spans).item()
-        scores[f'{partition}_bpb'] = mx.mean(nll).item() / math.log(2.0)
+        metrics, partition_margins = score_facts(model, getattr(corpus, partition), adapter)
+        scores.update({f'{partition}_{name}': value for name, value in metrics.items()})
         if partition == 'updated':
-            row = mx.arange(len(facts))
-            margins = (probe[row, spans] - probe[row, obsolete]).tolist()
+            margins = partition_margins
     return scores, margins
+
+
+def score_facts(model: Model, facts, adapter: cl.DecoderAdapter | None = None, *,
+                route=None, wrapper='Rave code -> '):
+    """Score next-byte facts and compute the target-over-alternative margins."""
+    choices = mx.array(list(CHOICES.encode('ascii')))
+    spans = mx.array([ord(fact.target) for fact in facts])
+    obsolete = mx.array([ord(fact.alternative) for fact in facts])
+    keys = tuple(ord(fact.name) for fact in facts)
+    alpha = route(keys) if route is not None else None
+    source = [list(f'{wrapper}{fact.name}{fact.target}'.encode('ascii')) for fact in facts]
+    target = mx.array([row[1:] + [ord('.')] for row in source])
+    features, logits = model.rollout_window(source, reset=True, fast=False)
+    position = len(wrapper)
+    if adapter is not None:
+        if alpha is None:
+            logits = adapter(features, logits)
+        else:
+            gate = mx.zeros(logits.shape[:-1]).at[:, position].add(mx.array(alpha))
+            logits = adapter(features, logits, alpha=gate)
+    nll = mx.logsumexp(logits, axis=-1) - mx.take_along_axis(logits, target[..., None], axis=-1)[..., 0]
+    probe = logits[:, position]
+    predicted = choices[mx.argmax(probe[:, choices], axis=-1)]
+    row = mx.arange(len(facts))
+    return {
+        'target_span_nll': mx.mean(nll[:, position]).item(),
+        'recall_pct': 100 * mx.mean(predicted == spans).item(),
+        'bpb': mx.mean(nll).item() / math.log(2.0),
+    }, (probe[row, spans] - probe[row, obsolete]).tolist()
 
 
 def sleep_arm(config, state, corpus, seed, updates, *, sleep_batch_size=BATCH):

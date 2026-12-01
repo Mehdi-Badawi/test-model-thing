@@ -1,0 +1,69 @@
+{
+  "dev_seeds": [
+    11,
+    22,
+    33
+  ],
+  "routing": {
+    "strength": 1.0,
+    "full_support": 1
+  },
+  "trials": [
+    {
+      "strength": 0.25,
+      "full_support": 1,
+      "shift": 5.9436512390772505,
+      "four_nights": 6.026339617642489,
+      "objective": 5.98499542835987
+    },
+    {
+      "strength": 0.25,
+      "full_support": 16,
+      "shift": 7.084412773450215,
+      "four_nights": 6.026339617642489,
+      "objective": 6.555376195546352
+    },
+    {
+      "strength": 0.5,
+      "full_support": 1,
+      "shift": 3.9785146713256836,
+      "four_nights": 3.7278518496137676,
+      "objective": 3.8531832604697254
+    },
+    {
+      "strength": 0.5,
+      "full_support": 16,
+      "shift": 5.9436512390772505,
+      "four_nights": 3.7278518496137676,
+      "objective": 4.835751544345509
+    },
+    {
+      "strength": 0.75,
+      "full_support": 1,
+      "shift": 2.7998150984446206,
+      "four_nights": 2.589638392130534,
+      "objective": 2.6947267452875776
+    },
+    {
+      "strength": 0.75,
+      "full_support": 16,
+      "shift": 4.892149249712626,
+      "four_nights": 2.589638392130534,
+      "objective": 3.7408938209215803
+    },
+    {
+      "strength": 1.0,
+      "full_support": 1,
+      "shift": 2.405953049659729,
+      "four_nights": 2.347484021475821,
+      "objective": 2.376718535567775
+    },
+    {
+      "strength": 1.0,
+      "full_support": 16,
+      "shift": 3.9785146713256836,
+      "four_nights": 2.347484021475821,
+      "objective": 3.162999346400752
+    }
+  ]
+}

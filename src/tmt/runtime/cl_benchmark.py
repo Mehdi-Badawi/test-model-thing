@@ -90,10 +90,18 @@ class DecoderAdapter(nn.Module):
         self._loss_and_grad = nn.value_and_grad(self, self._loss)
         mx.eval(self.parameters())
 
-    def __call__(self, features: mx.array, logits: mx.array) -> mx.array:
+    def __call__(self, features: mx.array, logits: mx.array, *, alpha: float | mx.array = 1.0) -> mx.array:
+        """Scale the residual by a scalar or one coefficient per prediction."""
+        if isinstance(alpha, (int, float)) and alpha == 0.0:
+            return logits
         if features.ndim == 1:
-            return logits + self.up @ (self.down @ features)
-        return logits + (features @ self.down.T) @ self.up.T
+            residual = self.up @ (self.down @ features)
+        else:
+            residual = (features @ self.down.T) @ self.up.T
+        if isinstance(alpha, mx.array):
+            scale = alpha[..., None]
+            return mx.where(scale == 0, logits, logits + scale * residual)
+        return logits + alpha * residual
 
     @property
     def optimizer_step(self) -> int:
