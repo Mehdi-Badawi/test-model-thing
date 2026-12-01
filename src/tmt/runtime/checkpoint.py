@@ -216,7 +216,8 @@ def unflatten(tensors: dict[str, Any], key: str) -> Any:
 
 # save load
 
-def save(path: validation.FilePath, m: model.Model, config: blocks.Config, merges: tokenizers.Merges | None):
+def save(path: validation.FilePath, m: model.Model, config: blocks.Config, merges: tokenizers.Merges | None, *,
+         metadata: dict[str, str] | None = None):
     import mlx.core as mx
 
     validate_config(config)
@@ -239,7 +240,7 @@ def save(path: validation.FilePath, m: model.Model, config: blocks.Config, merge
     ) as file: temp = Path(file.name)
 
     try:
-        mx.save_safetensors(temp, parameters, metadata = {'tmt': meta})
+        mx.save_safetensors(temp, parameters, metadata = {**(metadata or {}), 'tmt': meta})
         with temp.open('rb') as file:
             try: mode = stat.S_IMODE(path.stat().st_mode)
             except FileNotFoundError: pass
@@ -250,7 +251,7 @@ def save(path: validation.FilePath, m: model.Model, config: blocks.Config, merge
     finally:
         temp.unlink(missing_ok = True)
 
-def load(path: validation.FilePath) -> tuple[model.Model, blocks.Config]:
+def load(path: validation.FilePath, *, expected_metadata: dict[str, str] | None = None) -> tuple[model.Model, blocks.Config]:
     import mlx.core as mx
 
     config, merges = validate_headers(path)
@@ -265,7 +266,13 @@ def load(path: validation.FilePath) -> tuple[model.Model, blocks.Config]:
         expected.update(flatten(m.optimizer.opt.state, 'o'))
 
         with validation.trycatch(Exception, 'invalid checkpoint', True):
-            tensors = mx.load(path)
+            if expected_metadata is None:
+                tensors = mx.load(path)
+            else:
+                tensors, metadata = mx.load(path, return_metadata = True)
+        if expected_metadata is not None:
+            validation.require(all(metadata.get(key) == value for key, value in expected_metadata.items()),
+                               'checkpoint run metadata mismatch')
 
         dynamic = {
             f'm.blocks.{index}.{name}'

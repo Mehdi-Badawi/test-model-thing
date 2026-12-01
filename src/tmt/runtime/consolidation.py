@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import random
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, fields
 from itertools import islice
 from typing import TYPE_CHECKING
@@ -200,6 +200,7 @@ class Consolidation:
     def distill_replay(
         self, model: Model, schedule: Iterable[Episode], *,
         teacher: FrozenTeacher | tuple[FrozenTeacher, ...] | None = None,
+        objective: Callable[[mx.array, Episode, tuple[mx.array, ...]], dict[str, mx.array]] | None = None,
     ) -> SleepReport:
         """Distill an explicit replay schedule of exactly the configured length."""
         validation.require(model.consolidation is self, 'memory belongs to another model')
@@ -209,6 +210,7 @@ class Consolidation:
         teachers = teacher if isinstance(teacher, tuple) else (() if teacher is None else (teacher,))
         validation.require(not teachers or self.config.anchor_mode == 'uniform',
                            'frozen teacher requires uniform anchor weighting')
+        distill = self._distill if objective is None else objective
 
         snapshot = model.snapshot()
         parameters = model.trainable_parameters()
@@ -221,7 +223,7 @@ class Consolidation:
                 terms: dict[str, float] = {}
                 loss, _ = model.train_step(
                     (episode.context[-1], episode.target, episode.target == 256),
-                    terms, logit_loss = lambda logits: self._distill(logits, episode, anchor_logits)
+                    terms, logit_loss = lambda logits: distill(logits, episode, anchor_logits)
                 )
                 total_loss += float(loss.item())
                 teacher_kl += terms['teacher_kl'] / self.config.teacher_weight

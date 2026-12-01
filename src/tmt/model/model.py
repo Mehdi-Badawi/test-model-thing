@@ -132,13 +132,13 @@ class Model(nn.Module):
             self.step(mx.array(token), frozen = True, fast = False)
         self.evaluate()
 
-    def context_logits(self, context: tuple[int, ...]) -> mx.array:
-        """Score a context with slow weights and restore the caller's state."""
+    def context_logits(self, context: tuple[int, ...], *, fast: bool = False) -> mx.array:
+        """Predict an isolated context and restore the caller's state."""
         validation.require(context, 'scoring requires a nonempty context')
         snapshot = self.snapshot()
         try:
             self.replay_prefix(context[:-1])
-            _, (logits, _) = self.step(mx.array(context[-1]), fast = False)
+            _, (logits, _) = self.step(mx.array(context[-1]), fast = fast)
             mx.eval(logits)
             return logits
         finally:

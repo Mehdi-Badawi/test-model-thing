@@ -106,7 +106,8 @@ def small_replay(prior: EpisodicMemory, wake: EpisodicMemory, seed: int) -> list
 
 
 class Arm:
-    def __init__(self, base: Model, name: str, seed: int, balance: Balance) -> None:
+    def __init__(self, base: Model, name: str, seed: int, balance: Balance, *,
+                 consolidation_capacity: int = BUDGET) -> None:
         require(name in (*TEST_ARMS, *DRIFT_ARMS, *DUAL_ARMS), 'unknown comparison arm')
         self.name = name
         self.seed = seed
@@ -114,7 +115,7 @@ class Arm:
         if name in (*FULL_ARMS, *SMALL_ARMS, TUNED):
             tuned = name in (TUNED, HYBRID, DUAL_HYBRID)
             config['consolidation'] = {
-                'capacity': BUDGET, 'context_length': CONTEXT_LENGTH, 'sleep_steps': BUDGET, 'seed': seed,
+                'capacity': consolidation_capacity, 'context_length': CONTEXT_LENGTH, 'sleep_steps': BUDGET, 'seed': seed,
                 'fast_lr': 4.0, 'teacher_weight': 0.5,
                 'anchor_weight': balance.beta_anchor if tuned else 0.25,
                 'distillation_temperature': balance.temperature if tuned else 1.0,
@@ -123,7 +124,8 @@ class Arm:
         self.teacher: FrozenTeacher | None = None
         self.prior: EpisodicMemory | None = None
         if name in SMALL_ARMS:
-            self.prior = EpisodicMemory(SMALL_CAPACITY, seed)
+            self.prior = (self.model.consolidation.memory if consolidation_capacity == SMALL_CAPACITY
+                          else EpisodicMemory(SMALL_CAPACITY, seed))
         elif name in FULL_ARMS:
             self.prior = self.model.consolidation.memory
 
@@ -162,10 +164,7 @@ class Arm:
                 if not teachers:
                     learn(model, context, target)
                 else:
-                    anchors = tuple(log_probs(teacher.logits(context)) for teacher in teachers)
-                    learn(model, context, target, logit_loss = lambda logits: {
-                        'anchor_kl': mean_teacher_kl(log_probs(logits), anchors),
-                    })
+                    self._learn_anchored(context, target, teachers)
         elif name == FORMAT:
             control = memory.format_control()
             # Give the control the same wake exposure without changing its origin-only replay.
@@ -199,6 +198,12 @@ class Arm:
         elapsed = time.perf_counter() - started
         anchor_bytes = sum(teacher.nbytes for teacher in teachers)
         return NightTraining(prior_bytes, anchor_bytes, updates, elapsed)
+
+    def _learn_anchored(self, context, target, teachers) -> None:
+        anchors = tuple(log_probs(teacher.logits(context)) for teacher in teachers)
+        learn(self.model, context, target, logit_loss = lambda logits: {
+            'anchor_kl': mean_teacher_kl(log_probs(logits), anchors),
+        })
 
     def _ce_replay(self, schedule) -> None:
         for episode in schedule:
