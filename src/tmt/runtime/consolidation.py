@@ -39,6 +39,9 @@ class ConsolidationConfig:
     wake_min_recurrence: int = 2
     three_tier_sleep_prior_ratio: float = 0.0
     sleep_distinct_wake: bool = False
+    sleep_objective: str = 'episode_kl'
+    sleep_teacher_temperature: float = 1.0
+    sleep_prior_temperature: float = 1.0
 
     def __post_init__(self) -> None:
         for name in ('capacity', 'context_length', 'sleep_steps'):
@@ -72,6 +75,17 @@ class ConsolidationConfig:
         validation.instance(self.sleep_distinct_wake, bool, 'sleep_distinct_wake')
         if ratio or self.wake_gate != 'raw_surprise' or self.sleep_distinct_wake:
             validation.require(self.wake_threshold is not None, 'three-tier options require wake_threshold')
+        validation.require(
+            self.sleep_objective in ('episode_kl', 'ce_replay', 'prior_anchor_kl'), 'invalid sleep_objective'
+        )
+        if self.sleep_objective != 'episode_kl':
+            validation.require(ratio, 'sleep_objective requires a positive prior ratio')
+        for name in ('sleep_teacher_temperature', 'sleep_prior_temperature'):
+            temperature = getattr(self, name)
+            validation.finite(temperature, name)
+            validation.positive(temperature, name)
+            if temperature != 1.0:
+                validation.require(self.sleep_objective == 'prior_anchor_kl', f'{name} requires prior_anchor_kl')
 
     @classmethod
     def from_model_config(cls, config: Config) -> ConsolidationConfig | None:
@@ -158,6 +172,14 @@ def distinct_wake_episodes(episodes: tuple[Episode, ...]) -> tuple[Episode, ...]
         if pattern not in best or loss < best[pattern][0]:
             best[pattern] = (loss, episode)
     return tuple(episode for _, episode in best.values())
+
+
+def log_probs(logits: mx.array) -> mx.array:
+    return logits - mx.logsumexp(logits)
+
+
+def kl_divergence(teacher: mx.array, student: mx.array) -> mx.array:
+    return mx.sum(mx.exp(teacher) * (teacher - student))
 
 
 class Consolidation:
@@ -304,6 +326,7 @@ class Consolidation:
                 self.clear_fast()
                 self._recurrences.clear()
             return SleepReport(0, 0.0, 0.0, 0.0)
+        objective = self.config.sleep_objective if control is None else 'episode_kl'
         prior_anchor_only = control is None or control.anchor_only
 
         steps = self.config.sleep_steps
@@ -314,29 +337,37 @@ class Consolidation:
             prior_steps = steps if prior else 0
         wake_steps = steps - prior_steps
         prior_replay = replay_schedule(prior, prior_steps, self.config.seed)
-        wake_replay = replay_schedule(wake, wake_steps, self.config.seed)
 
         snapshot = model.snapshot()
         parameters = model.trainable_parameters()
         optimizer = util.tree_map(lambda value: value, model.optimizer.opt.state)
         total_loss = teacher_kl = anchor_kl = 0.0
         try:
+            if objective == 'prior_anchor_kl':
+                wake = self._capture_live_teachers(model, wake)
+            wake_replay = replay_schedule(wake, wake_steps, self.config.seed)
             for step in range(steps):
                 use_prior = (step + 1) * prior_steps // steps > step * prior_steps // steps
                 episode = next(prior_replay if use_prior else wake_replay)
                 anchor_only = use_prior and prior_anchor_only
                 self._replay_prefix(model, episode.context[:-1])
                 terms: dict[str, float] = {}
+                inputs = (episode.context[-1], episode.target, episode.target == 256)
+                if objective == 'prior_anchor_kl':
+                    logit_loss = lambda logits: self._distill_reference(logits, episode, prior = use_prior)
+                elif objective == 'episode_kl':
+                    logit_loss = lambda logits: self._distill(logits, episode, anchor_only = anchor_only)
+                else:
+                    logit_loss = lambda logits: {'ce': -logits[episode.target] + mx.logsumexp(logits)}
                 loss, _ = model.train_step(
-                    (episode.context[-1], episode.target, episode.target == 256),
-                    terms, logit_loss = lambda logits: self._distill(logits, episode, anchor_only = anchor_only),
-                    include_base_loss = not (anchor_only or gated),
+                    inputs, terms, logit_loss = logit_loss,
+                    include_base_loss = objective == 'episode_kl' and not (anchor_only or gated),
                 )
                 value = loss.item()
                 validation.finite(value, 'sleep loss')
                 total_loss += value
                 teacher_kl += terms.get('teacher_kl', 0.0) / self.config.teacher_weight
-                anchor_kl += terms['anchor_kl'] / self.config.anchor_weight
+                anchor_kl += terms.get('anchor_kl', 0.0) / self.config.anchor_weight
         except BaseException:
             model.update(parameters)
             model.optimizer.opt.state = optimizer
@@ -351,25 +382,41 @@ class Consolidation:
             self._recurrences.clear()
         return SleepReport(steps, total_loss / steps, teacher_kl / steps, anchor_kl / steps, wake_steps, prior_steps)
 
+    def _capture_live_teachers(self, model: Model, episodes: tuple[Episode, ...]) -> tuple[Episode, ...]:
+        """Capture the final wake prediction for each replay context before any slow updates."""
+        teachers = []
+        for episode in episodes:
+            self._replay_prefix(model, episode.context[:-1])
+            _, (logits, _) = model.step(mx.array(episode.context[-1]), frozen = True)
+            teacher = logits.astype(mx.float16)
+            validation.array_finite(teacher, 'live wake teacher logits')
+            teachers.append(Episode(episode.context, episode.target, episode.arrival, teacher))
+        return tuple(teachers)
+
+    def _distill_reference(self, logits: mx.array, episode: Episode, *, prior: bool) -> dict[str, mx.array]:
+        if prior:
+            reference, key = episode.arrival, 'anchor_kl'
+            temperature, weight = self.config.sleep_prior_temperature, self.config.anchor_weight
+        else:
+            reference, key = episode.teacher, 'teacher_kl'
+            temperature, weight = self.config.sleep_teacher_temperature, self.config.teacher_weight
+        teacher = log_probs(reference.astype(mx.float32) / temperature)
+        student = log_probs(logits / temperature)
+        return {key: weight * temperature * temperature * kl_divergence(teacher, student)}
+
     def _distill(self, logits: mx.array, episode: Episode, *, anchor_only: bool = False) -> dict[str, mx.array]:
-        student = logits - mx.logsumexp(logits)
-
-        def log_probs(logits: mx.array) -> mx.array:
-            logits = logits.astype(mx.float32)
-            return logits - mx.logsumexp(logits)
-
-        def kl(teacher: mx.array) -> mx.array:
-            return mx.sum(mx.exp(teacher) * (teacher - student))
-
-        arrival = log_probs(episode.arrival)
+        student = log_probs(logits)
+        arrival = log_probs(episode.arrival.astype(mx.float32))
         anchor_weight = self.config.anchor_weight
         if self.config.anchor_mode == 'surprise_gated' and not anchor_only:
             # Surprise uses the pre-adaptation prediction stored with the episode.
             temperature = max(self.config.anchor_temperature, mx.finfo(mx.float32).smallest_normal)
             anchor_weight = anchor_weight * mx.exp(arrival[episode.target] / temperature)
 
-        terms = {'anchor_kl': anchor_weight * kl(arrival)}
-        if not anchor_only: terms['teacher_kl'] = self.config.teacher_weight * kl(log_probs(episode.teacher))
+        terms = {'anchor_kl': anchor_weight * kl_divergence(arrival, student)}
+        if not anchor_only:
+            teacher = log_probs(episode.teacher.astype(mx.float32))
+            terms['teacher_kl'] = self.config.teacher_weight * kl_divergence(teacher, student)
         return terms
 
     def checkpoint_tensors(self) -> dict[str, mx.array]:

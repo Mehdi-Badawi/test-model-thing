@@ -214,6 +214,13 @@ def test_gated_checkpoint_resumes_mid_sequence(tmp_path, gated_model, model_snap
     ({'three_tier_sleep_prior_ratio': 1.0}, 'prior_ratio'),
     ({'three_tier_sleep_prior_ratio': 0.5, 'sleep_steps': 1}, 'sleep steps'),
     ({'sleep_distinct_wake': 'yes'}, 'sleep_distinct_wake'),
+    ({'sleep_objective': 'unknown'}, 'sleep_objective'),
+    ({'sleep_objective': 'prior_anchor_kl'}, 'prior ratio'),
+    ({'sleep_teacher_temperature': math.nan}, 'sleep_teacher_temperature.*finite'),
+    ({'sleep_teacher_temperature': math.inf}, 'sleep_teacher_temperature.*finite'),
+    ({'sleep_teacher_temperature': 0}, 'sleep_teacher_temperature.*positive'),
+    ({'sleep_teacher_temperature': 2}, 'sleep_teacher_temperature requires prior_anchor_kl'),
+    ({'sleep_prior_temperature': math.inf}, 'sleep_prior_temperature.*finite'),
 ])
 def test_invalid_gate_or_rehearsal_config(options, pattern):
     with pytest.raises(ValidationError, match=pattern):
@@ -327,10 +334,14 @@ def test_two_stage_gate_rejects_nonfinite_slow_surprise_before_commit(gated_mode
     assert memory_state(model) == before
 
 
-def test_two_stage_benchmark_labels_do_not_affect_adaptation_and_budget(tmp_path, monkeypatch):
+@pytest.mark.parametrize('objective', ['episode_kl', 'ce_replay', 'prior_anchor_kl'])
+def test_two_stage_benchmark_labels_do_not_affect_adaptation_and_budget(tmp_path, monkeypatch, objective):
     seed = benchmark.SEEDS[0]
     path = tmp_path / 'warmup.safetensors'
-    options = dict(wake_gate='recurrence_learnability', three_tier_sleep_prior_ratio=0.625, sleep_distinct_wake=True)
+    options = dict(
+        wake_gate='recurrence_learnability', three_tier_sleep_prior_ratio=0.625,
+        sleep_distinct_wake=True, sleep_objective=objective,
+    )
     candidates = {'candidate': options}
     original = benchmark.run_seed(seed, path, candidates=candidates)['arms']['candidate']
     arrivals, replay = benchmark.wake_stream(seed)
@@ -349,6 +360,9 @@ def test_two_stage_benchmark_labels_do_not_affect_adaptation_and_budget(tmp_path
     assert renamed['sleep'] == original['sleep']
     assert renamed['slow_updates'] == original['slow_updates'] == 128
     assert (original['sleep']['prior_steps'], original['sleep']['wake_steps']) == (80, 48)
+    if objective == 'ce_replay':
+        assert original['sleep']['teacher_kl'] == original['sleep']['anchor_kl'] == 0
+        assert original['sleep']['loss'] > 0
 
 
 def test_distinct_wake_replay_keeps_the_strongest_teacher_per_pattern(gated_model, monkeypatch):
@@ -412,3 +426,81 @@ def test_balanced_sleep_requires_anchors_and_can_rehearse_without_writes(gated_m
     memory.set_sleep_prior((Episode((1,), 2, logits, logits),))
     report = memory.sleep(model)
     assert (report.steps, report.wake_steps, report.prior_steps) == (16, 0, 16)
+
+
+def test_prior_anchor_kl_uses_frozen_prior_and_final_live_teachers(tmp_path, gated_model, monkeypatch):
+    model = gated_model(
+        three_tier_sleep_prior_ratio=0.5, sleep_objective='prior_anchor_kl', sleep_teacher_temperature=2.0,
+        sleep_prior_temperature=4.0,
+    )
+    logits = query(model, (9,)).astype(mx.float16)
+    prior = Episode((9,), 41, logits, logits.at[41].add(30.0))
+    model.consolidation.set_sleep_prior((prior,))
+    wake(model, 2, 42)
+    wake(model, 3, 43)
+    path = tmp_path / 'model.safetensors'
+    checkpoint.save(path, model, model.config, None)
+    model, _ = checkpoint.load(path)
+    memory = model.consolidation
+    expected = {ep.target: query(model, ep.context).astype(mx.float16) for ep in memory.memory.episodes}
+    assert any(not mx.array_equal(ep.teacher, expected[ep.target]).item() for ep in memory.memory.episodes)
+
+    train, distill = model.train_step, memory._distill_reference
+    calls, references = [], []
+
+    def observe_train(inputs, terms, **kwargs):
+        assert kwargs['include_base_loss'] is False
+        loss, (student, stop) = train(inputs, terms, **kwargs)
+        episode, teacher_only = references[-1]
+        if teacher_only:
+            teacher = expected[episode.target]
+            assert mx.array_equal(episode.teacher, teacher).item()
+            scale = 2
+            metric = 'teacher_kl'
+        else:
+            teacher = prior.arrival
+            scale = 4
+            metric = 'anchor_kl'
+        reference = mx.softmax(teacher.astype(mx.float32) / scale)
+        prediction = mx.softmax(student / scale)
+        kl = mx.sum(reference * (mx.log(reference) - mx.log(prediction)))
+        assert terms[metric] == pytest.approx(scale**2 * kl.item(), abs=1e-5)
+        calls.append((inputs[1], set(terms)))
+        return loss, (student, stop)
+
+    def observe_teacher(student, episode, *, prior):
+        references.append((episode, not prior))
+        return distill(student, episode, prior=prior)
+
+    monkeypatch.setattr(model, 'train_step', observe_train)
+    monkeypatch.setattr(memory, '_distill_reference', observe_teacher)
+    step = model.optimizer.opt.state['step'].item()
+    report = memory.sleep(model)
+    assert (report.steps, report.prior_steps, report.wake_steps) == (16, 8, 8)
+    assert model.optimizer.opt.state['step'].item() == step + 16
+    assert calls[1::2] == [(41, {'anchor_kl'})] * 8
+    assert {target for target, _ in calls[::2]} == {42, 43}
+    assert all(terms == {'teacher_kl'} for _, terms in calls[::2])
+    assert not memory.memory.episodes and mx.all(memory.checkpoint_tensors()['fast'] == 0).item()
+    assert mx.array_equal(memory.checkpoint_tensors()['prior_arrival'][0], prior.arrival).item()
+
+
+@pytest.mark.parametrize('bad', [math.nan, math.inf, 1e6])
+def test_prior_anchor_kl_rejects_nonfinite_live_teacher_before_updates(gated_model, model_snapshot, monkeypatch, bad):
+    model = gated_model(three_tier_sleep_prior_ratio=0.5, sleep_objective='prior_anchor_kl')
+    memory = model.consolidation
+    logits = query(model, (1,)).astype(mx.float16)
+    memory.set_sleep_prior((Episode((1,), 2, logits, logits),))
+    wake(model, 3, 4)
+    before, stored = model_snapshot(model), memory_state(model)
+    step = model.step
+
+    def corrupted_step(*args, **kwargs):
+        state, (logits, stop) = step(*args, **kwargs)
+        return state, (logits.at[4].add(bad) if kwargs.get('fast', True) else logits, stop)
+
+    monkeypatch.setattr(model, 'step', corrupted_step)
+    with pytest.raises(ValidationError, match='live wake teacher logits.*finite'):
+        memory.sleep(model)
+    assert model_snapshot(model) == before
+    assert memory_state(model) == stored

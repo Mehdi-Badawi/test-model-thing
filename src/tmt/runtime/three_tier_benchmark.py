@@ -97,9 +97,9 @@ def train(model: Model, example: Example) -> mx.array:
     return logits
 
 
-def score(model: Model, context: tuple[int, ...]) -> mx.array:
+def score(model: Model, context: tuple[int, ...], *, fast=True) -> mx.array:
     prime(model, context[:-1])
-    _, (logits, _) = model.step(mx.array(context[-1]), frozen=True)
+    _, (logits, _) = model.step(mx.array(context[-1]), frozen=True, fast=fast)
     return logits
 
 
@@ -237,11 +237,21 @@ def run_seed(seed, path, *, candidates=None):
         }
     else:
         comparisons = candidates
+    frozen_prior = None
     for arm, options in comparisons.items():
         worker = reload(**options)
         ratio = worker.consolidation.config.three_tier_sleep_prior_ratio
         memory = worker.consolidation
-        if ratio:
+        if memory.config.sleep_objective == 'prior_anchor_kl':
+            if frozen_prior is None:
+                frozen_prior = []
+                for episode in prior:
+                    logits = score(model, episode.context, fast=False).astype(mx.float16)
+                    mx.eval(logits)
+                    frozen_prior.append(Episode(episode.context, episode.target, logits, logits))
+                frozen_prior = tuple(frozen_prior)
+            memory.set_sleep_prior(frozen_prior)
+        elif ratio:
             memory.set_sleep_prior(prior)
 
         def slow_state():
