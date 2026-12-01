@@ -21,7 +21,8 @@ SEEDS = (11, 22, 33, 44, 55)
 ARCHS = (*scaled.BLOCKS, 'tmt0 + Modular Adapter')
 METHODS = ('Online', '1:1 CE Replay', 'Wake-to-Sleep Uniform KL', 'Plain LwF',
            'Selective Conflict-Masked LwF', '10%-Buffer Hybrid')
-WIDTHS = {128: (191, 190, 182, 177, 126), 256: (384, 382, 375, 370, 255)}
+WIDTHS = {128: (191, 190, 182, 177, 126), 256: (384, 382, 375, 370, 255),
+          512: (768, 764, 750, 740, 510)}
 RANK = 8
 
 
