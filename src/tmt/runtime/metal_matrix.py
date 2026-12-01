@@ -63,9 +63,11 @@ def episode_bytes(episodes):
 
 
 def train_method(model, state, corpus, seed, method, updates, adapter):
-    base = tuple(scaled.batches(corpus.base, stop=True))
     shift = tuple(scaled.batches(corpus.shift, stop=True))
-    replay = tuple(x for pair in zip(shift, base, strict=True) for x in pair)
+    replay = ()
+    if method == METHODS[1]:
+        base = tuple(scaled.batches(corpus.base, stop=True))
+        replay = tuple(x for pair in zip(shift, base, strict=True) for x in pair)
     prior = tuple(random.Random(seed).sample(corpus.base, 6)) if method == METHODS[-1] else ()
     anchor = None
     anchor_bytes = 0
