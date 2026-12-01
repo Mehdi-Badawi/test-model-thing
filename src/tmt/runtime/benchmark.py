@@ -10,6 +10,7 @@ import tmt.model.model as model
 import tmt.model.blocks as blocks
 
 import math
+import statistics
 from typing import Any, Iterable, Sequence
 
 # CoLA
@@ -221,31 +222,67 @@ def bpb_score(model: model.Model, documents: Iterable[bytes], windows: tuple[int
 
 # benchmark
 
-def benchmark(
-        model: model.Model, cola: validation.FilePath,
-        seed: int, epochs: int = 1, split: float = 0.5
-    ):
-    validation.seed(seed)
-    validation.require(0 <= split <= 1, 'split must be between 0 and 1')
-    validation.positive(epochs, 'epochs')
+def validate_seeds(seed: int | None, seeds: Sequence[int] | None) -> list[int]:
+    validation.require((seed is None) != (seeds is None), 'provide either seed or seeds')
+    values = [seed] if seeds is None else list(seeds)
+    validation.require(values, 'seeds must be nonempty')
+    for value in values: validation.seed(value)
+    validation.require(len(set(values)) == len(values), 'seeds must be distinct')
+    return values
 
-    model.freeze()
-    bpb = bpb_score(model, BPB_SENTENCES, BPB_WINDOWS)
 
-    data = cola_load(cola)
+def summarize(values: Sequence[float | None]) -> dict[str, float | int | None]:
+    defined = [value for value in values if value is not None]
+    return {
+        'n': len(defined),
+        'mean': statistics.mean(defined) if defined else None,
+        'std': statistics.stdev(defined) if len(defined) > 1 else None,
+    }
 
-    split = int(len(data) * split)
-    train, held = data[:split], data[split:]
 
+def cola_benchmark(model: model.Model, train: CoLAData, held: CoLAData, seed: int, epochs: int):
     with checkpoint.preserve_seed():
         checkpoint.seed(seed)
         head = CoLAHead(model.config)
 
-    cola_scores = []
+    scores = []
     for epoch in range(epochs):
         train_score = cola_score(model, train, head, train = True)
         held_score = cola_score(model, held, head, train = False)
-        
-        cola_scores.append({'epoch': epoch + 1, 'train': train_score, 'held': held_score})
+        scores.append({'epoch': epoch + 1, 'train': train_score, 'held': held_score})
+    return scores
 
-    return {'cola': cola_scores, 'bpb': bpb}
+
+def benchmark(
+    model: model.Model, cola: validation.FilePath,
+    seed: int | None = None, epochs: int = 1, split: float = 0.5, *,
+    seeds: Sequence[int] | None = None
+) -> dict[str, Any]:
+    run_seeds = validate_seeds(seed, seeds)
+    validation.require(0 <= split <= 1, 'split must be between 0 and 1')
+    validation.positive(epochs, 'epochs')
+
+    data = cola_load(cola)
+    boundary = int(len(data) * split)
+    bpb = bpb_score(model, BPB_SENTENCES, BPB_WINDOWS)
+    snapshot = model.snapshot()
+    try:
+        runs = [
+            {'seed': value, 'cola': cola_benchmark(model, data[:boundary], data[boundary:], value, epochs)}
+            for value in run_seeds
+        ]
+    finally:
+        model.restore(snapshot)
+
+    if seeds is None: return {'cola': runs[0]['cola'], 'bpb': bpb}
+
+    aggregate = []
+    for epoch in range(epochs):
+        row = {'epoch': epoch + 1}
+        for partition in ('train', 'held'):
+            row[partition] = {
+                metric: summarize([run['cola'][epoch][partition][metric] for run in runs])
+                for metric in ('tp', 'tn', 'fp', 'fn', 'mcc')
+            }
+        aggregate.append(row)
+    return {'seeds': run_seeds, 'runs': runs, 'bpb': bpb, 'aggregate': {'cola': aggregate}}

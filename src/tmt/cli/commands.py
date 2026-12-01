@@ -91,7 +91,24 @@ TOKENIZER_CONVERT: Arguments = {
     },
 }
 
+DEFAULT_UPDATES = 10000
+UPDATES: Arguments = {
+    '--updates': {
+        'type': int,
+        'help': 'maximum target-token updates; train/sweep default: 10000 without a wall-clock budget',
+    },
+    '--wall-clock-seconds': {
+        'type': float,
+        'help': 'elapsed training budget in seconds; stop at whichever limit is reached first',
+    },
+}
+BENCHMARK_SEEDS: Arguments = {
+    '--seed': {'type': int, 'help': 'run one seed'},
+    '--seeds': {'type': int, 'nargs': '+', 'help': 'run and aggregate multiple distinct seeds'},
+}
+
 TRAIN_BASE: Arguments = {
+    **UPDATES,
     '--seed': {
         'type': int,
         'required': True,
@@ -112,11 +129,6 @@ TRAIN_BASE: Arguments = {
         'help': 'safetensors file name; default: model'
     },
 
-    '--updates': {
-        'type': int,
-        'default': 10000,
-        'help': 'target-token optimizer updates per run; default: 10000'
-    },
     '--max-bytes': {
         'type': int,
         'default': 8192,
@@ -224,12 +236,6 @@ BENCHMARK: Arguments = {
         'help': 'four-column CoLA TSV path'
     },
     
-    '--seed': {
-        'type': int,
-        'required': True,
-        'help': 'CoLA head seed'
-    },
-
     '--epochs': {
         'type': int,
         'default': 1,
@@ -240,6 +246,18 @@ BENCHMARK: Arguments = {
         'default': 0.5,
         'help': 'contiguous CoLA train fraction; default: 0.5'
     },
+}
+
+CL_BENCHMARK: Arguments = {
+    'output': {'help': 'JSON result file'},
+    '--warmup-updates': {'type': int, 'default': 2048, 'help': 'prior-stream updates per seed; default: 2048'},
+    '--rank': {'type': int, 'default': 4, 'help': 'decoder adapter rank; default: 4'},
+    **UPDATES,
+}
+
+CL_MODEL: Arguments = {
+    '--checkpoint': {'help': 'warm-start from a strict checkpoint; uses its byte or BPE tokenizer'},
+    '--config': {'help': 'model JSON for a fresh byte model; defaults to the bundled model settings'},
 }
 
 GENERATE: Arguments = {
@@ -302,7 +320,8 @@ COMMANDS: list[Command] = [
     Command('tokenizer-convert', 'convert external byte BPE merges', (TOKENIZER_CONVERT, )),
     Command('train', 'train a model on byte files', (TRAIN, ), (TRAIN_SETTINGS, )),
     Command('evaluate', 'score next-token predictions', (EVAL, )),
-    Command('benchmark', 'run byte and CoLA benchmarks', (BENCHMARK, )),
+    Command('benchmark', 'run byte and CoLA benchmarks', (BENCHMARK, ), (BENCHMARK_SEEDS, )),
+    Command('cl-benchmark', 'run continual-learning baselines', (CL_BENCHMARK, ), (BENCHMARK_SEEDS, CL_MODEL)),
     Command('generate', 'generate bytes until stop or byte limit', (GENERATE, )),
     Command('sweep', 'run a sequential model grid', (SWEEP, )),
     Command('inspect', 'show checkpoint state and run status', (INSPECT, )),
