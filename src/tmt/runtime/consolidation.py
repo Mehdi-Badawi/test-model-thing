@@ -250,6 +250,7 @@ class Consolidation:
             [[episode.context[-1]] for episode in episodes],
             [[episode.target] for episode in episodes], metrics,
             logit_loss = lambda logits: self._distill_logits(logits, teacher, arrival),
+            check_finite = True,
         )
         return loss, metrics.components
 

@@ -77,10 +77,11 @@ def make_corpus(seed: int) -> Corpus:
 
 
 class DecoderAdapter(nn.Module):
-    """Train a low-rank residual on the decoder with frozen recurrent features."""
+    """An independently optimized decoder residual. Omit it to use only the base model."""
 
     def __init__(self, model: Model, rank: int, seed: int):
         super().__init__()
+        validation.require(type(rank) is int and rank > 0, 'adapter rank must be a positive integer')
         dim = model.config['dim']
         self.down = mx.random.normal((rank, dim), key = mx.random.key(seed)) / math.sqrt(dim)
         self.up = mx.zeros((model.aux['vocab'], rank))
@@ -90,7 +91,46 @@ class DecoderAdapter(nn.Module):
         mx.eval(self.parameters())
 
     def __call__(self, features: mx.array, logits: mx.array) -> mx.array:
-        return logits + self.up @ (self.down @ features)
+        if features.ndim == 1:
+            return logits + self.up @ (self.down @ features)
+        return logits + (features @ self.down.T) @ self.up.T
+
+    @property
+    def optimizer_step(self) -> int:
+        return self._optimizer.state['step'].item()
+
+    def train_window(self, model: Model, current, target, *, reset: bool, logit_loss=None) -> mx.array:
+        """Optimize the adapter over a full window, using frozen base features."""
+        batch, width = len(current), len(current[0]) if current else 0
+        validation.require(batch == model.batch_size and 0 < width <= model.seq_len
+                           and len(target) == batch
+                           and all(len(row) == width for row in (*current, *target)),
+                           'adapter training requires a full rectangular window')
+        vocab = model.aux['vocab']
+        validation.require(all(type(token) is int and 0 <= token < vocab for row in target for token in row),
+                           'adapter target outside vocabulary')
+        features, logits = model.rollout_window(current, reset=reset, fast=False)
+        dest = mx.array(target)
+        target_emb = model.encoder(dest)
+
+        def objective():
+            output = self(features, logits)
+            losses = model.loss.token_losses({
+                'x': features, 'output': output, 'target': dest, 'target_emb': target_emb,
+            }, {})
+            if logit_loss is not None:
+                extra = logit_loss(output)
+                validation.require(all(term.shape == dest.shape for term in extra.values()),
+                                   'window logit loss must have shape (B, T)')
+                losses += sum(extra.values())
+            return mx.mean(losses)
+
+        loss, grads = nn.value_and_grad(self, objective)()
+        if not math.isfinite(loss.item()):
+            raise RuntimeError('non-finite adapter training loss')
+        self._optimizer.update(self, grads)
+        mx.eval(self.parameters(), self._optimizer.state)
+        return loss
 
     def _loss(self, features, logits, target, target_emb, loss):
         return loss.loss({

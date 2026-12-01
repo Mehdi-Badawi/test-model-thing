@@ -223,6 +223,8 @@ class TMT0Block(_DiagonalTraceBlock):
         return pred, {'states': state}, {'decay': decay}
 
     def grads(self, output: FwdOutput, grads: GradTree, probegrad: mx.array) -> BwdOutput:
+        if 'tbptt_window' in self.config:
+            return grads, {}, {}
         token = int(output[0].item())
         decay = output[2]['decay']
         traces, encoder = self._embedding_grads(token, decay, mx.ones_like(decay), probegrad)
@@ -244,6 +246,8 @@ class TMT0Block(_DiagonalTraceBlock):
         return prediction, final, {'decay': decay, 'previous': history[:, :-1]}
 
     def window_grads(self, output: FwdOutput, grads: GradTree, probegrad: mx.array, window: Window) -> BwdOutput:
+        if 'tbptt_window' in self.config:
+            return grads, {}, {}
         # Autodiff handles the recurrence inside the window. The probe supplies
         # d(loss)/d(initial state) for the carried eligibility.
         decay, previous = output[2]['decay'], output[2]['previous']

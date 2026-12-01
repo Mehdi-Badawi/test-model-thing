@@ -29,6 +29,10 @@ def window_sizes(config: Config) -> tuple[int, int]:
     sizes = config.get('batch_size', 1), config.get('seq_len', 1)
     for name, size in zip(('batch_size', 'seq_len'), sizes):
         validation.require(type(size) is int and size >= 1, f'{name} must be a positive integer')
+    if 'tbptt_window' in config:
+        horizon = config['tbptt_window']
+        validation.require(config.get('block') == 'tmt0' and type(horizon) is int and horizon == sizes[1],
+                           'tbptt_window requires tmt0 and must equal seq_len')
     return sizes
 
 def sum_sparse_rows(ids: Sequence[int], rows: mx.array) -> tuple[mx.array, mx.array]:

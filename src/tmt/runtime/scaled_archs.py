@@ -100,18 +100,24 @@ def batches(documents, *, stop):
         yield current, target
 
 
-def train(model: Model, schedule, updates: int) -> TimedTraining:
-    step = model.optimizer.opt.state['step'].item()
+def train(model: Model, schedule, updates: int, *, adapter: cl.DecoderAdapter | None = None) -> TimedTraining:
+    def optimizer_step():
+        return model.optimizer.opt.state['step'].item() if adapter is None else adapter.optimizer_step
+
+    step = optimizer_step()
     start = perf_counter()
+    tokens = 0
     for current, target in islice(cycle(schedule), updates):
-        loss, (logits, _) = model.train_window(current, target, reset=(True,) * BATCH)
-        mx.eval(loss, logits)
-        if not math.isfinite(loss.item()):
-            raise RuntimeError(f"non-finite {model.config['block']} training loss")
+        if adapter is None:
+            _, (logits, _) = model.train_window(current, target, reset=(True,) * BATCH, check_finite=True)
+            mx.eval(logits)
+        else:
+            adapter.train_window(model, current, target, reset=True)
+        tokens += sum(map(len, target))
     elapsed = perf_counter() - start
-    if model.optimizer.opt.state['step'].item() - step != updates:
-        raise RuntimeError('optimizer update budget was not met')
-    return TimedTraining(updates, updates * BATCH * WIDTH, elapsed)
+    if optimizer_step() - step != updates or tokens != updates * BATCH * WIDTH:
+        raise RuntimeError('optimizer update/token budget was not met')
+    return TimedTraining(updates, tokens, elapsed)
 
 
 def lm_schedule(seed: int):
@@ -135,7 +141,7 @@ def lm_bpb(model: Model) -> float:
     return total / (math.log(2.0) * sum(len(doc) - 1 for doc in documents))
 
 
-def evaluate(model: Model, corpus: cl.Corpus):
+def evaluate(model: Model, corpus: cl.Corpus, adapter: cl.DecoderAdapter | None = None):
     scores, margins = {}, []
     choices = mx.array(list(CHOICES.encode('ascii')))
     for partition in cl.PARTITIONS:
@@ -145,7 +151,9 @@ def evaluate(model: Model, corpus: cl.Corpus):
         obsolete = mx.array([ord(fact.alternative) for fact in facts])
         source = [list(prompt + fact.target.encode()) for prompt, fact in zip(prompts, facts)]
         target = mx.array([row[1:] + [ord('.')] for row in source])
-        _, logits = model.rollout_window(source, reset=True, fast=False)
+        features, logits = model.rollout_window(source, reset=True, fast=False)
+        if adapter is not None:
+            logits = adapter(features, logits)
         nll = mx.logsumexp(logits, axis=-1) - mx.take_along_axis(logits, target[..., None], axis=-1)[..., 0]
         position = len(prompts[0]) - 1
         probe = logits[:, position]
@@ -159,16 +167,16 @@ def evaluate(model: Model, corpus: cl.Corpus):
     return scores, margins
 
 
-def sleep_arm(config, state, corpus, seed, updates):
-    """Wake on two formats, then run `updates` batched sleep steps of BATCH episodes each.
+def sleep_arm(config, state, corpus, seed, updates, *, sleep_batch_size=BATCH):
+    """Wake, then replay `sleep_batch_size` episodic targets per optimizer update.
 
-    Optimized tokens equal `updates * BATCH`; wake tokens are reported separately.
+    Wake tokens are reported separately.
     """
     # Use both formats during warmup and all facts in one format during wake.
     prior, shift = corpus.base[:2 * BATCH], corpus.shift[:2 * BATCH]
     arrivals = sum(map(len, prior + shift))
     memory_config = ConsolidationConfig(capacity=arrivals, sleep_steps=updates, seed=seed)
-    worker = Model({**config, 'consolidation': asdict(memory_config)})
+    worker = Model({**config, 'batch_size': sleep_batch_size, 'consolidation': asdict(memory_config)})
     cl.restore_training(worker, *state)
     start = perf_counter()
     prior_tokens = worker.consolidation.wake_documents(worker, prior)
@@ -181,7 +189,7 @@ def sleep_arm(config, state, corpus, seed, updates):
         raise RuntimeError('sleep optimizer update budget was not met')
     if not all(math.isfinite(value) for value in (sleep.loss, sleep.teacher_kl, sleep.anchor_kl)):
         raise RuntimeError(f"non-finite {config['block']} sleep loss")
-    return worker, TimedTraining(updates, updates * BATCH, elapsed, prior_tokens + shift_tokens)
+    return worker, TimedTraining(updates, updates * sleep_batch_size, elapsed, prior_tokens + shift_tokens)
 
 
 def run_block(block, layers, seed, corpus, lm, warmup_updates, updates):

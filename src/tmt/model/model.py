@@ -12,6 +12,7 @@ import tmt.util.validation as validation
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+import math
 
 type ModelInputs = tuple[int, int, bool]
 
@@ -187,7 +188,8 @@ class Model(nn.Module):
 
     def train_step(
         self, inputs: ModelInputs, metrics: dict[str, float] | None = None, *,
-        logit_loss: Callable[[mx.array], dict[str, mx.array]] | None = None
+        logit_loss: Callable[[mx.array], dict[str, mx.array]] | None = None,
+        check_finite: bool = False,
     ) -> tuple[mx.array, ...]:
         current, target, _ = inputs
 
@@ -219,6 +221,8 @@ class Model(nn.Module):
         )
 
         self.update(params)
+        if check_finite and not math.isfinite(loss.item()):
+            raise RuntimeError('non-finite training loss')
 
         for i, block in enumerate(self.blocks):
             grad = grads['blocks'][i]
@@ -276,6 +280,7 @@ class Model(nn.Module):
         self, current: Sequence[Sequence[int]], target: Sequence[Sequence[int]],
         metrics: WindowMetrics | None = None, *, reset: Sequence[bool] | None = None,
         logit_loss: Callable[[mx.array], dict[str, mx.array]] | None = None,
+        check_finite: bool = False,
     ) -> tuple[mx.array, tuple[mx.array, mx.array]]:
         """Train on B lanes with up to seq_len tokens each, right-padding short lanes.
 
@@ -303,7 +308,7 @@ class Model(nn.Module):
                 (current[0][0], target[0][0], end), None if metrics is None else metrics.components,
                 logit_loss = None if logit_loss is None else lambda output: {
                     name: term.reshape(()) for name, term in logit_loss(output[None, None]).items()
-                }
+                }, check_finite = check_finite,
             )
             if metrics is not None: metrics.nll_sum = 0.0 if end else metrics.components.get(self.loss.nll, 0.0)
             return loss, (output[None, None], stop[None, None])
@@ -349,6 +354,9 @@ class Model(nn.Module):
             )(params, probes, encoded)
         finally:
             self.update(params)
+
+        if check_finite and not math.isfinite(loss.item()):
+            raise RuntimeError('non-finite training loss')
 
         # Reduce repeated embedding lookups before the scatter. The default
         # gather VJP would use unordered floating-point atomics on CUDA.
