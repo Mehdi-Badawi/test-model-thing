@@ -162,14 +162,32 @@ has_cuda_headers() {
 persist_cuda_home_in_activate() {
     local cuda_home="$1"
     local activate_file="${VENV_DIR}/bin/activate"
-    if [[ -f "${activate_file}" ]] && ! grep -q "# TMT_CUDA_HOME" "${activate_file}"; then
-        cat >> "${activate_file}" <<EOF
+    [[ -f "${activate_file}" ]] || return 0
 
-# TMT_CUDA_HOME
-export CUDA_HOME="${cuda_home}"
-export CUDA_PATH="${cuda_home}"
-EOF
-    fi
+    local escaped_cuda_home
+    escaped_cuda_home="$(printf '%q' "${cuda_home}")"
+
+    local tmp_file
+    tmp_file="$(mktemp "${TMPDIR:-/tmp}/tmt-activate.XXXXXX")"
+    awk '
+        /^# TMT_CUDA_HOME$/ { skip=1; next }
+        /^# END_TMT_CUDA_HOME$/ { skip=0; next }
+        !skip { print }
+    ' "${activate_file}" > "${tmp_file}"
+
+    # Trim trailing blank lines before appending fresh block
+    while [[ -s "${tmp_file}" ]] && [[ -z "$(tail -n 1 "${tmp_file}")" ]]; do
+        sed -i '$d' "${tmp_file}"
+    done
+
+    {
+        printf '\n# TMT_CUDA_HOME\n'
+        printf 'export CUDA_HOME=%s\n' "${escaped_cuda_home}"
+        printf 'export CUDA_PATH=%s\n' "${escaped_cuda_home}"
+        printf '# END_TMT_CUDA_HOME\n'
+    } >> "${tmp_file}"
+
+    mv "${tmp_file}" "${activate_file}"
 }
 
 if [[ "${MODE}" == "cuda" ]]; then
