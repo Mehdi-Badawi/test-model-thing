@@ -3,7 +3,7 @@
 ## Mission & Collaboration Context
 - **Target repo:** `Mehdi-Badawi/test-model-thing` (MIT fork of `jrz97619761/test-model-thing`).
 - **Upstream boundary:** All development, experiments, and coordination live strictly on `Mehdi-Badawi/test-model-thing`. Upstream PR drafts are staged under `swarm/pr-drafts/` on `swarm/ops` for owner review before anything is opened on `jrz97619761/test-model-thing`.
-- **No cross-machine T3 linking from Host L:** Host L does not directly link to Host R or VPS. Git (`origin/swarm/ops` + feature branches) serves as the coordination bus.
+- **Multi-Machine T3 Orchestration:** Host L coordinates Host R (DESKTOP-RQ4U46R), VPS (srv1910071), and MacBook (once linked) via T3 MCP + `origin` feature branches.
 - **Privacy & Hygiene:** Never commit credentials, tokens, emails, personal/university details, internal hostnames/IPs, or sealed/held-out private data. Continual Learning methods, benchmarks, and architectural insights are contributed cleanly under MIT.
 
 ## Codex Quota Sprint & Provider Roster
