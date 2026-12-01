@@ -81,9 +81,12 @@ class RecurrenceGate:
 
 
 class RecurrenceSleep(SleepConsolidation):
-    def __init__(self, teacher, focus, seed, answer_nll: Callable[[Model, Prompt, tuple[int, ...]], float]):
+    def __init__(
+        self, teacher, focus, seed, answer_nll: Callable[[Model, Prompt, tuple[int, ...]], float],
+        *, gate: RecurrenceGate | None = None,
+    ):
         super().__init__(teacher, focus, seed, gated=False)
-        self.gate = RecurrenceGate()
+        self.gate = RecurrenceGate() if gate is None else gate
         self.answer_nll = answer_nll
 
     def train_cycle(self, model: Model, incoming: tuple[Record, ...]) -> tuple[SleepPlan, int, int]:

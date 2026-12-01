@@ -73,8 +73,9 @@ def train_record(
 class FocusTeacher:
     """Cache frozen predictions on observed training text."""
 
-    def __init__(self, model: Model):
+    def __init__(self, model: Model, *, wrapper_tokens: int = 1):
         self.model = model
+        self.wrapper_tokens = wrapper_tokens
         self.replay_cache: dict[Record, tuple[mx.array, ...]] = {}
         self.context_cache: dict[tuple[int, ...], float] = {}
 
@@ -93,8 +94,8 @@ class FocusTeacher:
         return self.replay_cache[record]
 
     def context_surprisal(self, prompt: tuple[int, ...]) -> float:
-        # The leading token is the wrapper in this corpus. Score the shared record body.
-        body = prompt[1:]
+        # Discard a format wrapper only when the corpus defines one.
+        body = prompt[self.wrapper_tokens:]
         if body not in self.context_cache:
             predictions = self.log_probs(body[:-1])
             nll = mx.mean(mx.stack([-probs[token] for probs, token in zip(predictions, body[1:], strict=True)]))
