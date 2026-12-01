@@ -35,13 +35,14 @@ no dataset, checkpoint, or network connection. All records are generated
 from synthetic object IDs and a fixed vocabulary under the repo's MIT license.
 
 ```sh
-python -m tmt distraction-benchmark --seeds 11 22 33 --output distraction.json
-python -m tmt distraction-benchmark --seeds 44 55 --arms R0 FormatControl R1 R2 R5 R7 --matched-syntax --output matched.json
+PYTHONPATH=./src python -m tmt distraction-benchmark --seeds 11 22 33 --output distraction.json
+PYTHONPATH=./src python -m tmt distraction-benchmark --seeds 44 55 --arms R5 R7 R7_ungated_backfill --matched-syntax --output matched.json
 ```
 
 The command defaults to seeds 11, 22, and 33, six warmup passes, and twelve
 focus passes. Use `--warmup-epochs` (zero or more) and `--focus-epochs` (two
-or more) to change the phase lengths. Use `--arms` to select a subset.
+or more) to change the phase lengths. Use `--arms` to select a subset or
+to include the opt-in `R7_ungated_backfill` control.
 Output goes to stdout or to a new JSON file with `--output`. Both use strict
 JSON, with non-finite values represented as `null`. Metric summaries use
 finite values and report their count. Progress goes to stderr.
@@ -79,6 +80,7 @@ token supplies context and all subsequent tokens count toward the budget.
 | R5 | Salience-gated Sleep KL. Use the R4 schedule with a frozen-model context-surprisal cutoff for recent replay. |
 | R6 | Elastic Anchor + Sleep KL. Add a squared distance penalty on the post-focus parameters during R4 sleep updates. |
 | R7 | Dual-Gated Wake + Sleep KL. Use the same cutoff for wake arrivals and for recent replay, with focus replay filling spare slots. |
+| R7_ungated_backfill | Preserve R7's revision and focus replay schedule and add the arrivals from R5's ungated wake draw that R7 skipped. |
 
 The sleep arms share a 24-arrival cycle. A seeded draw chooses 12 wake
 records for cross-entropy training in arrival order. The remaining 12
@@ -108,6 +110,16 @@ in stream order. This keeps twelve wake and twelve sleep records per cycle.
 R5 and R7 use the same sleep selections. The audit counts wake arrivals,
 buffer admissions, and recent replays by partition after routing, and reports
 wake focus replay records and actual wake and sleep updates.
+
+`R7_ungated_backfill` pairs additional arrivals with the primary R7 wake
+records, starting with wake focus replay. At each paired token position
+it sums both cross-entropy gradients before one optimizer update. Each
+record has separate recurrent state and traces. The schedule retains
+R7's sleep gate and exact optimizer budget while using extra gradient
+computations during wake. `wake_arrival_records` covers primary arrivals,
+and `wake_paired_arrival_records` counts additional arrivals by partition.
+`trained_records` includes both, so the count can exceed the number of
+stream slots.
 
 Answer NLL is in nats per answer token under teacher forcing. Contrastive
 margin subtracts target NLL from the equal-length alternative's NLL.

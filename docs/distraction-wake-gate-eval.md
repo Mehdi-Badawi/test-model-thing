@@ -1,6 +1,6 @@
-# Dual-gated wake and sleep on the distraction benchmark
+# Suppressing unseen-entity chatter with dual-gated wake and sleep
 
-This experiment extends the sleep evaluation at commit `187e001`. Each seed uses six warmup passes, twelve focus passes, and one frozen post-focus teacher. The development seeds are 11, 22, and 33. The held-out seeds are 44 and 55. Both syntax conditions use the same gate, schedule, and hyperparameters for all five seeds.
+This experiment extends the sleep evaluation at commit `187e001`. Each seed uses six warmup passes, twelve focus passes, and one frozen post-focus teacher. The development seeds are 11, 22, and 33. The held-out seeds 44 and 55 generate fresh entity-value assignments over the same fixed entity IDs and value vocabulary. They measure seed variance within that population. Both syntax conditions use the same gate, schedule, and hyperparameters for all five seeds.
 
 R7 uses the R5 prompt-surprisal cutoff for wake and sleep. When too few arrivals qualify, wake fills the remaining slots with focus cross-entropy replay. Sleep uses the R5 selections, including cross-entropy and frozen-teacher KL on focus replay. The gate uses frozen next-token probabilities on the wrapper-stripped prompt. Answers are used for the training loss on selected records. Partition labels are attached after routing for the audit, and exam probes are used for evaluation.
 
@@ -13,9 +13,36 @@ The matched-syntax condition replaces the chatter wrapper with the revision wrap
 - **Matched syntax, development seeds.** R5 → R7 changed seen-chatter recall from 93.75% to 8.33%, unchanged recall from 90.62% to 100.00%, revised acquisition from 66.67% to 75.00%, and IFR from 0.2950 to 1.1030.
 - **Matched syntax, held-out seeds.** R5 → R7 changed seen-chatter recall from 100.00% to 6.25%, unchanged recall from 93.75% to 95.31%, revised acquisition from 75.00% to 71.88%, and IFR from 0.2053 to 0.9200.
 
-The cutoff admitted all 720 revision arrivals and zero of 2,160 chatter arrivals per seed in both conditions. R7 trained on zero chatter arrivals in either phase. All R7 scores were identical across the paired syntax conditions at every seed and budget.
+The cutoff admitted all 720 revision arrivals and zero of 2,160 chatter arrivals per seed in both conditions. R7 trained on zero chatter arrivals in either phase. Within the original run, R7 produced identical scores across the paired syntax conditions at every seed and budget.
 
-The matched wrapper produces identical gate inputs by construction. The ablation tests the impact of sharing the wrapper during training. Both conditions use familiarity as a proxy for salience. They leave open how the gate handles relevant new entities or irrelevant updates about familiar entities.
+**Entity familiarity limits the finding.** R7 suppresses chatter on `party` entities unseen at 0x, while revisions concern `board` entities learned during focus. Matched syntax removes only the wrapper cue and leaves entity membership untouched. The benchmark therefore confounds relevance with familiarity. Separating them requires an adversarial benchmark with familiar-entity chatter and novel-entity revisions.
+
+**Rehearsal exposures at 10x, seed 11.** R2 trained on 720 revision records and 1,440 focus replay records. R5 trained on 1,001 revision records and 774 focus replay records. R7 trained on 1,386 revision records (720 wake and 666 recent replay) and 1,494 focus replay records (720 wake and 774 sleep). The R5-to-R7 comparison combines unseen-entity chatter suppression with additional revision and focus rehearsal.
+
+**IFR above 1.** Across the original experiment and audit, R7's 10x development-cohort IFR exceeded 1 (1.0548–1.1030) because additional stable-focus rehearsal lowered stable-answer NLL below the frozen R0 baseline. The large increase from R5's development IFR of roughly 0.24–0.32 also reflects the reduction in the seen-chatter memorization penalty. The matched-exposure control below tests that penalty while holding revision and focus rehearsal fixed.
+
+### Exposure-matched wake control
+
+`R7_ungated_backfill` uses R7's exact primary wake records, including focus backfill, and its exact sleep records. The control also trains every arrival in R5's ungated wake draw. Each sampled arrival absent from R7's primary draw is paired in stream order with a primary wake record, starting with focus backfill. The two records run with independent recurrent state and traces. Their cross-entropy gradients are summed at each corresponding token position before one AdamW update. This preserves every R7 rehearsal exposure and all 25,920 optimizer steps while matching R5's wake chatter exposure in this corpus. Paired updates do more gradient computation than R7. The sleep gate is shared across the three arms.
+
+The table reports 10x cohort means from the control run. Stable NLL gain is the decrease from frozen R0. Chatter NLL gap gain measures the increase in the unseen-minus-seen chatter gap relative to R0.
+
+| Syntax | Seeds | Arm | Unchanged % | Revised % | Seen chatter % | IFR | Stable NLL gain | Chatter NLL gap gain |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Separate wrappers | 11, 22, 33 | R5 | 97.92 | 83.33 | 100.00 | 0.3213 | 0.0765 | 1.2462 |
+| Separate wrappers | 11, 22, 33 | R7 | 100.00 | 75.00 | 8.33 | 1.1030 | 0.0979 | -0.1865 |
+| Separate wrappers | 11, 22, 33 | `R7_ungated_backfill` | 100.00 | 79.17 | 100.00 | 0.2976 | 0.0916 | 1.3450 |
+| Separate wrappers | 44, 55 | R5 | 96.88 | 75.00 | 100.00 | 0.1938 | 0.0762 | 1.7503 |
+| Separate wrappers | 44, 55 | R7 | 95.31 | 71.88 | 6.25 | 0.9200 | 0.0339 | 0.1193 |
+| Separate wrappers | 44, 55 | `R7_ungated_backfill` | 100.00 | 81.25 | 100.00 | 0.2266 | 0.1020 | 1.5974 |
+| Matched syntax | 11, 22, 33 | R5 | 90.62 | 66.67 | 93.75 | 0.2950 | 0.0168 | 1.2706 |
+| Matched syntax | 11, 22, 33 | R7 | 100.00 | 75.00 | 8.33 | 1.1030 | 0.0979 | -0.1865 |
+| Matched syntax | 11, 22, 33 | `R7_ungated_backfill` | 88.54 | 79.17 | 96.88 | 0.2941 | 0.0231 | 1.2980 |
+| Matched syntax | 44, 55 | R5 | 93.75 | 75.00 | 100.00 | 0.2053 | 0.0527 | 1.6626 |
+| Matched syntax | 44, 55 | R7 | 95.31 | 71.88 | 6.25 | 0.9200 | 0.0339 | 0.1193 |
+| Matched syntax | 44, 55 | `R7_ungated_backfill` | 100.00 | 81.25 | 100.00 | 0.1801 | 0.0964 | 1.8125 |
+
+At matched revision and focus exposure, restoring wake chatter raises cohort seen-chatter recall to 96.88–100% and lowers IFR to 0.1801–0.2976. The control still improves stable NLL relative to R0 in every cohort. The larger chatter NLL gap accounts for the lower IFR despite continued rehearsal.
 
 ## Reproduction
 
@@ -25,15 +52,17 @@ Run each seed in its own process. The reported run executed five seed processes 
 for seed in 11 22 33 44 55
 do
     (
-        python -m tmt distraction-benchmark --seeds "$seed" --arms R0 FormatControl R1 R2 R5 R7 --output "wrapped-$seed.json" &&
-        python -m tmt distraction-benchmark --seeds "$seed" --arms R0 FormatControl R1 R2 R5 R7 --matched-syntax --output "matched-$seed.json"
+        PYTHONPATH=./src python -m tmt distraction-benchmark --seeds "$seed" --arms R0 FormatControl R1 R2 R5 R7 --output "wrapped-$seed.json" &&
+        PYTHONPATH=./src python -m tmt distraction-benchmark --seeds "$seed" --arms R0 FormatControl R1 R2 R5 R7 --matched-syntax --output "matched-$seed.json"
     ) &
 done
 wait
-python -m pytest -q -p no:cacheprovider
+PYTHONPATH=./src python -m pytest -q -p no:cacheprovider
 ```
 
-The full suite reported `93 passed in 343.96s (0:05:43)`. The separate-wrapper runs reproduced the metrics and update counts for all 75 development rows shared with the prior sleep evaluation.
+For the exposure-matched comparison, use `--arms R5 R7 R7_ungated_backfill` in both benchmark invocations.
+
+Recall and IFR cells can vary slightly across CPU backends and platforms. The gate cutoff reproduced at approximately 1.067 nats/token for seed 11. The 10x routing checks reproduced exactly across reruns, with 12,960 wake and 12,960 sleep optimizer steps and admissions of 720 revisions and zero chatter records per seed. The full CPU test suite passed 95 tests.
 
 Unchanged, revised, and seen chatter are exact full-answer greedy accuracy on the held-out exam wrappers. IFR uses unchanged-fact likelihood and the seen-versus-unseen chatter NLL gap. Updates are exact post-focus optimizer steps per seed. Each optimizer counter starts at 3,888 after warmup and focus. Arm wall time is cumulative training plus evaluation after 0x, in seconds. The shared phases and initial branch restoration are outside that total. Elapsed time reflects concurrent CPU load. See the [command manual](../src/tmt/commands.md#distraction-benchmark) for metric definitions.
 
@@ -181,7 +210,7 @@ Unchanged, revised, and seen chatter are exact full-answer greedy accuracy on th
 
 ## Gate and routing audit at 10x
 
-The counts below apply to both syntax conditions. Revision and chatter arrivals total 720 and 2,160 per seed, respectively. Each cycle uses 108 wake and 108 sleep optimizer steps. At 10x, each sleep arm has 120 cycles and 12,960 updates per phase. Admission and recent replay counts are identical across R5 and R7.
+The counts below apply to both syntax conditions. Revision and chatter arrivals total 720 and 2,160 per seed, respectively. Each cycle uses 108 wake and 108 sleep optimizer steps. At 10x, each sleep arm has 120 cycles and 12,960 updates per phase. Sleep admission and recent replay counts are identical across R5, R7, and the control. The control matches R7's wake revisions and focus backfill and adds the R5 wake chatter shown below.
 
 | Seed | Cutoff (nats/token) | Chatter admitted | Revisions admitted | Sleep chatter | Sleep revisions | R5 wake chatter | R5 wake revisions | R7 wake chatter | R7 wake revisions | R7 wake focus replay |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

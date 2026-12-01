@@ -10,6 +10,7 @@ import sys
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import mlx.core as mx
 import pytest
@@ -279,6 +280,92 @@ def test_dual_gate_routes_both_phases_and_preserves_budgets(monkeypatch, eligibl
         assert all(record != noise for record, _ in trained)
 
 
+def test_exposure_matched_control_preserves_full_budget_and_rehearsal(monkeypatch):
+    corpus = make_corpus(11, 12, 6)
+    familiar_bodies = {record.prompt[1:] for record in corpus.focus}
+    teacher = SimpleNamespace(
+        context_surprisal=lambda prompt: float(prompt[1:] not in familiar_bodies),
+        replay_targets=lambda record: object(),
+    )
+    r5 = sleep.SleepConsolidation(teacher, corpus.focus, 11, gated=True)
+    r7 = sleep.SleepConsolidation(teacher, corpus.focus, 11, gated=True, gate_wake=True)
+    control = sleep.SleepConsolidation(teacher, corpus.focus, 11, gated=True, gate_wake=True, match_wake_exposure=True)
+    audit = benchmark.SleepAudit(match_wake_exposure=True)
+    model = SimpleNamespace(optimizer=None)
+    trained = []
+
+    def train(model, record, *, teacher_log_probs=None):
+        trained.append((record, teacher_log_probs is not None, None))
+        return record.target_tokens
+
+    def train_pair(model, primary, extra):
+        trained.append((primary, False, extra))
+        return primary.target_tokens
+
+    monkeypatch.setattr(sleep, 'train_record', train)
+    monkeypatch.setattr(sleep, 'train_wake_pair', train_pair)
+    focus_replays = 0
+    for i in range(0, len(corpus.stream), sleep.CYCLE_RECORDS):
+        slots = corpus.stream[i:i + sleep.CYCLE_RECORDS]
+        incoming = tuple(slot.incoming for slot in slots)
+        ungated = r5.plan(incoming)
+        gated = r7.plan(incoming)
+        trained.clear()
+        plan, wake_updates, sleep_updates = control.train_cycle(model, incoming)
+        assert replace(plan, paired_arrivals=()) == gated
+        assert plan.paired_arrivals == tuple(index for index in ungated.wake if slots[index].partition == 'noise')
+        wake = trained[:sleep.WAKE_RECORDS]
+        assert [(record, kl) for record, kl, _ in wake] == [
+            (record, False) for record in (*gated.wake_focus, *(incoming[index] for index in gated.wake))
+        ]
+        assert [extra for _, _, extra in wake if extra is not None] == [incoming[i] for i in plan.paired_arrivals]
+        assert [record for record, kl, _ in trained[sleep.WAKE_RECORDS:] if kl] == list(gated.focus)
+        assert [record for record, kl, _ in trained[sleep.WAKE_RECORDS:] if not kl] == [incoming[i] for i in gated.recent]
+        focus_replays += len(plan.focus) + len(plan.wake_focus)
+        audit.add(slots, plan, wake_updates, sleep_updates)
+
+    assert audit.wake_updates + audit.sleep_updates == 10 * corpus.focus_tokens == 25_920
+    assert audit.wake_updates == audit.sleep_updates == 12_960
+    assert audit.wake_arrivals == {'noise': 0, 'updated': 720}
+    assert audit.paired_arrivals == {'noise': 1105, 'updated': 0}
+    assert audit.recent == {'noise': 0, 'updated': 666}
+    assert audit.wake_focus == 720
+    assert focus_replays == 1494
+
+
+def test_paired_wake_step_sums_gradients_with_independent_traces():
+    corpus = make_corpus(11, 2, 0)
+    primary = corpus.focus[0]
+    extra = next(slot.incoming for slot in corpus.stream if slot.partition == 'noise')
+    updates = []
+
+    class Model:
+        loss = SimpleNamespace(weight=0.0)
+        optimizer = SimpleNamespace(apply=lambda model, grads: updates.append(grads['weight']))
+
+        def reset(self):
+            self.restore(())
+
+        def snapshot(self):
+            return self.context
+
+        def restore(self, state):
+            self.context = state
+
+        def train_step_gradients(self, inputs):
+            current, target, _ = inputs
+            assert self.loss.weight == 1.0
+            self.context += (current,)
+            return None, None, {'weight': sum(self.context) + target + len(updates)}
+
+    model = Model()
+    assert sleep.train_wake_pair(model, primary, extra) == len(updates) == primary.target_tokens
+    assert updates == [
+        sum(primary.tokens[:i + 2]) + sum(extra.tokens[:i + 2]) + 2 * i for i in range(primary.target_tokens)
+    ]
+    assert model.snapshot() == primary.tokens[:-1]
+
+
 def test_elastic_optimizer_adds_anchor_gradient(monkeypatch):
     captured = []
     monkeypatch.setattr(sleep.Optimizer, 'apply', lambda self, model, grads: captured.append(grads['weight'].tolist()))
@@ -327,7 +414,8 @@ def test_cli_runs_exact_deterministic_curves(tmp_path, monkeypatch):
 
     rows = {(row['arm'], row['multiple']): row for row in run['curve']}
     baseline = rows['R0', 0]['metrics']
-    for arm in benchmark.ARMS:
+    assert report['settings']['arms'] == list(benchmark.DEFAULT_ARMS)
+    for arm in benchmark.DEFAULT_ARMS:
         curve = [row for row in run['curve'] if row['arm'] == arm]
         assert [row['multiple'] for row in curve] == list(BUDGETS)
         assert [row['stream_target_tokens'] for row in curve] == [multiple * focus_tokens for multiple in BUDGETS]
@@ -397,15 +485,15 @@ def test_cli_serializes_nonfinite_results_the_same_way_for_both_destinations(tmp
     monkeypatch.setattr(cli, 'version', lambda: 'tmt test')
 
     def diverged(*, arms, matched_syntax, progress):
-        assert arms == ['R5', 'R7']
+        assert arms == ['R5', 'R7', sleep.EXPOSURE_MATCHED_ARM]
         assert matched_syntax is True
-        return {'runs': [{'metrics': (math.nan, math.inf, -math.inf, 1.0), 'updates': 9}]}
+        return {'runs': [{'arm': sleep.EXPOSURE_MATCHED_ARM, 'metrics': (math.nan, math.inf, -math.inf, 1.0)}]}
 
     monkeypatch.setattr(benchmark, 'run_benchmark', diverged)
-    args = ['distraction-benchmark', '--arms', 'R5', 'R7', '--matched-syntax']
+    args = ['distraction-benchmark', '--arms', 'R5', 'R7', sleep.EXPOSURE_MATCHED_ARM, '--matched-syntax']
     cli.main(args)
     stdout = capsys.readouterr().out
     output = tmp_path / 'curve.json'
     cli.main([*args, '--output', str(output)])
     assert output.read_text() == stdout
-    assert json.loads(stdout) == {'runs': [{'metrics': [None, None, None, 1.0], 'updates': 9}]}
+    assert json.loads(stdout) == {'runs': [{'arm': sleep.EXPOSURE_MATCHED_ARM, 'metrics': [None, None, None, 1.0]}]}

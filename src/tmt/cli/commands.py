@@ -244,7 +244,7 @@ BENCHMARK: Arguments = {
 
 DISTRACTION_BENCHMARK: Arguments = {
     '--seeds': {'type': int, 'nargs': '+', 'help': 'distinct seeds; default: 11 22 33'},
-    '--arms': {'nargs': '+', 'help': 'distinct benchmark arms; default: all'},
+    '--arms': {'nargs': '+', 'help': 'distinct benchmark arms; default excludes R7_ungated_backfill'},
     '--matched-syntax': {'action': 'store_true', 'help': 'use the revision wrapper for incoming chatter'},
     '--focus-epochs': {'type': int, 'help': 'focus passes (at least two); default: 12'},
     '--warmup-epochs': {'type': int, 'help': 'format calibration passes; default: 6'},

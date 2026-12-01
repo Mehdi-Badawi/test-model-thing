@@ -16,13 +16,14 @@ from tmt.model.tokenizers import BPE
 from tmt.runtime import checkpoint
 from tmt.runtime.distraction_data import BUDGETS, PROBE_TEMPLATES, Corpus, Fact, Record, Slot, make_corpus
 from tmt.runtime.distraction_sleep import (
-    CYCLE_RECORDS, ELASTIC_STRENGTH, KL_WEIGHT, RECENT_REPLAYS, SLEEP_ARMS, WAKE_RECORDS,
+    CYCLE_RECORDS, ELASTIC_STRENGTH, EXPOSURE_MATCHED_ARM, KL_WEIGHT, RECENT_REPLAYS, SLEEP_ARMS, WAKE_RECORDS,
     ElasticOptimizer, FocusTeacher, SleepConsolidation, SleepPlan, WeightedCE, train_record,
 )
 from tmt.util import validation
 
 
-ARMS = ('R0', 'FormatControl', 'R1', 'R2', 'R3', *SLEEP_ARMS)
+DEFAULT_ARMS = ('R0', 'FormatControl', 'R1', 'R2', 'R3', *SLEEP_ARMS)
+ARMS = (*DEFAULT_ARMS, EXPOSURE_MATCHED_ARM)
 DEFAULT_SEEDS = (11, 22, 33)
 DEFAULT_FOCUS_EPOCHS = 12
 DEFAULT_WARMUP_EPOCHS = 6
@@ -208,11 +209,12 @@ def train_slot(model: Model, slot: Slot, arm: str) -> tuple[str, int, float]:
 class SleepAudit:
     """Join schedule decisions to partition labels after training for reporting."""
 
-    def __init__(self):
+    def __init__(self, match_wake_exposure: bool = False):
         self.wake_updates = self.sleep_updates = self.cycles = 0
         self.admitted = dict.fromkeys(('noise', 'updated'), 0)
         self.recent = self.admitted.copy()
         self.wake_arrivals = self.admitted.copy()
+        self.paired_arrivals = self.admitted.copy() if match_wake_exposure else None
         self.wake_focus = 0
 
     def add(self, slots: tuple[Slot, ...], plan: SleepPlan, wake_updates: int, sleep_updates: int):
@@ -222,23 +224,29 @@ class SleepAudit:
         self.wake_focus += len(plan.wake_focus)
         for index in plan.wake:
             self.wake_arrivals[slots[index].partition] += 1
+        if self.paired_arrivals is not None:
+            for index in plan.paired_arrivals:
+                self.paired_arrivals[slots[index].partition] += 1
         for index in plan.admitted:
             self.admitted[slots[index].partition] += 1
         for index in plan.recent:
             self.recent[slots[index].partition] += 1
 
     def report(self, threshold: float | None) -> dict:
-        return {
+        report = {
             'cycles': self.cycles, 'wake_updates': self.wake_updates, 'sleep_updates': self.sleep_updates,
             'gate_threshold_nats': threshold,
             'buffer_admitted_records': self.admitted.copy(), 'recent_replay_records': self.recent.copy(),
             'wake_arrival_records': self.wake_arrivals.copy(), 'wake_focus_replay_records': self.wake_focus,
         }
+        if self.paired_arrivals is not None:
+            report['wake_paired_arrival_records'] = self.paired_arrivals.copy()
+        return report
 
 
 def run_seed(
     seed: int, focus_epochs: int, warmup_epochs: int, progress: Callable[[str], None],
-    *, arms: tuple[str, ...] = ARMS, matched_syntax: bool = False,
+    *, arms: tuple[str, ...] = DEFAULT_ARMS, matched_syntax: bool = False,
 ) -> dict:
     started = perf_counter()
     corpus = make_corpus(seed, focus_epochs, warmup_epochs, matched_syntax=matched_syntax)
@@ -263,7 +271,8 @@ def run_seed(
             model = new_model(corpus.tokenizer, seed)
             state.restore(model)
         sleep = None
-        audit = SleepAudit() if arm in SLEEP_ARMS else None
+        match_wake_exposure = arm == EXPOSURE_MATCHED_ARM
+        audit = SleepAudit(match_wake_exposure) if arm in SLEEP_ARMS or match_wake_exposure else None
         updates = 0
         partition_counts = dict.fromkeys(('neutral', 'noise', 'updated', 'replay'), 0)
         weight_sums = partition_counts.copy()
@@ -288,14 +297,15 @@ def run_seed(
                             model.optimizer = ElasticOptimizer(model.config, model.aux)
                             state.restore(model)
                         sleep = SleepConsolidation(
-                            FocusTeacher(teacher), corpus.focus, seed, gated=arm in ('R5', 'R7'), gate_wake=arm == 'R7',
+                            FocusTeacher(teacher), corpus.focus, seed, gated=arm in ('R5', 'R7'),
+                            gate_wake=arm == 'R7' or match_wake_exposure, match_wake_exposure=match_wake_exposure,
                         )
                     for index in range(previous, end, CYCLE_RECORDS):
                         slots = corpus.stream[index:min(index + CYCLE_RECORDS, end)]
                         plan, wake_steps, sleep_steps = sleep.train_cycle(model, tuple(slot.incoming for slot in slots))
                         updates += wake_steps + sleep_steps
                         audit.add(slots, plan, wake_steps, sleep_steps)
-                        for selected in (*plan.wake, *plan.recent):
+                        for selected in (*plan.wake, *plan.recent, *plan.paired_arrivals):
                             partition_counts[slots[selected].partition] += 1
                         partition_counts['replay'] += len(plan.focus) + len(plan.wake_focus)
                     weight_sums = partition_counts.copy()
@@ -357,7 +367,7 @@ def run_benchmark(
     focus_epochs: int = DEFAULT_FOCUS_EPOCHS,
     warmup_epochs: int = DEFAULT_WARMUP_EPOCHS,
     progress: Callable[[str], None] = lambda _: None,
-    *, arms: tuple[str, ...] = ARMS, matched_syntax: bool = False,
+    *, arms: tuple[str, ...] = DEFAULT_ARMS, matched_syntax: bool = False,
 ) -> dict:
     validation.require(bool(seeds) and len(set(seeds)) == len(seeds), 'provide at least one distinct seed')
     for seed in seeds:

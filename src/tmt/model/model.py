@@ -138,6 +138,14 @@ class Model(nn.Module):
         return (x, states, auxiliary), self.decoder(x)
 
     def train_step(self, inputs: ModelInputs, metrics: dict[str, float] | None = None) -> tuple[mx.array, ...]:
+        loss, outputs, grads = self.train_step_gradients(inputs, metrics)
+        self.optimizer.apply(self, grads)
+        return loss, outputs
+
+    def train_step_gradients(
+        self, inputs: ModelInputs, metrics: dict[str, float] | None = None,
+    ) -> tuple[mx.array, tuple[mx.array, mx.array], blocks.GradTree]:
+        """Advance record state and traces and return gradients before the optimizer update."""
         current, target, _ = inputs
 
         byte = mx.array(current)
@@ -196,8 +204,7 @@ class Model(nn.Module):
         mx.eval(loss, *terms.values())
         if metrics is not None: metrics.update({name: float(value.item()) for name, value in terms.items()})
 
-        self.optimizer.apply(self, grads)
-        return loss, (output, stop)
+        return loss, (output, stop), grads
 
     def __call__(self, inputs: ModelInputs, frozen: bool) -> tuple[mx.array, ...]:
         if frozen:
