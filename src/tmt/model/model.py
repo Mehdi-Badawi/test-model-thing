@@ -45,10 +45,10 @@ class Optimizer:
         )
         return self.config['lr'][2] * (1.0 - 0.9 * progress)
 
-    def apply(self, model: Model, grads: blocks.GradTree) -> None:
+    def apply(self, model: Model, grads: blocks.GradTree, *outputs) -> None:
         if self.compiled is None:
             self.opt.update(model, grads)
-            self.evaluate(model)
+            self.evaluate(model, *outputs)
 
             def update(params, gradients):
                 return self.opt.apply_gradients(gradients, params)
@@ -57,9 +57,10 @@ class Optimizer:
 
         else:
             model.update(self.compiled(model.trainable_parameters(), grads))
-            self.evaluate(model)
+            self.evaluate(model, *outputs)
 
-    def evaluate(self, model: Model) -> None: mx.eval(model.parameters(), self.opt.state)
+    def evaluate(self, model: Model, *outputs) -> None:
+        mx.eval(model.parameters(), self.opt.state, *outputs)
 
 class Model(nn.Module):
     def __init__(self, config: blocks.Config, merges: tokenizers.Merges | None = None) -> None:
@@ -80,6 +81,7 @@ class Model(nn.Module):
 
         self.blocks: list[blocks.Block] = [blocks.BLOCKS[config['block']](config, self.aux) for _ in range(config['layers'])]
         self.loss: blocks.Loss = blocks.LOSSES[config['loss']](config, self.aux)
+        self._titans_train = None
 
         for block in self.blocks:
             validation.instance(block, blocks.Block, 'block')
@@ -137,25 +139,50 @@ class Model(nn.Module):
 
         return (x, states, auxiliary), self.decoder(x)
 
+    def _training_loss(self, forward, target):
+        (x, states, auxiliary), (output, stop) = forward
+        terms = {}
+        loss = self.loss.loss({
+            'x': x, 'output': output,
+            'target': target, 'target_emb': mx.stop_gradient(self.encoder(target)),
+        }, terms)
+        return loss, (states, auxiliary, output, stop, terms)
+
+    def _train_titans_step(self, current, target, metrics):
+        if self._titans_train is None:
+            def objective(trainable, parameters, token, label):
+                # Include frozen fast state and any frozen slow weights as live
+                # inputs. Differentiate only the trainable parameter tree.
+                original = self.parameters()
+                try:
+                    self.update(parameters)
+                    self.update(trainable)
+                    return self._training_loss(self.step(token), label)
+                finally:
+                    self.update(original)
+
+            self._titans_train = mx.compile(mx.value_and_grad(objective))
+
+        (loss, (states, _, output, stop, terms)), grads = self._titans_train(
+            self.trainable_parameters(), self.parameters(), mx.array(current), mx.array(target),
+        )
+        for block, fields in zip(self.blocks, states, strict = True):
+            block.commit(fields, {})
+        self.optimizer.apply(self, grads, loss, terms)
+        if metrics is not None: metrics.update({name: float(value.item()) for name, value in terms.items()})
+        return loss, (output, stop)
+
     def train_step(self, inputs: ModelInputs, metrics: dict[str, float] | None = None) -> tuple[mx.array, ...]:
         current, target, _ = inputs
+        if self.config['block'] == 'titans':
+            return self._train_titans_step(current, target, metrics)
 
         byte = mx.array(current)
         params = self.trainable_parameters()
 
         def fwd(params, probes: list[mx.array]):
             self.update(params)
-            (x, states, auxiliary), (output, stop) = self.step(byte, probes)
-
-            terms = {}
-            tgt = mx.array(target)
-
-            loss = self.loss.loss({
-                'x': x, 'output': output,
-                'target': tgt, 'target_emb': mx.stop_gradient(self.encoder(tgt))
-            }, terms)
-
-            return loss, (states, auxiliary, output, stop, terms)
+            return self._training_loss(self.step(byte, probes), mx.array(target))
 
         (loss, (states, auxiliary, output, stop, terms)), (grads, probegrads) = (
             mx.value_and_grad(fwd, argnums = (0, 1))(

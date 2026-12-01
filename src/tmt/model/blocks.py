@@ -262,6 +262,62 @@ class TMT0Block(Block):
     def dense_embedtrace(self) -> mx.array:
         return mx.zeros((self.aux['vocab'], self.embedrows.shape[1])).at[self.embedids].add(self.embedrows)
 
+def _titans_read(memory: mx.array, key: mx.array) -> mx.array:
+    return (memory @ key[..., None]).squeeze(axis = -1)
+
+
+def _titans_bound(matrix: mx.array, limit: float) -> mx.array:
+    # A Frobenius cap also bounds the spectral norm, without an SVD per token.
+    norm_sq = mx.sum(mx.square(matrix), axis = (-2, -1), keepdims = True)
+    return matrix * mx.rsqrt(mx.maximum(1.0, norm_sq / (limit ** 2)))
+
+
+def _titans_advance(state, projected, threshold_sq, learned_gate, memory_bound):
+    memory, momentum, prevkey = state
+    key, value, query, gates = projected
+    alpha, eta, theta = mx.split(gates[..., None], 3, axis = -2)
+
+    # Observe v_t after k_(t-1), then read with the current query.
+    residual = _titans_read(memory, prevkey) - value
+    gradient = residual[..., :, None] * prevkey[..., None, :]
+    # The squared Frobenius norm of an outer product factors into two
+    # vector norms. Avoid a second dense pass over the write matrix.
+    surprise_sq = (
+        mx.sum(mx.square(residual), axis = -1, keepdims = True)
+        * mx.sum(mx.square(prevkey), axis = -1, keepdims = True)
+    )[..., None]
+    if not threshold_sq:
+        gate = mx.ones_like(surprise_sq)
+    elif learned_gate:
+        log_threshold, sharpness = learned_gate
+        gate = mx.sigmoid(sharpness * (mx.log(surprise_sq + 1e-12) - 2 * log_threshold))
+    else:
+        gate = surprise_sq / (surprise_sq + threshold_sq)
+
+    alpha = 1e-6 + 0.002 * alpha * gate
+    momentum = _titans_bound(gate * (0.5 * theta * momentum - 0.5 * eta * gradient), 1.0)
+    memory = _titans_bound((1.0 - alpha) * memory + momentum, memory_bound)
+    return _titans_read(memory, query), (memory, momentum, key), (gate, surprise_sq)
+
+
+_titans_advance_compiled = mx.compile(_titans_advance)
+_TITANS_CHUNK_SIZE = 8
+
+
+@mx.compile
+def _titans_chunk(state, projected, threshold_sq, learned_gate, memory_bound, detach):
+    # The full chunk and each exact remainder are fixed at trace time.
+    # Carry state across them without padding tokens or truncating meta gradients.
+    reads = []
+    for index in range(projected[0].shape[-2]):
+        step = tuple(part[..., index, :] for part in projected)
+        read, state, _ = _titans_advance(state, step, threshold_sq, learned_gate, memory_bound)
+        if detach:
+            state = tuple(mx.stop_gradient(value) for value in state)
+        reads.append(read)
+    return mx.stack(reads, axis = -2), state
+
+
 class TitansBlock(Block):
     """A causal fast-weight matrix trained online on consecutive key-value pairs."""
 
@@ -320,18 +376,11 @@ class TitansBlock(Block):
     def _unit(vector: mx.array) -> mx.array:
         return vector * mx.rsqrt(mx.sum(mx.square(vector), axis = -1, keepdims = True) + 1e-6)
 
-    @staticmethod
-    def _bound(matrix: mx.array, limit: float) -> mx.array:
-        # A Frobenius cap also bounds the spectral norm, without an SVD per token.
-        norm_sq = mx.sum(mx.square(matrix), axis = (-2, -1), keepdims = True)
-        return matrix * mx.rsqrt(mx.maximum(1.0, norm_sq / (limit ** 2)))
-
     def __call__(self, inputs: Fields, probe: mx.array) -> FwdOutput:
         x, state, _ = self.transition(inputs['x'], {'M': self.M, 'S': self.S, 'prevkey': self.prevkey})
         return x, state, {}
 
-    def transition(self, x: mx.array, state: Fields, *, ungated: bool = False) -> FwdOutput:
-        """Advance one token with explicit state and optional leading batch axes."""
+    def _project(self, x: mx.array):
         x32 = x.astype(mx.float32)
         key = self._unit(self.key(x32))
         value = self._unit(x32)
@@ -341,36 +390,41 @@ class TitansBlock(Block):
             value = self.value(value)
             # Preserve small projected values while bounding large writes.
             value = value * mx.rsqrt(mx.maximum(1.0, mx.sum(mx.square(value), axis = -1, keepdims = True)))
-        alpha, eta, theta = mx.split(mx.sigmoid(self.gates(x32))[..., None], 3, axis = -2)
+        return key, value, query, mx.sigmoid(self.gates(x32))
 
-        # Observe v_t after k_(t-1). The current key is used to read and is
-        # saved for the next token. Committed state truncates gradients at each step.
-        prevkey = state['prevkey']
-        residual = self._read(state['M'], prevkey) - value
-        gradient = residual[..., :, None] * prevkey[..., None, :]
-        surprise_sq = mx.sum(mx.square(gradient), axis = (-2, -1), keepdims = True)
-        if ungated or not self._threshold_sq:
-            gate = mx.ones_like(surprise_sq)
-        elif self._learned_memory:
-            log_threshold = mx.clip(self.log_threshold, -12.0, 0.0)
-            sharpness = mx.exp(mx.clip(self.log_sharpness, -2.0, 2.0))
-            gate = mx.sigmoid(sharpness * (mx.log(surprise_sq + 1e-12) - 2 * log_threshold))
-        else:
-            gate = surprise_sq / (surprise_sq + self._threshold_sq)
+    def _gate_options(self, ungated: bool):
+        threshold_sq = 0.0 if ungated else self._threshold_sq
+        learned_gate = ()
+        if threshold_sq and self._learned_memory:
+            learned_gate = mx.clip(self.log_threshold, -12.0, 0.0), mx.exp(mx.clip(self.log_sharpness, -2.0, 2.0))
+        return threshold_sq, learned_gate, self._memory_bound
 
-        # Alpha is the forget rate, eta the surprise step size, and theta the
-        # fraction of old momentum retained. Familiar inputs suppress the update.
-        alpha = 1e-6 + 0.002 * alpha * gate
-        momentum = self._bound(gate * (0.5 * theta * state['S'] - 0.5 * eta * gradient), 1.0)
-        memory = self._bound((1.0 - alpha) * state['M'] + momentum, self._memory_bound)
-        read = self._read(memory, query)
-        return x + read.astype(x.dtype), {'M': memory, 'S': momentum, 'prevkey': key}, {
+    def transition(self, x: mx.array, state: Fields, *, ungated: bool = False) -> FwdOutput:
+        """Advance one token with explicit state and optional leading batch axes."""
+        recurrent = tuple(state[name] for name in self.statefields)
+        read, recurrent, (gate, surprise_sq) = _titans_advance_compiled(
+            recurrent, self._project(x), *self._gate_options(ungated),
+        )
+        return x + read.astype(x.dtype), dict(zip(self.statefields, recurrent)), {
             'gate': gate.squeeze(axis = (-1, -2)), 'surprise_sq': surprise_sq.squeeze(axis = (-1, -2)),
         }
 
-    @staticmethod
-    def _read(memory: mx.array, key: mx.array) -> mx.array:
-        return (memory @ key[..., None]).squeeze(axis = -1)
+    def sequence(
+        self, x: mx.array, state: Fields, *, detach: bool = False, ungated: bool = False,
+    ) -> tuple[mx.array, Fields]:
+        """Advance a sequence with one recurrent state per leading batch element."""
+        if x.shape[-2] == 0:
+            return x, state
+        projected = self._project(x)
+        options = self._gate_options(ungated)
+        recurrent = tuple(state[name] for name in self.statefields)
+        reads = []
+        for start in range(0, x.shape[-2], _TITANS_CHUNK_SIZE):
+            stop = start + _TITANS_CHUNK_SIZE
+            chunk = tuple(part[..., start:stop, :] for part in projected)
+            read, recurrent = _titans_chunk(recurrent, chunk, *options, detach)
+            reads.append(read)
+        return x + mx.concatenate(reads, axis = -2).astype(x.dtype), dict(zip(self.statefields, recurrent))
 
 class CEOnlyLoss(Loss):
     nll = 'ce'

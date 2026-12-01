@@ -96,14 +96,11 @@ tmt sweep grid.json sweep.json --seed 325
 
 ### Titans episodic meta-training
 
-Run the standalone MLX CPU benchmark from the checkout. On Host R WSL1, use the existing CPU environment and isolated compiler.
+Run the standalone MLX CPU benchmark from the checkout with the project and its test dependencies available in your Python environment.
 
 ```bash
-export PATH=/var/tmp/tmt-gated-gxx-74c392b3/bin:$PATH
-export MLX_CPU_CACHE_DIR=/var/tmp/tmt-mlx-cache
-export TMPDIR=/var/tmp
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=./src ~/tmt-venv-cpu/bin/python scripts/benchmark_titans_episodic.py
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=./src ~/tmt-venv-cpu/bin/pytest -q -p no:cacheprovider
+python scripts/benchmark_titans_episodic.py
+python -m pytest -q
 ```
 
 The benchmark generates synthetic byte-token facts locally and prints its results to stdout. The default run uses seeds 11, 22, and 33, with 192 training batches of 48 episodes per model and 1,024 evaluation episodes per seed and distractor span. Each episode presents four randomly assigned facts. Train, development, and test use disjoint entities and ordered wrapper pairs. The individual wrapper tokens and four candidate value tokens are shared. The query contains the wrapper and entity, and four-choice chance is 25%. The 1x and 4x spans add 8 and 32 distractor tokens, measured against the eight entity/value tokens in support.
@@ -111,6 +108,15 @@ The benchmark generates synthetic byte-token facts locally and prints its result
 Both Titans arms start with identical 32-dimensional models, including learned key, value, and query projections and a learned surprise threshold and sharpness. Standard Titans uses next-token cross-entropy at each position with gradients cut at each state transition and averaged over the batch. Meta Titans uses final query cross-entropy and differentiates through every write, decay, and read in the episode. TMT0 uses the same width and next-token objective, with its recurrent state unrolled to recover the eligibility-trace gradients at fixed weights. All three see the same training streams and take the same number of optimizer steps.
 
 Evaluation keeps slow parameters fixed. The reset arm zeros only `M` immediately before the query wrapper and preserves `S` and `prevkey`. The query can still write to `M`. The slow-only arm bypasses fast-memory reads throughout the query. The chatter test warms up a repeating two-token pattern, then interleaves the pattern with the facts. It pairs the learned gate with a zero-threshold override on the same model and reports fact and chatter surprise as the norm of the associative gradient before gating. The aggregates use sample standard deviation across seeds.
+
+Titans projects each layer's episode inputs in batches and advances fast weights sequentially in compiled eight-token chunks, with a shorter chunk for any remainder. The meta objective differentiates across chunk boundaries. The online language-model path still applies one optimizer update per token.
+
+To measure the warmed median CPU throughput for frozen `step`, online `train_step`, and meta-training, compare against a checkout of the baseline.
+
+```bash
+git worktree add --detach ../titans-baseline 9ca1ced
+python scripts/benchmark_titans_throughput.py ../titans-baseline
+```
 
 ## Contributing
 

@@ -33,6 +33,14 @@ def rollout(
     detach: bool = False, ungated: bool = False, trace: list[list[Fields]] | None = None,
 ) -> tuple[mx.array, list[Fields]]:
     encoded = model.encoder(tokens)
+    if trace is None and all(isinstance(block, TitansBlock) for block in model.blocks):
+        outputs = encoded
+        next_state = []
+        for block, fields in zip(model.blocks, state, strict = True):
+            outputs, fields = block.sequence(outputs, fields, detach = detach, ungated = ungated)
+            next_state.append(fields)
+        return outputs, next_state
+
     outputs = []
     for index in range(tokens.shape[1]):
         x = enc = encoded[:, index]
