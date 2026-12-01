@@ -6,7 +6,7 @@ import mlx.core as mx
 import mlx.nn as nn
 
 import tmt.util.validation as validation
-from tmt.model.blocks import Block, BwdOutput, Config, FieldNames, Fields, FwdOutput, GradTree
+from tmt.model.block_base import Block, BwdOutput, Config, FieldNames, Fields, FwdOutput, GradTree
 
 # levels are ordered fast -> slow (increasing half-life)
 LEVELS = ('fast', 'medium', 'slow')
@@ -56,7 +56,7 @@ def _sigmoid_slope(decay: mx.array) -> mx.array:
     return decay * (1.0 - decay)
 
 def _validate_runtime(block: Block, fields: Fields, label: str) -> None:
-    block.validate(block.fields(), fields)
+    block.validate_snapshot(fields)
     for name, value in fields.items():
         validation.require(
             bool(mx.all(mx.isfinite(value)).item()),
@@ -254,10 +254,3 @@ class ContinuumMemoryBlock(Block):
         decaytrace = (states - write) * slope[:, None] + decay[:, None] * previous
         grads['decay_logit'] = mx.sum(probegrad * decaytrace, axis = -1)
         return grads, {'decaytrace': decaytrace}, {}
-
-def _register() -> None:
-    from tmt.model.blocks import BLOCKS
-    BLOCKS['gdn'] = GatedDeltaNetBlock
-    BLOCKS['cms'] = ContinuumMemoryBlock
-
-_register()

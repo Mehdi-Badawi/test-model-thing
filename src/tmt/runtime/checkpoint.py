@@ -86,6 +86,7 @@ def validate_config(config: blocks.Config) -> None:
 
     for value, name in zip((config['temp'], config['lr'][2]), ('temp', 'lr rate')): validation.finite(value, name)
     ConsolidationConfig.from_model_config(config)
+    blocks.BLOCKS[config['block']].validate_config(config)
 
 def validate_headers(path: validation.FilePath) -> tuple[blocks.Config, tokenizers.Merges | None]:
     with validation.trycatch((UnicodeDecodeError, json.JSONDecodeError), 'failed to decode checkpoint header', True):
@@ -226,6 +227,12 @@ def unflatten(tensors: dict[str, Any], key: str) -> Any:
 
 # save load
 
+def _runtime_fields(m: model.Model, tensors: dict[str, Any]) -> list[blocks.Fields]:
+    return [
+        {name: tensors[f'm.blocks.{index}.{name}'] for name in block.fields()}
+        for index, block in enumerate(m.blocks)
+    ]
+
 def save(path: validation.FilePath, m: model.Model, config: blocks.Config, merges: tokenizers.Merges | None):
     import mlx.core as mx
 
@@ -234,11 +241,13 @@ def save(path: validation.FilePath, m: model.Model, config: blocks.Config, merge
 
     memory_config = None if m.consolidation is None else m.consolidation.config
     validation.require(memory_config == ConsolidationConfig.from_model_config(config), 'consolidation config mismatch')
-    m.optimizer.opt.init(m.trainable_parameters())
     parameters = flatten(m.parameters(), 'm')
     for index, block in enumerate(m.blocks):
+        block.validate_runtime({name: getattr(block, name) for name in block.fields()})
         for name, value in block.checkpoint_fields().items():
             parameters[f'm.blocks.{index}.{name}'] = value
+
+    m.optimizer.opt.init(m.trainable_parameters())
     parameters.update(flatten(m.optimizer.opt.state, 'o'))
     if m.consolidation is not None:
         parameters.update(flatten(m.consolidation.checkpoint_tensors(), 'c'))
@@ -301,13 +310,8 @@ def load(
             else:
                 validation.array_match(tensors[key], value, f'checkpoint tensors: {key}')
 
-        runtime = [
-            {name: tensors[f'm.blocks.{index}.{name}'] for name in block.fields()}
-            for index, block in enumerate(m.blocks)
-        ]
-
         m.update(unflatten(tensors, 'm'))
-        m.restore(runtime)
+        m.restore(_runtime_fields(m, tensors))
         m.optimizer.opt.state = unflatten(tensors, 'o')
         m.optimizer.evaluate(m)
         # A live optimizer uses its compiled update after the first step.
