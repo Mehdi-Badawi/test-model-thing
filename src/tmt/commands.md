@@ -36,12 +36,14 @@ from synthetic object IDs and a fixed vocabulary under the repo's MIT license.
 
 ```sh
 python -m tmt distraction-benchmark --seeds 11 22 33 --output distraction.json
+PYTHONPATH=./src python scripts/run_distraction_benchmark.py --seeds 11 22 33
 ```
 
 The command defaults to seeds 11, 22, and 33, six warmup passes, and twelve
 focus passes. Use `--warmup-epochs` (zero or more) and `--focus-epochs` (two
 or more) to change the phase lengths. Output goes to stdout or to a new JSON
-file with `--output`. Progress goes to stderr.
+file with `--output`. Progress goes to stderr. The source-checkout script
+accepts the same options as the CLI command.
 
 A small TMT0 with a fixed byte BPE vocabulary learns 24 synthetic board
 facts after warmup on reserved IDs. Eight board facts receive different
@@ -67,8 +69,10 @@ token supplies context and all subsequent tokens count toward the budget.
 | R2 | Alternate incoming records with rehearsal from the focus phase. Replay replaces noise-only slots so every revision has the same training exposure as R1 and R3. |
 | R3 | Weight each incoming record by `exp(min(0, answer_nll - 2))`. The pre-update answer NLL uses the training context and no importance labels. All steps count. |
 | R4 | Sleep KL. Train during wake, then replay recent arrivals and focus examples. Add forward KL from the frozen post-focus model on focus replay. |
-| R5 | Salience-gated Sleep KL. Use the R4 schedule with a frozen-model context-surprisal cutoff for recent replay. |
+| R5 | Prompt-surprisal-gated Sleep KL. Use the R4 wake schedule with a frozen-model cutoff for recent replay. |
 | R6 | Elastic Anchor + Sleep KL. Add a squared distance penalty on the post-focus parameters during R4 sleep updates. |
+| R5-Matched | Use R5 on the standard fixture, applying the cutoff to R4's six recent replay selections. This keeps R4's exact wake and revision replay records. Focus replay fills the sleep slots freed by rejected chatter. |
+| R5-Stress | Use the R5 schedule on an adversarial stream. Chatter reports conflicting values on familiar board entities, and one previously unseen entity carries a new important fact. |
 
 The sleep arms share a 24-arrival cycle. A seeded draw chooses 12 wake
 records for cross-entropy training in arrival order. The remaining 12
@@ -89,8 +93,22 @@ The admission decision is independent of the answer, partition labels,
 replay and neutral slot metadata, and held-out probes. The same context
 can pass after its answer changes. Chatter can still receive wake updates.
 If fewer than six arrivals pass, focus replay fills the open positions.
-The sleep audit counts admitted and replayed records by partition after
-training, and reports wake and sleep update counts.
+On the standard fixture at 1x, all 72/72 revision prompts are bit-identical
+to focus prompts. Chatter uses entity IDs absent from warmup and focus
+(0/216 arrivals match focus prompt bodies). At 10x, R5 admits 720/720
+revision arrivals and 0/2,160 chatter arrivals per measured seed. This is
+a familiar-prompt / entity-membership test. The standard fixture provides
+no evidence of general semantic importance detection.
+
+R5-Stress holds the focus checkpoint, original revisions, arrival count,
+and update budget fixed. It replaces 15 chatter entities with familiar
+unchanged board entities and repurposes the remaining chatter entity's
+slots for the new fact. After wrapper stripping, the familiar chatter
+prompts match focus exactly and pass the cutoff by construction. The
+new important fact has no such guarantee. Its recall and NLL use the
+same two held-out wrappers as the other facts. The sleep audit reports
+arrivals, admission, wake, and recent replay counts by partition alongside
+the wake and sleep optimizer counts.
 
 Answer NLL is in nats per answer token under teacher forcing. Contrastive
 margin subtracts target NLL from the equal-length alternative's NLL.
@@ -107,7 +125,9 @@ so its 0x scores use the same probes as later points. Noise memorization gain
 is the increase in the held-out-minus-seen NLL gap relative to 0x. The importance-filtering ratio
 is `exp(stable_nll_0x - stable_nll - max(0, noise_memorization_gain))`. It
 starts at 1 and penalizes both deteriorating stable recall and increasing
-seen-party advantage. Read it alongside the revision scores.
+seen-party advantage. Read it alongside the revision scores. The stress
+arm uses a different seen chatter cohort that conflicts with stable
+facts, so its ratio describes a different probe population.
 
 JSON includes raw per-seed rows, cross-seed means and sample SDs,
 per-partition training counts and mean weights, and cumulative training
@@ -116,6 +136,9 @@ throughput and evaluation time. Arm wall time is cumulative training time
 time after 0x. Shared warmup, focus, 0x evaluation and initial branch
 restoration are outside that total. Budget counters are monotone. The
 measured learning curves can rise or fall between successive budgets.
+Later accuracies vary by CPU and MLX build even when 0x scores and
+schedule counts reproduce. See the [sleep evaluation report](../../docs/distraction-sleep-eval.md)
+for the measured stress and matched-control outcomes and run conditions.
 
 ## generate
 

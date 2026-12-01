@@ -13,7 +13,7 @@ from tmt.model.model import Model, Optimizer
 from tmt.runtime.distraction_data import Record
 
 
-SLEEP_ARMS = ('R4', 'R5', 'R6')
+SLEEP_ARMS = ('R4', 'R5', 'R6', 'R5-Matched', 'R5-Stress')
 CYCLE_RECORDS = 24
 WAKE_RECORDS = CYCLE_RECORDS // 2
 RECENT_REPLAYS = WAKE_RECORDS // 2
@@ -111,11 +111,15 @@ class SleepPlan:
 
 
 class SleepConsolidation:
-    def __init__(self, teacher: FocusTeacher, focus: tuple[Record, ...], seed: int, *, gated: bool):
+    def __init__(
+        self, teacher: FocusTeacher, focus: tuple[Record, ...], seed: int, *,
+        gated: bool, match_replay_window: bool = False,
+    ):
         self.teacher = teacher
         self.focus = tuple(dict.fromkeys(focus))
         self.rng = Random(f'distraction-sleep:{seed}')
         self.threshold = max(teacher.context_surprisal(record.prompt) for record in self.focus) if gated else None
+        self.match_replay_window = match_replay_window
 
     def plan(self, incoming: tuple[Record, ...]) -> SleepPlan:
         if len(incoming) != CYCLE_RECORDS:
@@ -126,6 +130,10 @@ class SleepConsolidation:
         )
         wake = tuple(sorted(self.rng.sample(range(CYCLE_RECORDS), WAKE_RECORDS)))
         ranked = self.rng.sample(range(CYCLE_RECORDS), CYCLE_RECORDS)
+        if self.match_replay_window:
+            # Apply the gate only to R4's replay selections. Familiar revisions
+            # in the standard fixture always pass, so their exposure matches R4.
+            ranked = ranked[:RECENT_REPLAYS]
         recent = tuple(index for index in ranked if index in eligible)[:RECENT_REPLAYS]
         focus = tuple(self.rng.sample(self.focus, WAKE_RECORDS)[:WAKE_RECORDS - len(recent)])
         return SleepPlan(wake, eligible, recent, focus)

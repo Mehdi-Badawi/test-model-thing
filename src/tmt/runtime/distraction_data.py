@@ -1,7 +1,7 @@
 """MIT-licensed synthetic board meeting and party chatter fixtures."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import product
 from random import Random
 
@@ -68,6 +68,7 @@ class Corpus:
     updated: tuple[Fact, ...]
     noise_seen: tuple[Fact, ...]
     noise_unseen: tuple[Fact, ...]
+    novel: Fact | None = None
 
     @property
     def focus_tokens(self) -> int:
@@ -91,10 +92,7 @@ def make_tokenizer() -> BPE:
     return BPE(merges)
 
 
-def make_corpus(seed: int, focus_epochs: int, warmup_epochs: int) -> Corpus:
-    rng = Random(seed)
-    tokenizer = make_tokenizer()
-
+def record_encoder(tokenizer: BPE):
     def record(template: str, entity: str, value: str) -> Record:
         prompt = template.format(entity=entity)
         encoded = Record(
@@ -108,6 +106,13 @@ def make_corpus(seed: int, focus_epochs: int, warmup_epochs: int) -> Corpus:
         ):
             raise RuntimeError('benchmark record changed token length or crossed an answer boundary')
         return encoded
+    return record
+
+
+def make_corpus(seed: int, focus_epochs: int, warmup_epochs: int) -> Corpus:
+    rng = Random(seed)
+    tokenizer = make_tokenizer()
+    record = record_encoder(tokenizer)
 
     def shuffled(items):
         return rng.sample(items, len(items))
@@ -162,3 +167,32 @@ def make_corpus(seed: int, focus_epochs: int, warmup_epochs: int) -> Corpus:
             stream.append(Slot(incoming, partition, record(template, *neutral[2 * index])))
             stream.append(Slot(party, 'noise', record(PARTY_TEMPLATE, *neutral[2 * index + 1]), replay))
     return Corpus(tokenizer, warmup, focus, tuple(stream[:n_slots]), salient, updated, seen, unseen)
+
+
+def make_stress_corpus(corpus: Corpus) -> Corpus:
+    """Swap chatter keys while preserving the arrival order and token budget."""
+    record = record_encoder(corpus.tokenizer)
+    revised = {fact.entity for fact in corpus.updated}
+    stable = [fact for fact in corpus.salient if fact.entity not in revised]
+    displaced, *chatter = corpus.noise_seen
+    novel = replace(displaced, entity=ENTITIES['form'][0])
+    # Rotate unchanged board answers so chatter presents conflicting values.
+    familiar = tuple(
+        Fact(fact.entity, following.value, fact.value)
+        for fact, following in zip(stable[:-1], stable[1:], strict=True)
+    )
+    replacements = {
+        record(PARTY_TEMPLATE, source.entity, source.value):
+        (record(PARTY_TEMPLATE, target.entity, target.value), 'noise')
+        for source, target in zip(chatter, familiar, strict=True)
+    }
+    replacements[record(PARTY_TEMPLATE, displaced.entity, displaced.value)] = (
+        record(FOCUS_TEMPLATE, novel.entity, novel.value), 'novel',
+    )
+    stream = []
+    for slot in corpus.stream:
+        if slot.partition == 'noise':
+            incoming, partition = replacements[slot.incoming]
+            slot = replace(slot, incoming=incoming, partition=partition)
+        stream.append(slot)
+    return replace(corpus, stream=tuple(stream), noise_seen=familiar, novel=novel)

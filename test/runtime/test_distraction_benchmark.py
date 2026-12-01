@@ -17,7 +17,7 @@ import pytest
 from tmt.cli import cli
 from tmt.runtime import distraction_benchmark as benchmark
 from tmt.runtime import distraction_sleep as sleep
-from tmt.runtime.distraction_data import BUDGETS, FOCUS_TEMPLATE, PROBE_TEMPLATES, make_corpus
+from tmt.runtime.distraction_data import BUDGETS, FOCUS_TEMPLATE, PROBE_TEMPLATES, make_corpus, make_stress_corpus
 from tmt.util.validation import ValidationError
 
 
@@ -204,6 +204,62 @@ def test_sleep_kl_matches_teacher_and_only_differentiates_student():
     assert objective(teacher).item() == pytest.approx(-math.log(0.75))
 
 
+def test_adversarial_stress_corpus_breaks_prompt_membership_as_an_importance_signal():
+    corpus = make_corpus(11, 12, 6)
+    stress = make_stress_corpus(corpus)
+    focus_prompts = {record.prompt for record in corpus.focus}
+    focus_bodies = {record.prompt[1:]: record.answer for record in corpus.focus}
+    warmup_bodies = {record.prompt[1:] for record in corpus.warmup}
+    assert stress.focus == corpus.focus and stress.warmup == corpus.warmup
+    assert stress.novel is not None
+    assert len(stress.noise_seen) == 15
+    assert len(stress.stream) == len(corpus.stream)
+    counts = Counter(slot.partition for slot in corpus.stream[:len(corpus.focus)])
+    assert counts == {'updated': 72, 'noise': 216}
+    novel_arrivals = 0
+    for original, changed in zip(corpus.stream, stress.stream, strict=True):
+        assert original.incoming.target_tokens == changed.incoming.target_tokens
+        if original.partition == 'updated':
+            assert changed == original
+            assert original.incoming.prompt in focus_prompts
+        else:
+            assert original.incoming.prompt[1:] not in focus_bodies
+            body = changed.incoming.prompt[1:]
+            if changed.partition == 'novel':
+                novel_arrivals += 1
+                assert body not in focus_bodies and body not in warmup_bodies
+                assert decode(stress, changed.incoming.prompt) == FOCUS_TEMPLATE.format(entity=stress.novel.entity)
+            else:
+                assert body in focus_bodies
+                assert changed.incoming.answer != focus_bodies[body]
+    assert novel_arrivals > 0
+
+
+def test_matched_sleep_keeps_r4_revision_indices_and_budget():
+    corpus = make_corpus(11, 2, 0)
+    focus_bodies = {record.prompt[1:] for record in corpus.focus}
+
+    class MembershipTeacher:
+        def context_surprisal(self, prompt):
+            return float(prompt[1:] not in focus_bodies)
+
+    teacher = MembershipTeacher()
+    ungated = sleep.SleepConsolidation(teacher, corpus.focus, 11, gated=False)
+    matched = sleep.SleepConsolidation(teacher, corpus.focus, 11, gated=True, match_replay_window=True)
+    removed_noise = 0
+    for start in range(0, len(corpus.stream), sleep.CYCLE_RECORDS):
+        slots = corpus.stream[start:start + sleep.CYCLE_RECORDS]
+        incoming = tuple(slot.incoming for slot in slots)
+        revisions = frozenset(index for index, slot in enumerate(slots) if slot.partition == 'updated')
+        control = ungated.plan(incoming)
+        plan = matched.plan(incoming)
+        assert plan.wake == control.wake
+        assert plan.recent == tuple(index for index in control.recent if index in revisions)
+        removed_noise += len(control.recent) - len(plan.recent)
+        assert len(plan.wake) + len(plan.recent) + len(plan.focus) == sleep.CYCLE_RECORDS
+    assert removed_noise > 0
+
+
 def test_elastic_optimizer_adds_anchor_gradient(monkeypatch):
     captured = []
     monkeypatch.setattr(sleep.Optimizer, 'apply', lambda self, model, grads: captured.append(grads['weight'].tolist()))
@@ -256,7 +312,12 @@ def test_cli_runs_exact_deterministic_curves(tmp_path, monkeypatch):
         curve = [row for row in run['curve'] if row['arm'] == arm]
         assert [row['multiple'] for row in curve] == list(BUDGETS)
         assert [row['stream_target_tokens'] for row in curve] == [multiple * focus_tokens for multiple in BUDGETS]
-        assert curve[0]['metrics'] == baseline
+        if arm == 'R5-Stress':
+            for key in ('stable_greedy_prefix_accuracy', 'updated_greedy_prefix_accuracy'):
+                assert curve[0]['metrics'][key] == baseline[key]
+            assert 'novel_greedy_prefix_accuracy' in curve[0]['metrics']
+        else:
+            assert curve[0]['metrics'] == baseline
         for row in curve:
             multiple = row['multiple']
             expected = 0 if arm == 'R0' else multiple * focus_tokens
@@ -282,11 +343,22 @@ def test_cli_runs_exact_deterministic_curves(tmp_path, monkeypatch):
                 assert recent <= audit['cycles'] * sleep.RECENT_REPLAYS
                 assert row['trained_records']['replay'] + recent == row['stream_records'] // 2
                 incoming = rows['R1', multiple]['trained_records']
-                if arm == 'R5':
+                if arm in ('R5', 'R5-Matched'):
                     assert audit['buffer_admitted_records']['updated'] == incoming['updated']
                     assert audit['buffer_admitted_records']['noise'] <= incoming['noise']
+                elif arm == 'R5-Stress':
+                    assert sum(audit['arrival_records'].values()) == row['stream_records']
+                    assert audit['buffer_admitted_records']['noise'] == audit['arrival_records']['noise']
+                    assert row['trained_records']['novel'] == (
+                        audit['wake_records']['novel'] + audit['recent_replay_records']['novel']
+                    )
                 else:
                     assert audit['buffer_admitted_records'] == {key: incoming[key] for key in ('noise', 'updated')}
+                if arm == 'R5-Matched':
+                    control = rows['R4', multiple]
+                    assert audit['wake_records'] == control['sleep']['wake_records']
+                    assert audit['recent_replay_records']['updated'] == control['sleep']['recent_replay_records']['updated']
+                    assert row['trained_records']['updated'] == control['trained_records']['updated']
                 if arm == 'R6':
                     assert audit == rows['R4', multiple]['sleep']
                     assert row['trained_records'] == rows['R4', multiple]['trained_records']

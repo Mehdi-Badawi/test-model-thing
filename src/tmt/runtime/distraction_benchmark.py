@@ -14,7 +14,9 @@ from mlx.utils import tree_map
 from tmt.model.model import Model
 from tmt.model.tokenizers import BPE
 from tmt.runtime import checkpoint
-from tmt.runtime.distraction_data import BUDGETS, PROBE_TEMPLATES, Corpus, Fact, Record, Slot, make_corpus
+from tmt.runtime.distraction_data import (
+    BUDGETS, PROBE_TEMPLATES, Corpus, Fact, Record, Slot, make_corpus, make_stress_corpus,
+)
 from tmt.runtime.distraction_sleep import (
     CYCLE_RECORDS, ELASTIC_STRENGTH, KL_WEIGHT, RECENT_REPLAYS, SLEEP_ARMS, WAKE_RECORDS,
     ElasticOptimizer, FocusTeacher, SleepConsolidation, SleepPlan, WeightedCE, train_record,
@@ -142,6 +144,7 @@ def evaluate(
             [score for fact in cohort for score in score_fact(model, fact, contrastive=False)]
             for cohort in (corpus.noise_seen, corpus.noise_unseen)
         ]
+        novel = score_fact(model, corpus.novel, contrastive=False) if corpus.novel is not None else ()
     finally:
         model.restore(runtime)
         model.evaluate()
@@ -168,6 +171,9 @@ def evaluate(
             f'{cohort}_perplexity': exp(nll),
             f'{cohort}_greedy_prefix_accuracy': mean(score.greedy_match for score in scores),
         })
+    if novel:
+        metrics['novel_target_span_nll'] = mean(score.nll for score in novel)
+        metrics['novel_greedy_prefix_accuracy'] = mean(score.greedy_match for score in novel)
     return metrics, old_matches
 
 
@@ -199,15 +205,21 @@ def train_slot(model: Model, slot: Slot, arm: str) -> tuple[str, int, float]:
 class SleepAudit:
     """Join schedule decisions to partition labels after training for reporting."""
 
-    def __init__(self):
+    def __init__(self, partitions: tuple[str, ...]):
         self.wake_updates = self.sleep_updates = self.cycles = 0
-        self.admitted = dict.fromkeys(('noise', 'updated'), 0)
+        self.admitted = dict.fromkeys(partitions, 0)
+        self.arrivals = self.admitted.copy()
+        self.wake = self.admitted.copy()
         self.recent = self.admitted.copy()
 
     def add(self, slots: tuple[Slot, ...], plan: SleepPlan, wake_updates: int, sleep_updates: int):
         self.cycles += 1
         self.wake_updates += wake_updates
         self.sleep_updates += sleep_updates
+        for slot in slots:
+            self.arrivals[slot.partition] += 1
+        for index in plan.wake:
+            self.wake[slots[index].partition] += 1
         for index in plan.admitted:
             self.admitted[slots[index].partition] += 1
         for index in plan.recent:
@@ -217,6 +229,7 @@ class SleepAudit:
         return {
             'cycles': self.cycles, 'wake_updates': self.wake_updates, 'sleep_updates': self.sleep_updates,
             'gate_threshold_nats': threshold,
+            'arrival_records': self.arrivals.copy(), 'wake_records': self.wake.copy(),
             'buffer_admitted_records': self.admitted.copy(), 'recent_replay_records': self.recent.copy(),
         }
 
@@ -244,16 +257,24 @@ def run_seed(seed: int, focus_epochs: int, warmup_epochs: int, progress: Callabl
         if arm != 'R0':
             model = new_model(corpus.tokenizer, seed)
             state.restore(model)
+        arm_corpus = corpus
+        arm_baseline, arm_old_matches, arm_metrics = baseline, old_matches, baseline_metrics
+        partitions = ('noise', 'updated')
+        if arm == 'R5-Stress':
+            arm_corpus = make_stress_corpus(corpus)
+            arm_baseline, arm_old_matches = evaluate(model, arm_corpus)
+            arm_metrics = {**arm_baseline, **noise_metrics(arm_baseline, arm_baseline)}
+            partitions += ('novel',)
         sleep = None
-        audit = SleepAudit() if arm in SLEEP_ARMS else None
+        audit = SleepAudit(partitions) if arm in SLEEP_ARMS else None
         updates = 0
-        partition_counts = dict.fromkeys(('neutral', 'noise', 'updated', 'replay'), 0)
+        partition_counts = dict.fromkeys(('neutral', *partitions, 'replay'), 0)
         weight_sums = partition_counts.copy()
         train_seconds = eval_seconds = 0.0
         previous = 0
         for multiple in BUDGETS:
             end = multiple * len(corpus.focus)
-            metrics = baseline_metrics
+            metrics = arm_metrics
             if arm != 'R0' and multiple:
                 start = perf_counter()
                 if audit is None:
@@ -269,9 +290,12 @@ def run_seed(seed: int, focus_epochs: int, warmup_epochs: int, progress: Callabl
                         if arm == 'R6':
                             model.optimizer = ElasticOptimizer(model.config, model.aux)
                             state.restore(model)
-                        sleep = SleepConsolidation(FocusTeacher(teacher), corpus.focus, seed, gated=arm == 'R5')
+                        sleep = SleepConsolidation(
+                            FocusTeacher(teacher), corpus.focus, seed, gated=arm in ('R5', 'R5-Matched', 'R5-Stress'),
+                            match_replay_window=arm == 'R5-Matched',
+                        )
                     for index in range(previous, end, CYCLE_RECORDS):
-                        slots = corpus.stream[index:min(index + CYCLE_RECORDS, end)]
+                        slots = arm_corpus.stream[index:min(index + CYCLE_RECORDS, end)]
                         plan, wake_steps, sleep_steps = sleep.train_cycle(model, tuple(slot.incoming for slot in slots))
                         updates += wake_steps + sleep_steps
                         audit.add(slots, plan, wake_steps, sleep_steps)
@@ -283,8 +307,8 @@ def run_seed(seed: int, focus_epochs: int, warmup_epochs: int, progress: Callabl
                 if updates != multiple * corpus.focus_tokens or int(model.optimizer.opt.step.item()) != focus_step + updates:
                     raise RuntimeError(f'{arm} {multiple}x optimizer budget mismatch')
                 start = perf_counter()
-                evaluated, _ = evaluate(model, corpus, old_matches)
-                metrics = {**evaluated, **noise_metrics(evaluated, baseline)}
+                evaluated, _ = evaluate(model, arm_corpus, arm_old_matches)
+                metrics = {**evaluated, **noise_metrics(evaluated, arm_baseline)}
                 eval_seconds += perf_counter() - start
             rows.append({
                 'arm': arm,
@@ -355,6 +379,9 @@ def run_benchmark(
             'stream_target_tokens': first['stream_target_tokens'],
             'updates': first['updates'],
             'metrics': {key: summarize(row['metrics'][key] for row in group) for key in first['metrics']},
+            'trained_records': {
+                key: summarize(row['trained_records'][key] for row in group) for key in first['trained_records']
+            },
             **{key: summarize(row[key] for row in group) for key in (
                 'train_seconds', 'eval_seconds', 'arm_wall_seconds', 'updates_per_second',
             )},

@@ -9,9 +9,45 @@ python -m pytest -q -p no:cacheprovider
 
 See the [command manual](../src/tmt/commands.md#distraction-benchmark) for the objectives and gate. Unchanged and revised scores are full-answer greedy accuracy on the two held-out prompt wrappers. Distraction memorization is full-answer greedy accuracy on seen chatter using those wrappers. The importance-filtering ratio uses the original NLL formula. It penalizes an increase in the seen-versus-unseen chatter advantage and a decline in unchanged-fact likelihood.
 
-## Three-seed means
+## Reproduction conditions and cross-build variation
 
-Updates are exact post-focus optimizer steps per seed. Arm wall time sums cumulative training and evaluation after 0x, including sleep setup and scoring. The shared phases appear separately below. Each seed ran in its own concurrent CPU process. Treat timings as elapsed measurements of this run, with shared CPU load varying over time.
+The original curves used three concurrent CPU processes, one per seed.
+The remediation run used an Intel Core i7-8700 (x86-64), Ubuntu 26.04.1
+userspace, glibc 2.43, CPython 3.14.4, MLX and mlx-cpu 0.32.5, and
+GCC 15.2.0 for the MLX CPU compiler. It ran on the default CPU device
+with no thread-count overrides. Each seed ran in a separate concurrent
+Python process with two OS threads observed during execution.
+The remediation measurements cover R4, R5-Matched, and R5-Stress at all
+five budgets.
+
+The independent CPU audit reproduced seed 11's 0x scores and training
+counts. Repeat invocations in the audit environment were deterministic.
+At 10x, seed-level accuracies shifted by roughly 3–20 percentage points
+across CPU/MLX environments. The audit reproduced the direction of the
+findings for seed 11. R5 learned more revisions than R2 and R4 at its
+higher revision exposure, R5 and R4 both memorized all standard chatter,
+and R6 had lower seen-chatter recall and revised-fact accuracy than R4.
+The audit ran the unmodified seed-11 CPU benchmark on a system exposing
+eight logical CPUs and left its MLX build version and thread count
+unrecorded.
+
+| Seed 11, 10x | Original run | Independent CPU audit |
+| --- | ---: | ---: |
+| R6 revised accuracy | 18.75% | 0.00% |
+| R6 seen-chatter recall | 71.88% | 68.75% |
+| R2 revised accuracy | 68.75% | 62.50% |
+| R3 unchanged recall | 40.63% | 46.88% |
+| R4 unchanged recall | 87.50% | 90.62% |
+| R5 unchanged recall | 96.88% | 100.00% |
+
+## Three-seed means for the original arms
+
+Updates are exact post-focus optimizer steps per seed. Arm wall time sums
+cumulative training and evaluation after 0x, including sleep setup and
+scoring. The shared phases appear separately below. The processes shared
+CPU resources and load varied during the run. Treat the elapsed times as
+descriptive measurements. Precise speed comparisons require isolated
+runs with controlled CPU allocation.
 
 | Arm | Budget | Unchanged % | Revised % | Distraction % | Ratio | Updates | Wall (s) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -58,14 +94,16 @@ Updates are exact post-focus optimizer steps per seed. Arm wall time sums cumula
 
 ## Findings
 
-- **R5 improved revision and filtering at 10x.** It scored 83.33% on revisions and 0.3213 on the importance-filtering ratio, compared with 68.75% and 0.2456 for R2. Unchanged recall was 97.92% for R5 and 100.00% for R2. R2 led R5 on unchanged recall at every positive budget.
-- **The R5 gate kept chatter out of sleep, and seen chatter still reached 100.00% greedy accuracy at 10x.** The wake schedule trained on chatter throughout. R5 also replayed more revisions than R4, which helps explain the improved revision performance. Revisions in this fixture reuse familiar entity keys, and chatter uses disjoint keys. The gate measures the resulting difference in prompt familiarity.
+- **R5 had higher revision accuracy at higher revision exposure in the original 10x run.** It scored 83.33% on revisions and 0.3213 on the importance-filtering ratio, compared with 68.75% and 0.2456 for R2. R5 trained on 1,001 revision records for seed 11, compared with 720 for R2 and 521 for R4. R2 led R5 on mean unchanged recall at every positive budget.
+- **Excluding standard chatter from sleep still allowed 100.00% seen-chatter recall at 10x.** R5 trained on the chatter sampled for wake throughout.
 - **R4 and R6 trailed R2 on both fact accuracies at 10x.** With the same schedule as R4, R6 reduced distraction memorization from 100.00% to 77.08%. Its unchanged recall fell from 87.50% to 85.42%, revised accuracy fell from 52.08% to 41.67%, and its filtering ratio fell from 0.2873 to 0.2465.
 - The 10x baseline results reproduced 100.00% unchanged recall for R2, 28.13% for R1, and 20.83% for R3. The historical R2 schedule reserves alternate slots for focus replay and preserves every revision. The sleep arms draw wake slots independently of partition labels and share the same post-focus update budget with R2.
 
 ## Gate audit at 10x
 
-The R5 gate uses only frozen-model surprisal on the wrapper-stripped incoming prompt. The threshold is calibrated on prior focus prompts. Audit labels are attached after the gate and replay decisions. KL targets come from focus training records, and held-out wrappers and unseen chatter are used exclusively for scoring. At 10x every sleep arm ran 120 cycles, with 12,960 wake and 12,960 sleep updates per seed.
+The R5 gate uses only frozen-model surprisal on the wrapper-stripped incoming prompt. The threshold is the maximum over distinct focus prompts. At 1x on the standard fixture, all 72/72 revision prompts are bit-identical to focus prompts, so every revision passes by construction. Chatter uses entities absent from warmup and focus, with 0/216 prompt bodies present in the focus set. At 10x, the 720/720 revision and 0/2,160 chatter admissions per seed reflect a familiar-prompt / entity-membership test. The standard result provides no evidence of general semantic importance detection.
+
+Audit labels are attached after the gate and replay decisions. KL targets come from focus training records, and held-out wrappers and unseen chatter are used exclusively for scoring. At 10x every sleep arm ran 120 cycles, with 12,960 wake and 12,960 sleep updates per seed.
 
 | Seed | Cutoff (nats/token) | Chatter admitted / arrivals | Revisions admitted / arrivals | Chatter replayed | Revisions replayed |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -93,7 +131,79 @@ Each record below accounts for nine optimizer steps. Chatter and revision counts
 | 33 / R5 | 1047 | 1068 | 765 |
 | 33 / R6 | 547 | 1613 | 720 |
 
-## Per-seed curves
+## Revision exposure control
+
+R5-Matched draws the same wake records as R4 cycle by cycle and applies
+the R5 cutoff to R4's six recent replay selections. Every revision among
+those selections passes on the standard fixture. The arm leaves other
+revision arrivals outside the replay window and fills the slots freed by
+rejected chatter with focus replay and its usual KL term. This pairs R4
+and R5-Matched on the exact wake and revision replay records and on the
+25,920 optimizer steps at 10x. The paired comparison measures the effect
+of exchanging chatter replay for focus replay at fixed revision exposure.
+R2 uses its separate interleaved replay schedule.
+
+The following 10x results report mean ± sample SD over seeds 11, 22,
+and 33. The follow-up R4 run reproduced its original metrics and training
+counts exactly at all 15 seed and budget combinations.
+
+| Arm | Revision records | Unchanged % | Revised % | Distraction % | Ratio |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| R2 | 720 ± 0 | 100.00 ± 0.00 | 68.75 ± 6.25 | 100.00 ± 0.00 | 0.2456 ± 0.0776 |
+| R4 | 531 ± 14 | 87.50 ± 12.50 | 52.08 ± 13.01 | 100.00 ± 0.00 | 0.2873 ± 0.0928 |
+| R5 | 1,026.33 ± 23.35 | 97.92 ± 1.80 | 83.33 ± 7.22 | 100.00 ± 0.00 | 0.3213 ± 0.1062 |
+| R5-Matched | 531 ± 14 | 95.83 ± 3.61 | 37.50 ± 0.00 | 100.00 ± 0.00 | 0.3342 ± 0.0961 |
+
+R4 and R5-Matched each trained on 521, 525, and 547 revision records
+for seeds 11, 22, and 33, respectively. R5-Matched exchanged 542 ± 7
+chatter records for the same number of focus replays. At matched exposure,
+the paired R5-Matched minus R4 change was +8.33 ± 13.01 percentage points
+in unchanged recall and −14.58 ± 13.01 in revised accuracy. The higher
+revision accuracy of the original R5 therefore did not carry over to
+this matched replay schedule. Seen-chatter recall remained 100% in
+both arms.
+
+## Adversarial stress arm
+
+R5-Stress starts at the same 0x checkpoint and uses R5's schedule and
+gate. It preserves the eight standard revisions and the stream length.
+Fifteen chatter entities are replaced with unchanged board entities and
+given conflicting values. The slots for the sixteenth chatter entity
+become repeated arrivals of an important fact on a new entity. The new
+entity is absent from warmup and focus. All training records still have
+nine prediction targets, and wake draws the same arrival indices as R5.
+The new fact is scored on both held-out wrappers at every budget. Its
+accuracy reflects the training it receives through wake as well as any
+recent replay. The stress arm diagnoses the gate's decisions on these
+counterexamples. Estimating a causal effect of gating on accuracy would
+require an ungated arm on the same stream. The stress arm also changes
+the seen chatter probe cohort used by the filtering ratio.
+
+At 10x every seed took 25,920 optimizer steps, split evenly between
+wake and sleep at 12,960 each. The gate admitted every familiar chatter arrival and
+every ordinary revision (720 per seed). It rejected every novel-fact
+arrival. The new fact still received 217 wake exposures across seeds.
+
+| Seed | Familiar chatter admitted / arrivals | Chatter wake | Chatter recent replay | Novel admitted / arrivals | Novel wake | Novel recent replay |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 11 | 2,029 / 2,029 | 1,031 | 522 | 0 / 131 | 74 | 0 |
+| 22 | 2,022 / 2,022 | 1,016 | 540 | 0 / 138 | 72 | 0 |
+| 33 | 2,020 / 2,020 | 997 | 538 | 0 / 140 | 71 | 0 |
+| Total | 6,071 / 6,071 | 3,044 | 1,600 | 0 / 409 | 217 | 0 |
+
+The novel answer matched both held-out wrappers at 10x in all three
+seeds. It already matched both at 0x in seeds 22 and 33. Novel-answer
+NLL fell in all three seeds. The gate failed to distinguish the known
+chatter from the new important fact, even though the model could score
+well on the new fact after wake training.
+
+| Seed | Unchanged % at 10x | Revised % at 10x | Familiar chatter % at 10x | Novel % at 0x → 10x | Novel NLL at 0x → 10x |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 11 | 56.25 | 37.50 | 30.00 | 0.00 → 100.00 | 3.0618 → 0.0026 |
+| 22 | 53.13 | 43.75 | 46.67 | 100.00 → 100.00 | 0.4075 → 0.2117 |
+| 33 | 28.13 | 62.50 | 66.67 | 100.00 → 100.00 | 0.4756 → 0.1900 |
+
+## Per-seed curves for the original arms
 
 Optimizer step includes shared warmup and focus. The training and evaluation columns give the components of arm wall time.
 
@@ -240,4 +350,5 @@ Optimizer step includes shared warmup and focus. The training and evaluation col
 | 22 | 1296 | 3.937 | 2592 | 8.312 | 1.136 | 700.827 |
 | 33 | 1296 | 3.966 | 2592 | 8.357 | 1.094 | 702.610 |
 
-The full suite passed with `87 passed in 295.29s (0:04:55)`.
+The original full suite passed 87 tests. After adding the matched and
+stress arms, the full suite reported `89 passed in 1000.86s (0:16:40)`.
