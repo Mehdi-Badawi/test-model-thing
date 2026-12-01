@@ -143,6 +143,8 @@ The benchmark emits one JSON object per seed. Every arm gets 64 slow updates aft
 
 CE Replay and Sleep Uniform KL both use all their scheduled updates for the same mixed reservoir and replay order. FormatControl spends those updates on the captured prior stream. Prior buffer bytes count the retained token and logit tensor payload at the prior-to-new boundary. Anchor bytes count the frozen slow weights for LwF and the reference weights plus diagonal Fisher for EWC. These figures describe payloads. Wall time covers arm-specific preparation, wake, and slow updates. It excludes shared pretraining, model cloning, and scoring.
 
+The [LwF sleep replay report](docs/lwf-sleep-pareto.md) contains the seed-separated balance sweep, the held-out replay comparison, and the four-night drift probe.
+
 ## Contributing
 
 There aren't really that many rules to contributing here! Just be nice, abide by the GitHub community guidelines, and don't go _too_ off topic. I try to be as welcoming as possible, in the spirit of open source.
