@@ -21,21 +21,23 @@ def train_data(tmp_path):
 def training_clock(monkeypatch):
     now = 0.0
     monkeypatch.setattr(budget, 'time', SimpleNamespace(perf_counter = lambda: now))
-    original = Model.train_step
+    def timed(original):
+        def advance(self, *args, **kwargs):
+            nonlocal now
+            now += 0.4
+            return original(self, *args, **kwargs)
+        return advance
 
-    def advance(self, *args, **kwargs):
-        nonlocal now
-        now += 0.4
-        return original(self, *args, **kwargs)
-
-    monkeypatch.setattr(Model, 'train_step', advance)
+    monkeypatch.setattr(Model, 'train_step', timed(Model.train_step))
+    monkeypatch.setattr(Model, 'train_window', timed(Model.train_window))
 
 
 @pytest.mark.parametrize('updates,expected,reason', [(None, 3, 'wall_clock_seconds'), (2, 2, 'updates')])
-def test_training_run_stops_at_first_limit(tmp_path, train_data, training_clock, model_settings, updates, expected, reason):
+@pytest.mark.parametrize('size', [1, 2])
+def test_training_run_stops_at_first_limit(tmp_path, train_data, training_clock, model_settings, updates, expected, reason, size):
     run = runtime.TrainingRun(
         tmp_path / 'model.safetensors', train_data, train_data, model_settings, None, 11, updates,
-        (100, 100, 100, 100), ('A', 11, 4), max_bytes = 32, wall_clock_seconds = 1,
+        (100, 100, 100, 100), ('A', 11, 4), max_bytes = 32, wall_clock_seconds = 1, batch_size = size, seq_len = size,
     )
     run.run()
     manifest = checkpoint.read_json(run.manifest_dir / 'manifest.json')

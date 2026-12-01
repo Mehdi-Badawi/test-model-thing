@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from itertools import cycle
 import math
 import random
+import time
 from typing import Any, Iterable, Sequence
 
 import mlx.core as mx
@@ -172,58 +173,72 @@ def evaluate(model: Model, corpus: Corpus, adapter: DecoderAdapter | None = None
     return scores, margins['updated']
 
 
+def restore_training(model: Model, params, optimizer_state) -> None:
+    model.update(params)
+    model.optimizer = type(model.optimizer)(model.config, model.aux)
+    # MLX replaces array leaves on update. Copy the mutable containers.
+    model.optimizer.opt.state = tree_map(lambda value: value, optimizer_state)
+
+
+def arm_result(training, before, before_margins, after, after_margins) -> dict[str, Any]:
+    old_preferred = sum(margin < 0 for margin in before_margins)
+    reversed_facts = sum(old < 0 < new for old, new in zip(before_margins, after_margins))
+    return {
+        'training': training,
+        'after': after,
+        'forgetting_delta': after['unchanged_bpb'] - before['unchanged_bpb'],
+        'acquisition_delta': after['new_bpb'] - before['new_bpb'],
+        'obsolete_preferred_before': old_preferred,
+        'obsolete_reversed': reversed_facts,
+        'obsolete_reversal_rate': reversed_facts / old_preferred if old_preferred else None,
+    }
+
+
+def train_arm(
+    model: Model, corpus: Corpus, arm: str, seed: int, rank: int, updates: int | None,
+    wall_clock_seconds: float | None = None, *, measure_time: bool = False,
+) -> tuple[dict[str, Any], DecoderAdapter | None]:
+    start = time.perf_counter()
+    adapter = None
+    documents = [(doc, False) for doc in corpus.shift]
+    if arm == 'R2':
+        documents = [
+            item for shift, prior in zip(corpus.shift, corpus.base, strict = True)
+            for item in ((shift, False), (prior, True))
+        ]
+    elif arm == 'R3':
+        adapter = DecoderAdapter(model, rank, seed)
+    elif arm == 'FormatControl':
+        documents = [(doc, False) for doc in corpus.control]
+    trainable = model.count() if adapter is None else sum(value.size for value in adapter.parameters().values())
+    training = train_stream(model, documents, updates, wall_clock_seconds, adapter)
+    if measure_time: training['elapsed_seconds'] = time.perf_counter() - start
+    return {**training, 'trainable_parameters': trainable}, adapter
+
+
 def run_seed(
     model: Model, seed: int, warmup_updates: int, updates: int | None,
     wall_clock_seconds: float | None, rank: int,
 ) -> dict[str, Any]:
     corpus = make_corpus(seed)
-    params_count = model.count()
     if warmup_updates:
         train_stream(model, ((doc, False) for doc in corpus.base), warmup_updates)
 
     params = model.parameters()
     optimizer_state = model.optimizer.opt.state
     before, before_margins = evaluate(model, corpus)
-    old_preferred = sum(margin < 0 for margin in before_margins)
     arms = {}
     for arm in ARMS:
-        adapter = None
-        trainable = 0
         if arm == 'R0':
-            training = {'updates': 0, 'replay_updates': 0, 'stop_reason': 'frozen'}
+            training = {'updates': 0, 'replay_updates': 0, 'stop_reason': 'frozen', 'trainable_parameters': 0}
             if wall_clock_seconds is not None: training['elapsed_seconds'] = 0.0
             after, after_margins = before.copy(), before_margins
         else:
-            model.update(params)
-            model.optimizer = type(model.optimizer)(model.config, model.aux)
-            # MLX optimizer updates replace array leaves. Copy the mutable tree containers.
-            model.optimizer.opt.state = tree_map(lambda value: value, optimizer_state)
-            documents = [(doc, False) for doc in corpus.shift]
-            if arm == 'R2':
-                documents = [
-                    item for shift, prior in zip(corpus.shift, corpus.base)
-                    for item in ((shift, False), (prior, True))
-                ]
-            elif arm == 'R3':
-                adapter = DecoderAdapter(model, rank, seed)
-            elif arm == 'FormatControl':
-                documents = [(doc, False) for doc in corpus.control]
-            trainable = params_count if adapter is None else sum(
-                value.size for value in adapter.parameters().values()
-            )
-            training = train_stream(model, documents, updates, wall_clock_seconds, adapter)
+            restore_training(model, params, optimizer_state)
+            training, adapter = train_arm(model, corpus, arm, seed, rank, updates, wall_clock_seconds)
             after, after_margins = evaluate(model, corpus, adapter)
 
-        reversed_facts = sum(old < 0 < new for old, new in zip(before_margins, after_margins))
-        arms[arm] = {
-            'training': {**training, 'trainable_parameters': trainable},
-            'after': after,
-            'forgetting_delta': after['unchanged_bpb'] - before['unchanged_bpb'],
-            'acquisition_delta': after['new_bpb'] - before['new_bpb'],
-            'obsolete_preferred_before': old_preferred,
-            'obsolete_reversed': reversed_facts,
-            'obsolete_reversal_rate': reversed_facts / old_preferred if old_preferred else None,
-        }
+        arms[arm] = arm_result(training, before, before_margins, after, after_margins)
     return {'seed': seed, 'before': before, 'arms': arms}
 
 

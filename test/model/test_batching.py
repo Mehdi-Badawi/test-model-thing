@@ -25,9 +25,10 @@ def capture_gradients(monkeypatch, model, *, update=True):
     return captured
 
 
-def test_single_token_window_is_exact(monkeypatch, model_init, model_snapshot):
-    scalar = model_init({'layers': 2})
-    windowed = model_init({'layers': 2, 'batch_size': 1, 'seq_len': 1})
+@pytest.mark.parametrize('block_name', ['tmt0', 'tmt1'])
+def test_single_token_window_is_exact(monkeypatch, model_init, model_snapshot, block_name):
+    scalar = model_init({'layers': 2, 'block': block_name})
+    windowed = model_init({'layers': 2, 'block': block_name, 'batch_size': 1, 'seq_len': 1})
     scalar_grads = capture_gradients(monkeypatch, scalar)
     window_grads = capture_gradients(monkeypatch, windowed)
 
@@ -48,8 +49,9 @@ def test_single_token_window_is_exact(monkeypatch, model_init, model_snapshot):
 
 @pytest.mark.parametrize('batch_size', [1, 3])
 @pytest.mark.parametrize('loss', ['ceonly', 'tmt0'])
-def test_window_gradients_match_full_recurrence(monkeypatch, model_init, batch_size, loss):
-    settings = {'layers': 2, 'loss': loss, 'batch_size': batch_size, 'seq_len': 3}
+@pytest.mark.parametrize('block_name', ['tmt0', 'tmt1'])
+def test_window_gradients_match_full_recurrence(monkeypatch, model_init, batch_size, loss, block_name):
+    settings = {'layers': 2, 'loss': loss, 'batch_size': batch_size, 'seq_len': 3, 'block': block_name}
     model = model_init(settings)
     reference = model_init(settings)
     gradients = capture_gradients(monkeypatch, model, update=False)
@@ -73,7 +75,12 @@ def test_window_gradients_match_full_recurrence(monkeypatch, model_init, batch_s
             for position, token in enumerate(history + tokens):
                 x = enc = reference.encoder(mx.array(token))
                 for index, block in enumerate(reference.blocks):
-                    states[index] = mx.sigmoid(block.decay) * states[index] + enc
+                    if block_name == 'tmt1':
+                        retention = mx.sigmoid(block.decay + block.retention_weight * enc)
+                        write = mx.sigmoid(block.write_bias + block.write_weight * enc)
+                        states[index] = retention * states[index] + write * enc
+                    else:
+                        states[index] = mx.sigmoid(block.decay) * states[index] + enc
                     x = x + block.silu(block.weights(block.norm(states[index])))
                 if position < len(history):
                     continue
@@ -99,18 +106,32 @@ def test_window_gradients_match_full_recurrence(monkeypatch, model_init, batch_s
 
     for block in model.blocks:
         decay = mx.sigmoid(block.decay)
-        state, decaytrace = [], []
+        expected_fields = {field: [] for field in block.batchfields}
         pairs, rows = [], []
         for lane, (history, tokens, reset) in enumerate(zip(past, current, resets)):
-            previous = trace = mx.zeros_like(decay)
+            previous = mx.zeros_like(decay)
+            traces = {field: mx.zeros_like(decay) for field in block.batchfields if field != 'states'}
             compact = {}
             for token in ([] if reset else history) + tokens:
-                trace = decay * trace + decay * (1.0 - decay) * previous
-                previous = decay * previous + model.encoder(mx.array(token))
-                compact = {key: decay * value for key, value in compact.items()}
-                compact[token] = compact.get(token, mx.zeros_like(decay)) + 1.0
-            state.append(previous)
-            decaytrace.append(trace)
+                enc = model.encoder(mx.array(token))
+                if block_name == 'tmt1':
+                    retention = mx.sigmoid(block.decay + block.retention_weight * enc)
+                    write = mx.sigmoid(block.write_bias + block.write_weight * enc)
+                    dr = retention * (1.0 - retention) * previous
+                    dw = write * (1.0 - write) * enc
+                    local = (dr, dr * enc, dw, dw * enc)
+                    enc_derivative = write + dr * block.retention_weight + dw * block.write_weight
+                else:
+                    retention, write = decay, 1.0
+                    local = (retention * (1.0 - retention) * previous,)
+                    enc_derivative = 1.0
+                traces = {field: retention * value + additional
+                          for (field, value), additional in zip(traces.items(), local, strict=True)}
+                previous = retention * previous + write * enc
+                compact = {key: retention * value for key, value in compact.items()}
+                compact[token] = compact.get(token, mx.zeros_like(decay)) + enc_derivative
+            for field, value in {'states': previous, **traces}.items():
+                expected_fields[field].append(value)
             pairs.extend((lane, token) for token in compact)
             rows.extend(compact.values())
 
@@ -119,7 +140,7 @@ def test_window_gradients_match_full_recurrence(monkeypatch, model_init, batch_s
         assert set(actual_keys) == set(pairs)
         for key, row in zip(pairs, rows):
             assert mx.allclose(block.embedrows[actual_keys.index(key)], row, atol=2e-6).item()
-        for name, expected in [('states', state), ('decaytrace', decaytrace)]:
+        for name, expected in expected_fields.items():
             expected = mx.stack(expected) if batch_size > 1 else expected[0]
             assert mx.allclose(getattr(block, name), expected, atol=2e-6).item()
 

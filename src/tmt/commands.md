@@ -14,7 +14,7 @@ Command manual is WIP.
 
 Use `--updates N` for a fixed number of optimizer updates or `--wall-clock-seconds S` for an elapsed training budget. With both flags, training stops at the first limit reached. With neither flag, the default is 10,000 updates.
 
-The timer starts at the training loop and includes data reads, tokenization, and periodic reporting. Model setup and final evaluation and checkpointing are outside the budget. The loop checks the deadline between updates, so an update or periodic report in flight may finish after the deadline. A timed run records its requested budget, completed updates, elapsed training seconds, and stop reason in the manifest.
+The timer starts at the training loop and includes data reads, tokenization, and periodic reporting. Model setup, final sleep consolidation (when configured), evaluation, and checkpointing are outside the budget. The loop checks the deadline between updates, so an update or periodic report in flight may finish after the deadline. A timed run records its requested budget, completed updates, elapsed training seconds, and stop reason in the manifest.
 
 Use `--batch-size B --seq-len T` for up to `B * T` tokens per optimizer update. Both values are positive integers and default to 1. A model JSON can set them under `custom` as `batch_size` and `seq_len`. Resume uses the saved settings unless a flag overrides them.
 
@@ -25,6 +25,8 @@ Each lane reads one document at a time, in seeded file order. A window takes up 
 Let `r = sigmoid(decay)` and `s` be a lane's state. Each real token updates the state to `r * s + embedding[token]`. Its decay eligibility becomes `r * decaytrace + r * (1 - r) * s`, using the previous state. The embedding eligibility for each observed token is multiplied by `r`, then the current token's row receives `+1`. Padding leaves state and eligibility unchanged.
 
 Weights are fixed for the duration of a window. Autodiff follows the recurrence within that window, including the current token's direct embedding gradient. A probe at the initial state multiplies the incoming decay and embedding eligibility to account for history before the window. The block commits the final valid state and updated traces for the next window, with a sparse row per observed lane/token pair. The `(1, 1)` configuration uses the original scalar update.
+
+TMT1 follows the same window and reset semantics. Its retention and write gates vary by token, so each trace contribution is weighted by the retention gates at subsequent valid positions in that lane. The probe carries all four gate eligibilities and the sparse embedding eligibility across windows. Wake/sleep training uses `(1, 1)` because it records one observed target and context per arrival.
 
 Version 2 checkpoints store the parameters and optimizer state with the existing single-lane runtime tensor layout. A batched save writes lane zero's runtime fields. Evaluation, generation, and CoLA use fresh scalar state. Resume starts a fresh document pass and can use a different window shape.
 
@@ -70,6 +72,18 @@ Fixed-budget runs default to 1,024 updates per active arm. Time-only runs let ea
 The JSON report contains per-seed `before` scores and each arm's `after` scores, budget usage, and trainable parameter count. It also includes cross-seed means and sample standard deviations. Each partition reports held-out bits per byte (BPB), mean target-span negative log-likelihood (NLL) in nats, mean forced-choice margin, and recall. For scoring, prompt, value (with its leading space), and punctuation are tokenized separately to give target spans exact boundaries in BPE. BPB excludes the first token, which has no left context. A positive margin means the correct value has lower NLL than the alternative. For updated facts, the alternative is the obsolete value. Ties count as misses.
 
 `forgetting_delta` is unchanged BPB after minus before. `acquisition_delta` is new BPB after minus before. The obsolete reversal rate counts updated facts that strictly preferred the old value before and strictly prefer the new value after, divided by the number that preferred the old value before. It is `null` when there were no such facts. Compare R1 with FormatControl to see how much the factual scores move when template, target frequencies, and update budget are held fixed while the subject–value associations differ.
+
+### Wave 3 comparison matrix
+
+```bash
+PYTHONPATH=./src python -m tmt.runtime.cl_matrix --json cl-matrix.json
+```
+
+The module prints a Markdown comparison and optionally saves the per-seed measurements and aggregates as JSON. It defaults to seeds `11 22 33`, 1,824 prior-stream warmup updates per architecture, and 912 optimizer updates per active arm. The frozen R0 reference uses zero optimizer updates. Both architectures use the same byte corpus, TMT0 loss, `dim=64`, `layers=2`, `spread=16`, learning rate `0.002`, and `(B, T) = (1, 1)`. Each arm starts from its architecture's warmup weights and optimizer state. The optional `--seeds`, `--warmup-updates`, and `--updates` flags support shorter runs. The update budget must be a positive multiple of 38 so R2 uses equally many old and shift updates.
+
+FormatControl Δ BPB subtracts the paired control's forgetting Δ from the arm's forgetting Δ on each seed. Online arms use the same architecture's old-stream-only control. Each sleep arm has a prior-reservoir control with the same wake history and sleep update budget. Sleep scores use the consolidated weights after the fast decoder residual is cleared.
+
+Arm timing includes synchronized post-warmup adaptation and excludes held-out evaluation and shared warmup. For each sleep arm this includes 304 prior wake arrivals, one shift wake arrival per budgeted update, and the slow optimizer steps. The parameter column counts weights updated by the optimizer. Each sleep arm also adapts a temporary 16,448-parameter fast decoder during wake. The JSON records both counts and the wake and sleep timings. The Markdown reports sample standard deviations and marks any reversal rate with fewer contributing seeds.
 
 ## generate
 

@@ -11,8 +11,9 @@ from tmt.runtime import benchmark, checkpoint, runtime
 from tmt.util.validation import ValidationError
 
 
-def test_batched_checkpoint_loads_scalar(tmp_path, model_init, model_snapshot):
-    model = model_init({'batch_size': 3, 'seq_len': 2, 'layers': 2})
+@pytest.mark.parametrize('block_name', ['tmt0', 'tmt1'])
+def test_batched_checkpoint_loads_scalar(tmp_path, model_init, model_snapshot, block_name):
+    model = model_init({'batch_size': 3, 'seq_len': 2, 'layers': 2, 'block': block_name})
     model.train_window([[65, 66], [65, 67], [68]], [[66, 256], [67, 256], [256]])
     before = model_snapshot(model)
     path = tmp_path / 'batched.safetensors'
@@ -24,8 +25,8 @@ def test_batched_checkpoint_loads_scalar(tmp_path, model_init, model_snapshot):
     assert 'batch_size' not in scalar_config and 'seq_len' not in scalar_config
     assert model_snapshot(loaded) == model_snapshot(scalar)
     for block, restored in zip(model.blocks, scalar.blocks):
-        assert mx.array_equal(restored.states, block.states[0]).item()
-        assert mx.array_equal(restored.decaytrace, block.decaytrace[0]).item()
+        for field in block.batchfields:
+            assert mx.array_equal(getattr(restored, field), getattr(block, field)[0]).item()
         assert restored.embedids.tolist() == [65, 66]
         assert mx.array_equal(restored.embedrows, block.embedrows[:2]).item()
     for key, value in model_snapshot(scalar).items():
@@ -40,7 +41,8 @@ def test_batched_checkpoint_loads_scalar(tmp_path, model_init, model_snapshot):
     assert benchmark.cola_rollout(loaded, b'ABC').shape == (4,)
 
 
-def test_windowed_run_counts_targets_and_restores_live_lanes(tmp_path, model_settings, monkeypatch):
+@pytest.mark.parametrize('block_name', ['tmt0', 'tmt1'])
+def test_windowed_run_counts_targets_and_restores_live_lanes(tmp_path, model_settings, monkeypatch, block_name):
     train = tmp_path / 'train'
     train.mkdir()
     for index, document in enumerate((b'ABCDE', b'F', b'GHI')):
@@ -50,7 +52,7 @@ def test_windowed_run_counts_targets_and_restores_live_lanes(tmp_path, model_set
 
     run = runtime.TrainingRun(
         tmp_path / 'candidate.safetensors', str(train / '*'), str(evaluation),
-        model_settings, None, 11, 3, (1, 1, 1, 1), ('A', 1, 1), batch_size=2, seq_len=2,
+        {**model_settings, 'block': block_name}, None, 11, 3, (1, 1, 1, 1), ('A', 1, 1), batch_size=2, seq_len=2,
     )
     run.files.paths.sort()
     calls = []
