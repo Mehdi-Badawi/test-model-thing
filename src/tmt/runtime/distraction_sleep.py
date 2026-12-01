@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from itertools import zip_longest
+import json
 from random import Random
 
 import mlx.core as mx
@@ -111,6 +112,18 @@ class SleepPlan:
     wake_focus: tuple[Record, ...]
 
 
+def schedule_bytes(plan: SleepPlan, incoming: tuple[Record, ...], training_record) -> bytes:
+    """Serialize selected arrivals and optimizer inputs in schedule order."""
+    encoded = [
+        plan.admitted, plan.wake, plan.recent,
+        [record.tokens for record in plan.wake_focus],
+        [training_record(incoming[i]).tokens for i in plan.wake],
+        [record.tokens for record in plan.focus],
+        [training_record(incoming[i]).tokens for i in plan.recent],
+    ]
+    return json.dumps(encoded, separators=(',', ':')).encode('ascii')
+
+
 class SleepConsolidation:
     def __init__(
         self, teacher: FocusTeacher, focus: tuple[Record, ...], seed: int, *, gated: bool, gate_wake: bool = False,
@@ -152,6 +165,10 @@ class SleepConsolidation:
     def train_cycle(self, model: Model, incoming: tuple[Record, ...]) -> tuple[SleepPlan, int, int]:
         plan = self.plan(incoming)
         return plan, self.train_wake(model, incoming, plan), self.train_sleep(model, incoming, plan)
+
+    @staticmethod
+    def training_record(record: Record) -> Record:
+        return record
 
     def train_wake(self, model: Model, incoming: tuple[Record, ...], plan: SleepPlan) -> int:
         wake_updates = sum(train_record(model, focus) for focus in plan.wake_focus)

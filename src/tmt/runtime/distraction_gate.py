@@ -55,26 +55,32 @@ class PairRecurrence:
 
     def __init__(self, settings: PairRecurrenceSettings):
         self.settings = settings
-        self.arrivals: deque[Pair] = deque()
+        self.arrivals: deque[Pair | None] = deque()
         self.prompts: Counter[Prompt] = Counter()
         self.pairs: Counter[Pair] = Counter()
 
     def observe(self, pair: Pair) -> bool:
+        self.advance(pair)
+        return (
+            self.pairs[pair] >= self.settings.pair_minimum
+            and self.pairs[pair] >= self.settings.pair_share * self.prompts[pair[0]]
+        )
+
+    def advance(self, pair: Pair | None) -> None:
         self.arrivals.append(pair)
-        self.prompts[pair[0]] += 1
-        self.pairs[pair] += 1
+        if pair is not None:
+            self.prompts[pair[0]] += 1
+            self.pairs[pair] += 1
         if len(self.arrivals) > self.settings.window_arrivals:
             old = self.arrivals.popleft()
+            if old is None:
+                return
             self.pairs[old] -= 1
             self.prompts[old[0]] -= 1
             if not self.pairs[old]:
                 del self.pairs[old]
             if not self.prompts[old[0]]:
                 del self.prompts[old[0]]
-        return (
-            self.pairs[pair] >= self.settings.pair_minimum
-            and self.pairs[pair] >= self.settings.pair_share * self.prompts[pair[0]]
-        )
 
 
 class RecurrenceGate(PairRecurrence):

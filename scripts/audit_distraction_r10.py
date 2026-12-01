@@ -13,7 +13,7 @@ from random import Random
 from tmt.runtime.distraction_benchmark import DEFAULT_FOCUS_EPOCHS, DEFAULT_WARMUP_EPOCHS
 from tmt.runtime.distraction_content import AssertionCodec, ContentSleep, R10_SETTINGS
 from tmt.runtime.distraction_data import make_content_stress_corpus, make_corpus
-from tmt.runtime.distraction_sleep import CYCLE_RECORDS
+from tmt.runtime.distraction_sleep import CYCLE_RECORDS, schedule_bytes
 
 
 REGIMES = ('standard', 'hard-adversarial', 'mixed', 'paraphrase', 'persistent')
@@ -28,6 +28,10 @@ def corpus_for(seed, regime):
 
 def schedule_trace(corpus, seed, settings=R10_SETTINGS):
     scheduler = ContentSleep(None, corpus.focus, seed, AssertionCodec(corpus.tokenizer), settings)
+    return trace_scheduler(corpus, scheduler)
+
+
+def trace_scheduler(corpus, scheduler):
     digest = sha256()
     arrivals, used, admits = Counter(), Counter(), Counter()
     checkpoints = {}
@@ -35,14 +39,7 @@ def schedule_trace(corpus, seed, settings=R10_SETTINGS):
         slots = corpus.stream[start:start + CYCLE_RECORDS]
         records = tuple(slot.incoming for slot in slots)
         plan = scheduler.plan(records)
-        encoded = [
-            plan.admitted, plan.wake, plan.recent,
-            [item.tokens for item in plan.wake_focus],
-            [scheduler.training_record(records[i]).tokens for i in plan.wake],
-            [item.tokens for item in plan.focus],
-            [scheduler.training_record(records[i]).tokens for i in plan.recent],
-        ]
-        digest.update(json.dumps(encoded, separators=(',', ':')).encode('ascii'))
+        digest.update(schedule_bytes(plan, records, scheduler.training_record))
         arrivals.update(slot.partition for slot in slots)
         used.update(slots[i].partition for i in set(plan.wake).union(plan.recent))
         admits.update(slots[i].partition for i in plan.admitted)

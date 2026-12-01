@@ -244,7 +244,7 @@ BENCHMARK: Arguments = {
 
 DISTRACTION_BENCHMARK: Arguments = {
     '--seeds': {'type': int, 'nargs': '+', 'help': 'distinct seeds; default: 11 22 33'},
-    '--arms': {'nargs': '+', 'help': 'select distinct arms, including opt-in R8, R9 and R10'},
+    '--arms': {'nargs': '+', 'help': 'select distinct arms, including opt-in R8, R9, R10 and R10-stable'},
     '--matched-syntax': {'action': 'store_true', 'help': 'use the revision wrapper for incoming chatter'},
     '--adversarial': {'action': 'store_true', 'default': None, 'help': 'use the hard adversarial stream and comparison arms'},
     '--mixed': {'action': 'store_true', 'default': None, 'help': 'combine repeated and competing chatter with two fact exposure rates'},

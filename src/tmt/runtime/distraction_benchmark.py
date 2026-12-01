@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
+from hashlib import sha256
 from math import exp, inf, isfinite
 from statistics import mean, stdev
 from time import perf_counter
@@ -11,10 +12,12 @@ from typing import Any
 import mlx.core as mx
 from mlx.utils import tree_map
 
-from tmt.model.model import Model
+from tmt.model.model import Model, Optimizer
 from tmt.model.tokenizers import BPE
 from tmt.runtime import checkpoint
-from tmt.runtime.distraction_content import AssertionCodec, ContentSleep, R10_SETTINGS
+from tmt.runtime.distraction_content import (
+    AssertionCodec, ContentSleep, R10_SETTINGS, STABLE_CONTENT_SETTINGS, StableContentSettings,
+)
 from tmt.runtime.distraction_data import (
     ADVERSARIAL_BUDGETS, ARRIVAL_PARTITIONS, BUDGETS, MIXED_PARTITIONS, PROBE_TEMPLATES,
     Corpus, Fact, Record, Slot, make_content_stress_corpus, make_corpus,
@@ -22,7 +25,7 @@ from tmt.runtime.distraction_data import (
 from tmt.runtime.distraction_gate import R8_SETTINGS, R9_SETTINGS, RecurrenceSleep, UnifiedSleep
 from tmt.runtime.distraction_sleep import (
     CYCLE_RECORDS, ELASTIC_STRENGTH, KL_WEIGHT, RECENT_REPLAYS, SLEEP_ARMS, WAKE_RECORDS,
-    ElasticOptimizer, FocusTeacher, SleepConsolidation, SleepPlan, WeightedCE, train_record,
+    ElasticOptimizer, FocusTeacher, SleepConsolidation, SleepPlan, WeightedCE, schedule_bytes, train_record,
 )
 from tmt.util import validation
 
@@ -42,6 +45,7 @@ UNIFIED_ARMS = {
 }
 CONTENT_MATRIX_ARMS = ('R10', 'R8', 'R9', 'R7', 'R2', 'R1', 'R0', 'FormatControl')
 CONTENT_ARMS = {
+    'R10-stable': STABLE_CONTENT_SETTINGS,
     'R10': R10_SETTINGS,
     'R10-matched-schedule': replace(R10_SETTINGS, wake_limit=WAKE_RECORDS, recent_limit=RECENT_REPLAYS),
     'R10-raw-training': R10_SETTINGS,
@@ -285,12 +289,16 @@ def run_seed(
     *, arms: tuple[str, ...] = ARMS, matched_syntax: bool = False,
     adversarial: bool = False, mixed: bool = False, budgets: tuple[int, ...] = BUDGETS,
     content_stress: str | None = None,
+    stream_transform: Callable[[Corpus], Corpus] | None = None,
+    trace_schedule: bool = False,
 ) -> dict:
     started = perf_counter()
     corpus = (
         make_content_stress_corpus(seed, focus_epochs, warmup_epochs, content_stress) if content_stress else
         make_corpus(seed, focus_epochs, warmup_epochs, matched_syntax=matched_syntax, adversarial=adversarial, mixed=mixed)
     )
+    if stream_transform is not None:
+        corpus = stream_transform(corpus)
     model = new_model(corpus.tokenizer, seed)
     phases = {}
     for phase, records in (('warmup', corpus.warmup), ('focus', corpus.focus)):
@@ -321,9 +329,15 @@ def run_seed(
     for arm in arms:
         if arm != 'R0':
             model = new_model(corpus.tokenizer, seed)
+            settings = CONTENT_ARMS.get(arm)
+            if isinstance(settings, StableContentSettings) and settings.stream_lr_scale != 1.0:
+                start, end, peak = model.config['lr']
+                config = {**model.config, 'lr': (start, end, peak * settings.stream_lr_scale)}
+                model.optimizer = Optimizer(config, model.aux)
             state.restore(model)
         sleep = None
         audit = SleepAudit(partitions) if arm in (*SLEEP_ARMS, 'R8', *UNIFIED_ARMS, *CONTENT_ARMS) else None
+        schedule = sha256() if trace_schedule and (arm in CONTENT_ARMS or arm == 'FirstToken') else None
         updates = 0
         partition_counts = dict.fromkeys(('neutral', 'replay', *partitions), 0)
         used = dict.fromkeys(partitions, 0)
@@ -366,7 +380,10 @@ def run_seed(
                             )
                     for index in range(previous, end, CYCLE_RECORDS):
                         slots = corpus.stream[index:min(index + CYCLE_RECORDS, end)]
-                        plan, wake_steps, sleep_steps = sleep.train_cycle(model, tuple(slot.incoming for slot in slots))
+                        incoming = tuple(slot.incoming for slot in slots)
+                        plan, wake_steps, sleep_steps = sleep.train_cycle(model, incoming)
+                        if schedule is not None:
+                            schedule.update(schedule_bytes(plan, incoming, sleep.training_record))
                         updates += wake_steps + sleep_steps
                         audit.add(slots, plan, wake_steps, sleep_steps)
                         for selected in (*plan.wake, *plan.recent):
@@ -413,6 +430,8 @@ def run_seed(
             })
             if audit is not None:
                 rows[-1]['sleep'] = audit.report(sleep.threshold if sleep is not None else None)
+                if schedule is not None:
+                    rows[-1]['sleep']['schedule_and_training_input_sha256'] = schedule.hexdigest()
                 if arm in UNIFIED_ARMS:
                     rows[-1]['sleep']['prefix_threshold_nats'] = sleep.prefix_threshold if sleep is not None else None
             previous = end
