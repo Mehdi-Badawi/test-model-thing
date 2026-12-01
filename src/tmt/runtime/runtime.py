@@ -333,11 +333,11 @@ class TrainingRun:
                 inputs = (data[index], target, end)
                 if memory is None:
                     loss, _ = self.model.train_step(inputs, components)
-                    name = self.model.loss.nll
+                    nll_name = self.model.loss.nll
                 else:
                     loss, _ = memory.wake_step(self.model, inputs, tuple(prefix), components)
                     prefix.append(data[index])
-                    name = 'wake_ce'
+                    nll_name = 'wake_ce'
 
                 self.completed += 1
 
@@ -348,8 +348,8 @@ class TrainingRun:
                     total = self.loss_components.get(name, 0.0)
                     self.loss_components[name] = total + value
 
-                if name is not None and target != 256 and name in components:
-                    self.nll_sum += components[name]
+                if nll_name is not None and target != 256 and nll_name in components:
+                    self.nll_sum += components[nll_name]
                     self.nll_bytes += len(self.model.tokenizer.decode(target))
 
                 self.check_intervals()

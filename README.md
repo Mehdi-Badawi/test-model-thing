@@ -107,6 +107,8 @@ Add the following entry under `custom` in the model config to enable consolidati
     "sleep_steps": 64,
     "teacher_weight": 1.0,
     "anchor_weight": 1.0,
+    "anchor_mode": "uniform",
+    "anchor_temperature": 1.0,
     "seed": 11
   }
 }
@@ -114,9 +116,11 @@ Add the following entry under `custom` in the model config to enable consolidati
 
 During wake, each observed next token updates a fast residual on the decoder. The reservoir keeps up to `capacity` bounded token contexts, their targets, and FP16 logits from before and after the fast update. At the end of the run, sleep takes `sleep_steps` slow optimizer steps on shuffled replay. Each step uses the configured model loss plus KL penalties against the adapted teacher and the arrival prediction. Sleep then clears the residual and records its metrics in `sleep.jsonl`. Checkpoints carry the reservoir and any active residual across sessions.
 
+Set `anchor_mode` to `"surprise_gated"` to multiply the arrival KL by `P_arrival(target) ** (1 / anchor_temperature)`. More surprising targets receive a weaker anchor. The default `"uniform"` uses the full anchor weight for every episode. The reported `anchor_kl` includes the per-episode gate and excludes the global `anchor_weight`.
+
 For test-time adaptation from Python, call `model.consolidation.wake_step(model, (token, observed_target, end), prefix)`. Ordinary inference uses the residual when enabled. Pass `fast=False` to `model.step` to score slow weights directly. Replayed prefixes reconstruct recurrent state with gradients detached at the scored token's context boundary.
 
-Capture `control = model.consolidation.format_control()` before a new session to run the prior-stream ablation. On that control arm, call `model.consolidation.sleep(model, control=control)` after wake to use the same step budget and loss on prior clauses. The synthetic comparison tests three seeds and scores factual labels separately from punctuation probability.
+Capture `control = model.consolidation.format_control()` before a new session to run the prior-stream ablation. On that control arm, call `model.consolidation.sleep(model, control=control)` after wake to use the same step budget and loss on prior clauses. The synthetic comparison runs five arms and three seeds with 64 slow updates per arm. It tests both the original disjoint subjects and a scoped stream that reuses four subjects with reversed labels. It scores factual labels separately from punctuation probability.
 
 ```bash
 PYTHONPATH=./src pytest -q -s test/runtime/test_sleep_consolidation.py -k sequential_forgetting_comparison

@@ -26,15 +26,18 @@ class ConsolidationConfig:
     teacher_weight: float = 1.0
     anchor_weight: float = 1.0
     seed: int = 0
+    anchor_mode: str = 'uniform'
+    anchor_temperature: float = 1.0
 
     def __post_init__(self) -> None:
         for name in ('capacity', 'context_length', 'sleep_steps'):
             value = getattr(self, name)
             validation.require(type(value) is int and value > 0, f'{name} must be a positive integer')
-        for name in ('fast_lr', 'teacher_weight', 'anchor_weight'):
+        for name in ('fast_lr', 'teacher_weight', 'anchor_weight', 'anchor_temperature'):
             value = getattr(self, name)
             validation.finite(value, name)
             validation.positive(value, name)
+        validation.require(self.anchor_mode in ('uniform', 'surprise_gated'), 'invalid anchor_mode')
         validation.seed(self.seed, 'consolidation seed')
 
     @classmethod
@@ -91,7 +94,7 @@ class SleepReport:
     steps: int
     loss: float
     teacher_kl: float
-    anchor_kl: float
+    anchor_kl: float  # Includes novelty gating, before the global anchor weight.
 
 
 def replay_schedule(episodes: tuple[Episode, ...], steps: int, seed: int) -> Iterator[Episode]:
@@ -203,14 +206,23 @@ class Consolidation:
     def _distill(self, logits: mx.array, episode: Episode) -> dict[str, mx.array]:
         student = logits - mx.logsumexp(logits)
 
-        def kl(logits: mx.array) -> mx.array:
+        def log_probs(logits: mx.array) -> mx.array:
             logits = logits.astype(mx.float32)
-            teacher = logits - mx.logsumexp(logits)
+            return logits - mx.logsumexp(logits)
+
+        def kl(teacher: mx.array) -> mx.array:
             return mx.sum(mx.exp(teacher) * (teacher - student))
 
+        arrival = log_probs(episode.arrival)
+        anchor_weight = self.config.anchor_weight
+        if self.config.anchor_mode == 'surprise_gated':
+            # Surprise uses the pre-adaptation prediction stored with the episode.
+            temperature = max(self.config.anchor_temperature, mx.finfo(mx.float32).smallest_normal)
+            anchor_weight = anchor_weight * mx.exp(arrival[episode.target] / temperature)
+
         return {
-            'teacher_kl': self.config.teacher_weight * kl(episode.teacher),
-            'anchor_kl': self.config.anchor_weight * kl(episode.arrival),
+            'teacher_kl': self.config.teacher_weight * kl(log_probs(episode.teacher)),
+            'anchor_kl': anchor_weight * kl(arrival),
         }
 
     def checkpoint_tensors(self) -> dict[str, mx.array]:

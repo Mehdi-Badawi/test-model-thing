@@ -143,10 +143,11 @@ class Model(nn.Module):
             states.append(state)
             auxiliary.append(aux)
 
-        logits, stop = self.decoder(x)
         if fast and self.consolidation is not None:
-            logits = self.consolidation.predict(x, logits)
+            logits = self.consolidation.predict(x, self.decoder.decode(x))
             stop = mx.softmax(logits)[256:257]
+        else:
+            logits, stop = self.decoder(x)
         return (x, states, auxiliary), (logits, stop)
 
     def train_step(

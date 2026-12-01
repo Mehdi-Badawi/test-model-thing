@@ -8,7 +8,7 @@ import mlx.core as mx
 import pytest
 
 from tmt.runtime import checkpoint
-from tmt.runtime.consolidation import FormatControl, replay_schedule
+from tmt.runtime.consolidation import ConsolidationConfig, Episode, FormatControl, replay_schedule
 from tmt.runtime.runtime import TrainingRun
 from tmt.util.validation import ValidationError
 
@@ -105,6 +105,40 @@ def test_sleep_distills_into_slow_weights_and_clears_fast(memory_model, model_sn
     }
 
 
+@pytest.mark.parametrize('temperature', [0.5, 1.0, 2.0])
+def test_surprise_gate_weights_the_arrival_kl(memory_model, temperature):
+    default = memory_model(teacher_weight=0.5, anchor_weight=0.25).consolidation
+    uniform = memory_model(anchor_mode='uniform', teacher_weight=0.5, anchor_weight=0.25).consolidation
+    gated = memory_model(
+        anchor_mode='surprise_gated', anchor_temperature=temperature, teacher_weight=0.5, anchor_weight=0.25
+    ).consolidation
+    arrival = mx.array([0.0, -4.0], dtype=mx.float16)
+    teacher = mx.array([0.0, 2.0], dtype=mx.float16)
+    student = mx.array([1.0, 2.0])
+    prior_probs = mx.softmax(arrival.astype(mx.float32)).tolist()
+    student_probs = mx.softmax(student).tolist()
+    legacy_anchor = 0.25 * sum(p * math.log(p / q) for p, q in zip(prior_probs, student_probs))
+    for target, p in enumerate(prior_probs):
+        episode = Episode((0,), target, arrival, teacher)
+        legacy = {name: value.item() for name, value in default._distill(student, episode).items()}
+        explicit = {name: value.item() for name, value in uniform._distill(student, episode).items()}
+        actual = gated._distill(student, episode)
+        assert legacy == explicit
+        assert explicit['anchor_kl'] == pytest.approx(legacy_anchor)
+        assert actual['teacher_kl'].item() == explicit['teacher_kl']
+        assert actual['anchor_kl'].item() == pytest.approx(explicit['anchor_kl'] * p ** (1 / temperature))
+
+
+@pytest.mark.parametrize('options', [
+    {'anchor_mode': 'unknown'},
+    {'anchor_temperature': 0.0},
+    {'anchor_temperature': math.inf},
+])
+def test_invalid_anchor_config(options):
+    with pytest.raises(ValidationError, match='anchor'):
+        ConsolidationConfig(**options)
+
+
 def test_failed_sleep_restores_wake_and_optimizer_state(memory_model, model_snapshot, monkeypatch):
     model = memory_model()
     learn(model, (2, 3), 4)
@@ -129,14 +163,15 @@ def test_failed_sleep_restores_wake_and_optimizer_state(memory_model, model_snap
     assert model.consolidation.sleep(model).steps == 6
 
 
-def test_checkpoint_round_trip_resumes_reservoir(tmp_path, memory_model, model_init, model_snapshot):
+@pytest.mark.parametrize('options', [{}, {'anchor_mode': 'surprise_gated', 'anchor_temperature': 0.5}])
+def test_checkpoint_round_trip_resumes_reservoir(tmp_path, memory_model, model_init, model_snapshot, options):
     path = tmp_path / 'model.safetensors'
     plain = model_init()
     checkpoint.save(path, plain, plain.config, None)
     assert checkpoint.load(path)[0].consolidation is None
     assert not any(name.startswith('c.') for name in mx.load(path))
 
-    model = memory_model(seed=22)
+    model = memory_model(seed=22, **options)
     for batch in ([], [((token, 7), token + 1) for token in range(9)]):
         if batch: remember(model, batch)
         checkpoint.save(path, model, model.config, None)
@@ -153,12 +188,18 @@ def test_checkpoint_round_trip_resumes_reservoir(tmp_path, memory_model, model_i
     assert model_snapshot(loaded) == model_snapshot(model)
 
 
-def test_format_control_replays_only_prior_clauses(memory_model, monkeypatch):
-    model = memory_model()
+@pytest.mark.parametrize('anchor_mode', ['uniform', 'surprise_gated'])
+def test_format_control_replays_only_prior_clauses(memory_model, model_snapshot, monkeypatch, anchor_mode):
+    model = memory_model(anchor_mode=anchor_mode)
     memory = model.consolidation
     with pytest.raises(ValidationError, match='prior-stream'):
         memory.format_control()
     prior = [((1, token), token + 1) for token in (2, 3, 4, 5)]
+    reference = memory_model(anchor_mode=anchor_mode)
+    remember(reference, prior)
+    reference_memory = reference.consolidation
+    expected = reference_memory.sleep(reference, control=reference_memory.format_control())
+
     remember(model, prior)
     control = memory.format_control()
     assert isinstance(control, FormatControl)
@@ -178,6 +219,8 @@ def test_format_control_replays_only_prior_clauses(memory_model, monkeypatch):
     assert report.steps == len(calls) == memory.config.sleep_steps
     assert set(calls) == {(context[-1], target) for context, target in prior}
     assert mx.all(memory.checkpoint_tensors()['fast'] == 0).item()
+    assert report == expected
+    assert model_snapshot(model) == model_snapshot(reference)
 
 
 def test_training_run_sleeps_and_resumes(tmp_path, memory_model):
@@ -209,63 +252,80 @@ def clauses(subjects):
     return [(key, ord('0') + i % 2) for i, key in enumerate(subjects)]
 
 
-def stream(facts, epochs, seed):
+def stream(facts, epochs, seed, scope=b''):
     rng = random.Random(seed)
     examples = []
     for epoch in range(epochs):
         delimiter = b':='[epoch % 2]
         batch = []
         for key, answer in facts:
-            batch.extend([((delimiter, key), answer), ((delimiter, key, answer), ord('.'))])
+            prompt = (*scope, delimiter, key)
+            batch.extend([(prompt, answer), ((*prompt, answer), ord('.'))])
         rng.shuffle(batch)
         examples.extend(batch)
     return examples
 
 
-def fact_accuracy(model, facts):
+def fact_accuracy(model, facts, scope=b''):
     # Score content using a held-out prompt wrapper and a fixed two-label choice.
     outcomes = []
     for key, answer in facts:
         for delimiter in b':=':
-            scores = logits(model, (ord('['), delimiter, key))
+            scores = logits(model, (ord('['), *scope, delimiter, key))
             outcomes.append(scores[answer].item() > scores[ord('0') + ord('1') - answer].item())
     return sum(outcomes) / len(outcomes)
 
 
-def format_probability(model, facts):
+def format_probability(model, facts, scope=b''):
     return sum(
-        mx.softmax(logits(model, (ord(':'), key, answer)))[ord('.')].item() for key, answer in facts
+        mx.softmax(logits(model, (*scope, ord(':'), key, answer)))[ord('.')].item() for key, answer in facts
     ) / len(facts)
 
 
 @pytest.mark.parametrize('seed', [11, 22, 33])
-def test_sequential_forgetting_comparison(seed, model_init, tmp_path):
+@pytest.mark.parametrize('regime', ['original', 'scoped_overlap'])
+def test_sequential_forgetting_comparison(seed, regime, model_init, model_snapshot, tmp_path):
     prior, novel = clauses(b'abcdefgh'), clauses(b'ijklmnop')
-    arrivals = stream(novel, 4, seed)
-    budget = len(arrivals)
-    model = model_init({
-        'dim': 12, 'spread': 8, 'loss': 'ceonly', 'lr': (1000, 2000, 0.02),
-        'consolidation': {
-            'capacity': budget, 'context_length': 4, 'sleep_steps': budget, 'seed': seed,
-            'fast_lr': 4.0, 'teacher_weight': 0.5, 'anchor_weight': 0.25,
-        },
-    }, model_seed=seed)
-    for context, target in stream(prior, 10, seed): learn(model, context, target)
-    prior_updates = model.optimizer.opt.state['step'].item()
-    remember(model, stream(prior, 4, seed))
-    model.consolidation.clear_fast()
-    initial = fact_accuracy(model, prior)
-    path = tmp_path / 'prior.safetensors'
-    checkpoint.save(path, model, model.config, None)
+    prior_scope = novel_scope = b''
+    if regime == 'scoped_overlap':
+        # Both labels can be right for a reused subject because the prompts name the scope.
+        prior_scope, novel_scope = b'A', b'B'
+        novel[:4] = [(key, ord('0') + ord('1') - answer) for key, answer in prior[:4]]
+    arrivals = stream(novel, 4, seed, novel_scope)
+    budget = 64
+    assert len(arrivals) == budget
 
-    consolidation, _ = checkpoint.load(path)
-    remember(consolidation, arrivals)
-    replay = replay_schedule(consolidation.consolidation.memory.episodes, budget, seed)
+    def prepare(anchor_mode):
+        model = model_init({
+            'dim': 12, 'spread': 8, 'loss': 'ceonly', 'lr': (1000, 2000, 0.02),
+            'consolidation': {
+                'capacity': budget, 'context_length': 4, 'sleep_steps': budget, 'seed': seed,
+                'fast_lr': 4.0, 'teacher_weight': 0.5, 'anchor_weight': 0.25,
+                'anchor_mode': anchor_mode, 'anchor_temperature': 1.0,
+            },
+        }, model_seed=seed)
+        for context, target in stream(prior, 10, seed, prior_scope): learn(model, context, target)
+        remember(model, stream(prior, 4, seed, prior_scope))
+        model.consolidation.clear_fast()
+        path = tmp_path / f'{anchor_mode}.safetensors'
+        checkpoint.save(path, model, model.config, None)
+        return path
 
+    path = prepare('uniform')
+    uniform, _ = checkpoint.load(path)
+    gated, _ = checkpoint.load(prepare('surprise_gated'))
+    assert model_snapshot(uniform) == model_snapshot(gated)
+    prior_updates = uniform.optimizer.opt.state['step'].item()
+    initial = fact_accuracy(uniform, prior, prior_scope)
+    for model in (uniform, gated): remember(model, arrivals)
+    assert memory_state(uniform) == memory_state(gated)
+    replay = replay_schedule(uniform.consolidation.memory.episodes, budget, seed)
+
+    consolidation_arms = {'consolidation_uniform': uniform, 'consolidation_surprise_gated': gated}
     results = {}
-    for arm in ('online', 'replay', 'consolidation', 'FormatControl'):
-        if arm == 'consolidation':
-            model = consolidation
+    for arm in ('online', 'replay', *consolidation_arms, 'FormatControl'):
+        if arm in consolidation_arms:
+            model = consolidation_arms[arm]
         else:
             model, _ = checkpoint.load(path)
         if arm == 'online':
@@ -280,11 +340,15 @@ def test_sequential_forgetting_comparison(seed, model_init, tmp_path):
             assert memory.sleep(model, control=control).steps == budget
         assert model.optimizer.opt.state['step'].item() == prior_updates + budget
         results[arm] = (
-            fact_accuracy(model, prior), fact_accuracy(model, novel), format_probability(model, prior + novel)
+            fact_accuracy(model, prior, prior_scope),
+            fact_accuracy(model, novel, novel_scope),
+            (format_probability(model, prior, prior_scope) + format_probability(model, novel, novel_scope)) / 2,
         )
 
     assert initial >= 0.75
     assert all(0.0 <= value <= 1.0 for result in results.values() for value in result)
-    print(f'Seed {seed}, prior factual accuracy before stream B {initial:.1%}, {budget} slow updates per arm')
+    print(f'{regime}, seed {seed}, prior accuracy before stream B {initial:.1%}, {budget} slow updates per arm')
     for arm, (old, new, surface) in results.items():
-        print(f'{arm:14} {old:6.1%} {new:6.1%} {surface:6.1%} prior change {(old - initial) * 100:+.1f} pp')
+        print(f'{arm:27} {old:6.1%} {new:6.1%} {surface:6.1%} prior change {(old - initial) * 100:+.1f} pp')
+    if regime == 'scoped_overlap':
+        assert initial - results['online'][0] > 0.20
