@@ -148,3 +148,65 @@ def test_titans_reset_m_uses_same_slow_weights(model_init):
     assert not mx.allclose(live_logits[:, 1:], slow_logits[:, 1:]).item()
     assert all(mx.all(block.M == 0).item() for block in slow.blocks)
     assert any(mx.any(block.M != 0).item() for block in live.blocks)
+
+
+def _sleep_inputs():
+    config = scaled.model_config('tmt0', 2)
+    checkpoint.seed(11)
+    model = scaled.Model(config)
+    state = model.trainable_parameters(), util.tree_map(lambda value: value, model.optimizer.opt.state)
+    return config, state, scaled.make_corpus(11)
+
+
+def test_sleep_arm_accounts_updates_and_tokens():
+    config, state, corpus = _sleep_inputs()
+    arrivals = sum(map(len, corpus.base[:2 * scaled.BATCH] + corpus.shift[:2 * scaled.BATCH]))
+    for updates in (2, 4):
+        _, training = scaled.sleep_arm(config, state, corpus, 11, updates)
+        assert training.updates == updates
+        assert training.optimized_tokens == updates * scaled.BATCH
+        assert training.wake_tokens == arrivals
+        report = training.report()
+        assert report['tokens_per_second'] == pytest.approx(
+            (training.optimized_tokens + training.wake_tokens) / training.elapsed_seconds)
+
+
+@pytest.mark.parametrize('field', ('loss', 'teacher_kl', 'anchor_kl'))
+@pytest.mark.parametrize('bad', (float('nan'), float('inf')))
+def test_sleep_arm_rejects_non_finite_loss(monkeypatch, field, bad):
+    config, state, corpus = _sleep_inputs()
+
+    from tmt.runtime import consolidation
+    original = consolidation.Consolidation.sleep
+
+    def sleep(self, model, **kwargs):
+        report = original(self, model, **kwargs)
+        values = {'steps': report.steps, 'loss': report.loss, 'teacher_kl': report.teacher_kl,
+                  'anchor_kl': report.anchor_kl, field: bad}
+        return consolidation.SleepReport(**values)
+
+    monkeypatch.setattr(consolidation.Consolidation, 'sleep', sleep)
+    with pytest.raises(RuntimeError, match='non-finite tmt0 sleep loss'):
+        scaled.sleep_arm(config, state, corpus, 11, 2)
+
+
+def test_titans_reset_arm_uses_clamped_reference_and_keeps_live_reference():
+    corpus = scaled.make_corpus(11)
+    result = scaled.run_block('titans', 2, 11, corpus, scaled.lm_schedule(11)[:1], 4, 8)
+    arm = result['arms'][scaled.RESET_ARM]
+    assert 'forgetting_delta_live_ref' in arm
+    assert math.isfinite(arm['forgetting_delta']) and math.isfinite(arm['forgetting_delta_live_ref'])
+    assert arm['forgetting_delta'] != pytest.approx(arm['forgetting_delta_live_ref'])
+    assert scaled.SLEEP_STEP not in result['arms']
+
+
+def test_wake_to_sleep_arms_report_matched_budgets():
+    corpus = scaled.make_corpus(11)
+    result = scaled.run_block('tmt0', 2, 11, corpus, scaled.lm_schedule(11)[:1], 4, 8)
+    step, token = result['arms'][scaled.SLEEP_STEP], result['arms'][scaled.SLEEP_TOKEN]
+    online = result['arms']['Online']['training']
+    assert step['training']['updates'] == online['updates'] == 8
+    assert token['training']['optimized_tokens'] == online['optimized_tokens'] == 8 * scaled.BATCH * scaled.WIDTH
+    assert token['training']['updates'] == 8 * scaled.BATCH
+    assert step['training']['optimized_tokens'] == 8 * scaled.BATCH
+    assert 'Wake-to-Sleep' not in result['arms']

@@ -30,6 +30,9 @@ WARMUP_UPDATES = 32
 SHIFT_UPDATES = 16
 CHOICES = '1234'
 ARMS = ('Online', '1:1 CE Replay', 'FormatControl')
+SLEEP_STEP = 'Wake-to-Sleep (step-matched)'
+SLEEP_TOKEN = 'Wake-to-Sleep (token-matched)'
+RESET_ARM = 'Online / reset-M=0'
 SOURCE = Path(__file__).resolve().parents[3] / 'VISION.md'
 FFN_DIMS = {4: (191, 190, 182, 177, 126), 2: (128, 128, 56, 53, None)}
 
@@ -157,6 +160,10 @@ def evaluate(model: Model, corpus: cl.Corpus):
 
 
 def sleep_arm(config, state, corpus, seed, updates):
+    """Wake on two formats, then run `updates` batched sleep steps of BATCH episodes each.
+
+    Optimized tokens equal `updates * BATCH`; wake tokens are reported separately.
+    """
     # Use both formats during warmup and all facts in one format during wake.
     prior, shift = corpus.base[:2 * BATCH], corpus.shift[:2 * BATCH]
     arrivals = sum(map(len, prior + shift))
@@ -172,6 +179,8 @@ def sleep_arm(config, state, corpus, seed, updates):
     completed = worker.optimizer.opt.state['step'].item() - state[1]['step'].item()
     if completed != updates or sleep.steps != updates:
         raise RuntimeError('sleep optimizer update budget was not met')
+    if not all(math.isfinite(value) for value in (sleep.loss, sleep.teacher_kl, sleep.anchor_kl)):
+        raise RuntimeError(f"non-finite {config['block']} sleep loss")
     return worker, TimedTraining(updates, updates * BATCH, elapsed, prior_tokens + shift_tokens)
 
 
@@ -192,6 +201,12 @@ def run_block(block, layers, seed, corpus, lm, warmup_updates, updates):
     train(model, base, warmup_updates)
     state = model.trainable_parameters(), tree_map(lambda value: value, model.optimizer.opt.state)
     before, before_margins = evaluate(model, corpus)
+    clamped_before = None
+    if block == 'titans':
+        # Same warmup weights with the matrix clamped: the matched pre-shift reference for reset-M=0.
+        clamped = Model({**config, 'titans_reset_memory': True})
+        clamped.update(model.trainable_parameters())
+        clamped_before = evaluate(clamped, corpus)
     results = {}
     for arm, schedule in zip(ARMS, (shift, replay, control), strict=True):
         cl.restore_training(model, *state)
@@ -204,13 +219,17 @@ def run_block(block, layers, seed, corpus, lm, warmup_updates, updates):
             ablated = Model({**config, 'titans_reset_memory': True})
             ablated.update(model.trainable_parameters())
             after, margins = evaluate(ablated, corpus)
-            # Compare both Online readouts against the same pre-shift live reference.
-            results['Online / reset-M=0'] = cl.arm_result(training, before, before_margins, after, margins)
+            # Primary delta uses the clamped pre-shift reference so clamping is not read as forgetting.
+            result = cl.arm_result(training, *clamped_before, after, margins)
+            result['forgetting_delta_live_ref'] = after['unchanged_bpb'] - before['unchanged_bpb']
+            results[RESET_ARM] = result
 
     if block in ('tmt0', 'tmt1'):
-        worker, training = sleep_arm(config, state, corpus, seed, updates)
-        after, margins = evaluate(worker, corpus)
-        results['Wake-to-Sleep'] = cl.arm_result(training.report(), before, before_margins, after, margins)
+        # Step-matched equals the other arms' optimizer updates; token-matched equals their optimized tokens.
+        for arm, sleep_updates in ((SLEEP_STEP, updates), (SLEEP_TOKEN, updates * BATCH)):
+            worker, training = sleep_arm(config, state, corpus, seed, sleep_updates)
+            after, margins = evaluate(worker, corpus)
+            results[arm] = cl.arm_result(training.report(), before, before_margins, after, margins)
     return {'lm': throughput, 'before': before, 'arms': results}
 
 
@@ -262,7 +281,8 @@ def run(seeds=SEEDS, layers=LAYERS, warmup_updates=WARMUP_UPDATES, updates=SHIFT
 def cl_summary(rows):
     return {
         **aggregate([row['after'] for row in rows], rows[0]['after']),
-        **aggregate([row['training'] for row in rows], ('tokens_per_second', 'elapsed_seconds')),
+        **aggregate([row['training'] for row in rows],
+                    ('updates', 'optimized_tokens', 'tokens_per_second', 'elapsed_seconds')),
         **aggregate(rows, ('obsolete_reversal_rate', 'forgetting_delta')),
     }
 
@@ -292,14 +312,15 @@ def markdown(report):
             nll = [fmt(stats[f'{part}_target_span_nll'], 3) for part in cl.PARTITIONS]
             recall = [fmt(stats[f'{part}_recall_pct'], 1) for part in cl.PARTITIONS]
             cl_rows.append((block, arm, *nll, *recall, fmt(stats['obsolete_reversal_rate'], 1, 100),
-                            fmt(stats['forgetting_delta'], 3), fmt(stats['tokens_per_second'], 0),
+                            fmt(stats['forgetting_delta'], 3), fmt(stats['updates'], 0),
+                            fmt(stats['optimized_tokens'], 0), fmt(stats['tokens_per_second'], 0),
                             fmt(stats['elapsed_seconds'])))
 
     return (
         table(('Block', 'Trainable params', 'tok/s', 'Wall s', 'Eval BPB'), lm_rows)
         + '\n\n'
         + table(('Block', 'Arm', 'Unchanged NLL', 'New NLL', 'Updated NLL', 'Unchanged recall %',
-                 'New recall %', 'Updated recall %', 'Reversed %', 'Unchanged BPB delta', 'tok/s', 'Wall s'),
+                 'New recall %', 'Updated recall %', 'Reversed %', 'Unchanged BPB delta', 'Opt updates', 'Opt tokens', 'tok/s', 'Wall s'),
                 cl_rows)
     )
 
