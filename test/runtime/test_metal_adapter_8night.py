@@ -38,6 +38,31 @@ def test_nonorthogonal_background_margin_rejects_high_similarity(device):
     assert router.gates([b'A1', b'B1']).tolist() == [[1.], [0.]]
 
 
+def test_router_accepts_exact_threshold_and_rejects_just_below(monkeypatch):
+    with mx.stream(mx.cpu):
+        threshold = mx.array(0.96, dtype=mx.float32).item()
+        just_below = threshold - 2 ** -24  # One float32 step at this magnitude.
+        embeddings = {
+            b'A1': [1., 0.],
+            b'B1': [0., 1.],
+            b'C1': [threshold, 0.],
+            b'D1': [just_below, 0.],
+        }
+
+        def embed(self, rows):
+            return mx.array([embeddings[row] for row in rows], dtype=mx.float32)
+
+        monkeypatch.setattr(ood.OODRouter, 'embed', embed)
+        router = ood.OODRouter(None, 1, [b'A1'], [b'B1'], threshold=threshold)
+        queries = [b'C1', b'D1']
+        vectors = router.embed(queries)
+        best = mx.max(vectors @ router.prototypes.T, axis=1)
+        background = mx.max(vectors @ router.negatives.T, axis=1)
+        assert best.tolist() == [threshold, just_below]
+        assert mx.all(best > background + ood.MARGIN).item()
+        assert router.gates(queries).tolist() == [[1.], [0.]]
+
+
 def test_detach_detects_negative_logit_drift(device):
     class Model:
         def __init__(self, offset):

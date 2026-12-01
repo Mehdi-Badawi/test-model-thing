@@ -1,6 +1,6 @@
 # Wave 18: eight-night contrastive adapter scaling
 
-The code and tests were frozen at `3b57c5c2d81b276718b0fb66fb5895b0ad1449f7` before held-out evaluation. The runner checked `HEAD == --freeze` and a clean non-ignored working tree before and after the held-out command. Development seeds were 11, 22 and 33; held-out seeds 231, 242 and 253 were globally fresh relative to the reported 11–220 range. The held-out run was executed once from the freeze. MLX 0.32.5 reported `Device(gpu, 0)` for every configuration.
+The code and tests were frozen at `3b57c5c2d81b276718b0fb66fb5895b0ad1449f7` before held-out evaluation. The runner checked `HEAD == --freeze` and a clean non-ignored working tree before and after the held-out command. Development seeds were 11, 22 and 33. Held-out seeds `(231, 242, 253)` were fresh relative to both tracked repository seeds (11–154) and external swarm-wave seeds (up to 220). The held-out run was executed once from the freeze. MLX 0.32.5 reported `Device(gpu, 0)` for every configuration.
 
 ## Protocol and interpretation
 
@@ -10,9 +10,11 @@ The 1x and 4x conditions use respectively 16 and 64 updates per night, with 4,09
 
 The 128 byte values 128–255 are shuffled reproducibly once, then 16 are assigned without replacement to each of the six seeds. Pools are pairwise disjoint across development and held-out seeds, and disjoint from the ASCII enrolled and background keys. A pool is shared by the two dimensions for the same seed, so those are paired tests, not independent symbols. These are untrained byte symbols, not natural-language names. The trained-but-unenrolled test queries each of the 16 unchanged keys used as background negatives. Neither zero false activations nor three seeds guarantees population-level rejection. Stress tests use the frozen router; the learned adapter does not change that router or base. Exact-query routing may still have false negatives.
 
+The OOD byte values 128–255 never appear in warmup training documents, so their `nn.Embedding` vectors remain at their random initialization. The 0/48 false activations per dimension therefore partly measure rejection of random-init vectors and have limited bearing on naturally occurring OOD inputs with trained embeddings.
+
 ## Held-out matched-budget comparison
 
-Each cell is mean ± sample standard deviation across three seeds. Recall is four-way accuracy (%); all-night updated is the mean of each seed’s eight nightly updated recalls. N8 values are the final-night metrics. These are descriptive, paired synthetic experiments rather than confidence guarantees.
+Each cell is mean ± sample standard deviation across three seeds. Recall is four-way accuracy (%) with a 25% chance baseline under uniform guessing. All-night updated is the mean of each seed’s eight nightly updated recalls. N8 values are the final-night metrics. These are descriptive, paired synthetic experiments rather than confidence guarantees.
 
 | Dim | Arm (updates/night) | N8 unchanged | N8 new | N8 updated | All-night updated |
 | ---: | --- | ---: | ---: | ---: | ---: |
@@ -30,6 +32,8 @@ Each cell is mean ± sample standard deviation across three seeds. Recall is fou
 | 512 | Selective LwF 64 | 20.83 ± 7.22 | 100.00 ± 0.00 | 95.83 ± 3.61 | 93.75 ± 4.06 |
 
 The 4x adapter did not maintain the Wave 17 93.75–100% range on every night: updated recall ranged from 68.75% to 100% across the 48 dimension/seed/night observations, with the lowest value at dimension 512, seed 253. At 1x, its mean N8 updated recall was 77.08% at dimension 256 and 64.58% at dimension 512; 4x raised those means to 97.92% and 87.50%, respectively. Matched-budget Online and Selective LwF also improved substantially at 4x, so this experiment does not isolate compute as the only cause or show an unconditional adapter advantage. The adapter’s unchanged recall reflects the warmup base’s limited initial accuracy, even though its detached logits remained exactly unchanged.
+
+At 4x, Online and Selective LwF match or exceed the adapter on N8 updated recall at both dimensions, and at `dim=512` the adapter’s 31.25% unchanged retention is below Online 64 (33.33%) and Online 16 (37.50%).
 
 ## Per-seed, per-night held-out results
 
@@ -85,11 +89,11 @@ Entries N1–N8 are updated-key recall (%). The final two columns are N8 unchang
 | 512 | 242 | 32/32 | 0/16 | 0/16 |
 | 512 | 253 | 29/32 | 0/16 | 0/16 |
 
-All 96 held-out adapter/night checks verified identical base parameters and maximum absolute detached logit difference exactly 0.0 on all 48 current query prompts. Adapter active-target counts range from 3,136 to 16,384; the range mixes the two budgets. The focused tests also exercise a non-orthogonal high-similarity background-margin rejection and detect negative logit drift.
+All 96 held-out adapter/night checks verified identical base parameters and maximum absolute detached logit difference exactly 0.0 on all 48 current query prompts. Enrollment indexes only the `Save` halves of `first.shift`, while `Adapter.train_window` trains over both `Save` and `Read` documents and counts only gated-on rows. The 3,136–16,384 active-target range spans the two budgets and reflects `Read`-template training rows gated off by the router. The same frozen router also missed some exact queries for seed 253, routing 31/32 correctly at dimension 256 and 29/32 at dimension 512. The focused tests also exercise a non-orthogonal high-similarity background-margin rejection and detect negative logit drift.
 
 ## Development and reproducibility
 
-Development used the same fixed protocol. Final-night results below are in seed order 11, 22, 33, reported as updated recall (%).
+Development used the same fixed protocol. Earlier waves tuned the adapter rank, learning rate, fact-position weight and router threshold of 0.96 on development seeds. Online and Selective LwF used their existing default settings without a comparable development hyperparameter search. Final-night results below are in seed order 11, 22, 33, reported as updated recall (%).
 
 | Dim | Arm | Seed 11 | Seed 22 | Seed 33 |
 | ---: | --- | ---: | ---: | ---: |
@@ -111,6 +115,10 @@ Ignored raw evidence, SHA-256:
 - `runs/wave18-dev.jsonl`: `b7f0c15cfc5ce00fb4c1036d9645928d32e1426404f359ada095b217fbac1951`
 - `runs/wave18-heldout.jsonl`: `88c1cc184e2ecedad561aa74ef46b72b25e86df89f9ed740b8cb8c746660e7ee`
 - `runs/wave18-heldout-sampling.json`: `02724b8ade57640027ef15f23881a063cf713b5dc059aeff66a01e95a993d672`
+
+The completed Claude audit `R-AUDIT-CLAUDE-MLX-ADAPTER-8NIGHT` recorded `277 passed, 14 skipped [Metal] in 257.39s` and approved the report with reservations. The runner’s `finally: check_freeze` can mask an exception from the held-out command if the final freeze check also raises. Changing that behavior is deferred beyond the `3b57c5c` freeze.
+
+Five `.local` commits require squash or rebase before an upstream PR. Commits `84cfb17`, `f9e217d`, and `e50a855` predate `3080d8b`. Commits `7519f31` and `30b1762` are on a sibling line.
 
 ```sh
 python -m tmt.runtime.metal_adapter_8night --output runs/wave18-dev.jsonl --seeds 11 22 33
