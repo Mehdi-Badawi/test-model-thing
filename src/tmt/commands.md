@@ -124,6 +124,34 @@ both nights 4 and 8. JSON and optional Markdown are each replaced atomically.
 | `--json PATH` | `runs/cl-suite-v3.json` | Save every night, per-seed outcomes, and endpoint summaries. |
 | `--markdown PATH` | Unset | Save the endpoint tables printed to standard output. |
 
+## cl-suite-v4
+
+```sh
+PYTHONPATH=./src python -m tmt cl-suite-v4 run --seeds 11 --nights 4 --json runs/v4-seed-11.json
+PYTHONPATH=./src python -m tmt cl-suite-v4 merge runs/v4-seed-11.json --json runs/v4-dev.json
+```
+
+Run seven methods across four architectures at matched updates and matched shift epochs.
+Create the output directory before running either command. Use `--markdown PATH` to
+save the endpoint tables. A held-out shard requires eight nights and the full
+`--freeze SHA` checked in PowerShell before and after the batch. Keep each shard in a
+new output file.
+
+On Host R, run `./scripts/run-cl-suite-v4.ps1 -Freeze <full SHA>` from the frozen
+checkout for the one-shot five-seed batch and merge. The launcher reserves one
+ignored output directory before starting any shard.
+
+Compare night 8 latest recall under each budget using an equal mean across the
+four architectures per seed. For each champion, pair the five seed means with
+Online and CE Replay and report pointwise two-sided 95% Student-t intervals on
+the differences. Night 4 and the retention, learning, and revision measures
+provide secondary comparisons.
+
+Merge checks the protocol, horizon, freeze, and unique seed coverage. It recomputes
+the parameter gap and endpoint summaries from the raw nights and replaces reports
+atomically. The summary and content SHA-256 fields exclude wall times, and the
+source shard hashes identify the exact input files.
+
 ## generate
 
 (WIP)

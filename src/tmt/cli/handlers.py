@@ -163,7 +163,7 @@ def handle_cl_benchmark(args: argparse.Namespace, _: argparse.ArgumentParser) ->
     ))
 
 
-def suite_output_paths(args: argparse.Namespace, parser: argparse.ArgumentParser, default: Path) -> None:
+def suite_output_paths(args: argparse.Namespace, parser: argparse.ArgumentParser, default: Path | None) -> None:
     if args.markdown is not None and args.markdown.resolve() == args.json.resolve():
         parser.error('--json and --markdown require distinct paths')
     if args.json == default:
@@ -218,6 +218,21 @@ def handle_cl_suite_v3(args: argparse.Namespace, parser: argparse.ArgumentParser
         seeds=cl_suite_v3.SEEDS if args.seeds is None else args.seeds, nights=args.nights, progress=suite_progress,
     )
     write_suite_reports(args, cl_suite.json_report(report), cl_suite_v3.markdown(report))
+
+
+def handle_cl_suite_v4(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    from tmt.runtime import cl_suite, cl_suite_v4
+
+    suite_output_paths(args, parser, None)
+    outputs = {path.resolve() for path in (args.json, args.markdown) if path is not None}
+    if args.phase == 'merge':
+        validation.require(outputs.isdisjoint(path.resolve() for path in args.shards),
+                           'merge outputs must be distinct from input shards')
+        report = cl_suite_v4.merge(args.shards)
+    else:
+        validation.require(not any(path.exists() for path in outputs), 'shard outputs already exist')
+        report = cl_suite_v4.run(args.seeds, args.nights, freeze=args.freeze, progress=suite_progress)
+    write_suite_reports(args, cl_suite.json_report(report), cl_suite_v4.markdown(report))
 
 def handle_generate(args: argparse.Namespace, _: argparse.ArgumentParser) -> None:
     validation.seed(args.seed)

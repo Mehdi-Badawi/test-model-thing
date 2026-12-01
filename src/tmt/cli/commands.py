@@ -280,6 +280,20 @@ CL_SUITE_V3: Arguments = {
     '--nights': {'type': int, 'choices': (4, 8), 'default': 8, 'help': 'final reporting boundary; default: 8'},
 }
 
+CL_SUITE_V4_RUN: Arguments = {
+    '--json': {'type': Path, 'required': True, 'help': 'new JSON shard path'},
+    '--markdown': CL_SUITE['--markdown'],
+    '--seeds': {'type': int, 'nargs': '+', 'required': True, 'help': 'distinct seeds for this shard'},
+    '--nights': CL_SUITE_V3['--nights'],
+    '--freeze': {'help': 'full freeze commit SHA for a held-out shard'},
+}
+
+CL_SUITE_V4_MERGE: Arguments = {
+    'shards': {'type': Path, 'nargs': '+', 'help': 'seed shard JSON files'},
+    '--json': {'type': Path, 'required': True, 'help': 'merged JSON report path'},
+    '--markdown': CL_SUITE['--markdown'],
+}
+
 CL_MODEL: Arguments = {
     '--checkpoint': {'help': 'warm-start from a strict checkpoint; uses its byte or BPE tokenizer'},
     '--config': {'help': 'model JSON for a fresh byte model; defaults to the bundled model settings'},
@@ -349,6 +363,7 @@ COMMANDS: list[Command] = [
     Command('cl-benchmark', 'run continual-learning baselines', (CL_BENCHMARK, ), (BENCHMARK_SEEDS, CL_MODEL)),
     Command('cl-suite', 'run the matched multi-seed continual-learning matrix', (CL_SUITE, )),
     Command('cl-suite-v3', 'run the step- and epoch-matched multi-night revision matrix', (CL_SUITE_V3, )),
+    Command('cl-suite-v4', 'run or merge multi-night continual-learning seed shards'),
     Command('generate', 'generate bytes until stop or byte limit', (GENERATE, )),
     Command('sweep', 'run a sequential model grid', (SWEEP, )),
     Command('inspect', 'show checkpoint state and run status', (INSPECT, )),

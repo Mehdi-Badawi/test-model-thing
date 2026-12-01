@@ -52,6 +52,7 @@ def get_manual(argv: Sequence[str]) -> tuple[bool, str | None]:
         if rest and not rest[0].startswith('-'): return True, rest[0]
         return False, None
 
+    if first == 'cl-suite-v4' and rest and rest[0] in ('run', 'merge'): return False, None
     if not first.startswith('-') and has_help_flag(rest): return True, first
     return False, None
 
@@ -94,6 +95,7 @@ HANDLERS: dict[str, commands.Handler] = {
     'cl-benchmark': handlers.handle_cl_benchmark,
     'cl-suite': handlers.handle_cl_suite,
     'cl-suite-v3': handlers.handle_cl_suite_v3,
+    'cl-suite-v4': handlers.handle_cl_suite_v4,
     'generate': handlers.handle_generate,
     'sweep': handlers.handle_sweep,
     'inspect': handlers.handle_inspect,
@@ -110,6 +112,14 @@ def setup() -> argparse.ArgumentParser:
     commands.argument(train_base, commands.TRAIN_BASE)
 
     for cmd in commands.COMMANDS:
+        if cmd.name == 'cl-suite-v4':
+            parent = subparser.add_parser(cmd.name, help=cmd.help)
+            phases = parent.add_subparsers(dest='phase', required=True)
+            commands.register(phases, commands.Command('run', 'run a seed shard', (commands.CL_SUITE_V4_RUN,)),
+                              [], HANDLERS[cmd.name])
+            commands.register(phases, commands.Command('merge', 'merge seed shards', (commands.CL_SUITE_V4_MERGE,)),
+                              [], HANDLERS[cmd.name])
+            continue
         commands.register(
             subparser, cmd,
             [train_base] if cmd.name in SHARED else [],

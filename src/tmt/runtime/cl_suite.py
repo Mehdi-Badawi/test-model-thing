@@ -89,7 +89,7 @@ def evaluate(model, corpus, adapter=None):
     return scores, margins
 
 
-def lwf_loss(logits, teacher, labels, gamma):
+def lwf_loss(logits, teacher, labels, gamma, *, weight=LWF_WEIGHT):
     """Weight KL by detached opposition to CE on the observed next byte."""
     student = log_probs(logits)
     kl = kl_divergence(student, teacher)
@@ -100,14 +100,15 @@ def lwf_loss(logits, teacher, labels, gamma):
         p_student, p_teacher = target_probability(student), target_probability(teacher)
         opposition = mx.maximum(0.0, p_student - p_teacher) / mx.maximum(1e-6, 1.0 - p_student)
         kl *= mx.stop_gradient(mx.exp(-gamma * opposition))
-    return {'anchor_kl': LWF_WEIGHT * kl}
+    return {'anchor_kl': weight * kl}
 
 
 def step(model):
     return model.optimizer.opt.state['step'].item()
 
 
-def train(model, schedule, updates, *, replay=False, expected_replay_tokens=None, adapter=None, objective=None):
+def train(model, schedule, updates, *, replay=False, expected_replay_tokens=None, adapter=None, objective=None,
+          after_update=None):
     start_step = step(model) if adapter is None else adapter.optimizer_step
     completed = tokens = replay_tokens = 0
     for window in islice(cycle(schedule), updates):
@@ -120,6 +121,8 @@ def train(model, schedule, updates, *, replay=False, expected_replay_tokens=None
                                logit_loss=loss, check_finite=True)
         else:
             adapter.train_window(model, window.current, window.target, reset=window.reset, logit_loss=loss)
+        if after_update is not None:
+            after_update()
         completed += 1
         tokens += sum(map(len, window.target))
         replay_tokens += window.replay_tokens

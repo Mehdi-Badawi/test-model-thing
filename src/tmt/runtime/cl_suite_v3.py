@@ -125,10 +125,13 @@ def corpus(seed, nights):
 
 
 def schedule(prior, shift, method, target):
+    return document_schedule(prior, shift, replay_lanes(method), target)
+
+
+def document_schedule(prior, shift, lanes, target):
     """Keep whole documents in their lanes and check the count of every shift document."""
     if len(shift) != STREAM_DOCS:
         raise RuntimeError('invalid shift size')
-    lanes = replay_lanes(method)
     shift_seen = replay_seen = 0
     ids = []
     for index in range(target.updates // WINDOWS_PER_DOC):
