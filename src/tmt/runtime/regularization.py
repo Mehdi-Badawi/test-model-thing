@@ -107,6 +107,14 @@ def kl_divergence(student: mx.array, teacher: mx.array) -> mx.array:
     return mx.sum(mx.exp(teacher) * (teacher - student))
 
 
+def mean_teacher_kl(student: mx.array, teachers: tuple[mx.array, ...]) -> mx.array:
+    primary, *others = teachers
+    loss = kl_divergence(student, primary)
+    if not others:
+        return loss
+    return (loss + sum(kl_divergence(student, teacher) for teacher in others)) / len(teachers)
+
+
 class FrozenTeacher:
     """Owns pre-adaptation weights and evaluates isolated contexts."""
 

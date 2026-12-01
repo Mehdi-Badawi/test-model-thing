@@ -12,7 +12,7 @@ import mlx.core as mx
 import mlx.utils as util
 
 import tmt.util.validation as validation
-from tmt.runtime.regularization import FrozenTeacher, kl_divergence, log_probs
+from tmt.runtime.regularization import FrozenTeacher, kl_divergence, log_probs, mean_teacher_kl
 
 if TYPE_CHECKING:
     from tmt.model.blocks import Config, Fields
@@ -198,14 +198,16 @@ class Consolidation:
         return self.distill_replay(model, schedule, teacher = None if anchor is None else anchor._teacher)
 
     def distill_replay(
-        self, model: Model, schedule: Iterable[Episode], *, teacher: FrozenTeacher | None = None,
+        self, model: Model, schedule: Iterable[Episode], *,
+        teacher: FrozenTeacher | tuple[FrozenTeacher, ...] | None = None,
     ) -> SleepReport:
         """Distill an explicit replay schedule of exactly the configured length."""
         validation.require(model.consolidation is self, 'memory belongs to another model')
         steps = self.config.sleep_steps
         episodes = tuple(islice(schedule, steps + 1))
         validation.require(len(episodes) == steps, 'unexpected sleep schedule length')
-        validation.require(teacher is None or self.config.anchor_mode == 'uniform',
+        teachers = teacher if isinstance(teacher, tuple) else (() if teacher is None else (teacher,))
+        validation.require(not teachers or self.config.anchor_mode == 'uniform',
                            'frozen teacher requires uniform anchor weighting')
 
         snapshot = model.snapshot()
@@ -214,7 +216,7 @@ class Consolidation:
         total_loss = teacher_kl = anchor_kl = 0.0
         try:
             for episode in episodes:
-                anchor_logits = None if teacher is None else teacher.logits(episode.context)
+                anchor_logits = tuple(frozen.logits(episode.context) for frozen in teachers)
                 model.replay_prefix(episode.context[:-1])
                 terms: dict[str, float] = {}
                 loss, _ = model.train_step(
@@ -236,7 +238,7 @@ class Consolidation:
         return SleepReport(steps, total_loss / steps, teacher_kl / steps, anchor_kl / steps)
 
     def _distill(
-        self, logits: mx.array, episode: Episode, anchor_logits: mx.array | None = None,
+        self, logits: mx.array, episode: Episode, anchor_logits: mx.array | tuple[mx.array, ...] = (),
     ) -> dict[str, mx.array]:
         student = log_probs(logits)
         anchor = log_probs(episode.arrival)
@@ -246,13 +248,15 @@ class Consolidation:
             temperature = max(self.config.anchor_temperature, mx.finfo(mx.float32).smallest_normal)
             anchor_weight = anchor_weight * mx.exp(anchor[episode.target] / temperature)
 
-        if anchor_logits is None:
-            anchor_kl = kl_divergence(student, anchor)
-        else:
+        anchors = (anchor_logits,) if isinstance(anchor_logits, mx.array) else anchor_logits
+        if anchors:
             temperature = self.config.distillation_temperature
-            anchor_kl = temperature ** 2 * kl_divergence(
-                log_probs(logits.astype(mx.float32) / temperature), log_probs(anchor_logits / temperature),
+            anchor_kl = temperature ** 2 * mean_teacher_kl(
+                log_probs(logits.astype(mx.float32) / temperature),
+                tuple(log_probs(frozen / temperature) for frozen in anchors),
             )
+        else:
+            anchor_kl = kl_divergence(student, anchor)
         return {
             'teacher_kl': self.config.teacher_weight * kl_divergence(student, log_probs(episode.teacher)),
             'anchor_kl': anchor_weight * anchor_kl,

@@ -13,7 +13,7 @@ import mlx.core as mx
 
 from tmt.model.model import Model
 from tmt.runtime.consolidation import Episode, EpisodicMemory, replay_schedule
-from tmt.runtime.regularization import FrozenTeacher, kl_divergence, log_probs
+from tmt.runtime.regularization import Example, FrozenTeacher, log_probs, mean_teacher_kl
 from tmt.runtime.regularization_benchmark import (
     BUDGET, clauses, copy_slow_model, fact_accuracy, format_probability, learn, pretrain, remember,
     scoped_pair, stream,
@@ -32,15 +32,19 @@ SMALL_CAPACITY = BUDGET // 10
 ONLINE = 'Online'
 PLAIN = 'Plain LwF (origin)'
 ROLLING = 'Plain LwF (rolling)'
+DUAL = 'Dual-Anchor Rolling+Origin LwF'
 TUNED = 'Tuned Buffer-Free LwF-Sleep'
 RAW_KL = '10%-Buffer Raw-Only Sleep KL'
 SMALL_CE = '10%-Buffer CE Replay'
 HYBRID = '10%-Buffer Hybrid LwF-Sleep'
+DUAL_HYBRID = '10%-Buffer Hybrid LwF-Sleep (rolling + origin)'
 FULL_KL = 'Sleep Uniform KL (100%)'
 FULL_CE = 'CE Replay (100%)'
 FORMAT = 'FormatControl'
-SMALL_ARMS = (RAW_KL, SMALL_CE, HYBRID)
+SMALL_ARMS = (RAW_KL, SMALL_CE, HYBRID, DUAL_HYBRID)
 FULL_ARMS = (FULL_KL, FULL_CE, FORMAT)
+DUAL_ARMS = (DUAL, DUAL_HYBRID)
+ORIGIN_ARMS = (PLAIN, TUNED, HYBRID, *DUAL_ARMS)
 TEST_ARMS = (ONLINE, PLAIN, TUNED, RAW_KL, SMALL_CE, HYBRID, FULL_KL, FORMAT)
 DRIFT_ARMS = (ONLINE, PLAIN, ROLLING, TUNED, HYBRID, FULL_CE, FULL_KL)
 
@@ -61,17 +65,21 @@ class Session:
 
 
 @dataclass(frozen = True)
-class NightResult:
+class NightTraining:
+    prior_buffer_bytes: int
+    anchor_bytes: int
+    slow_updates: int
+    wall_seconds: float
+
+
+@dataclass(frozen = True)
+class NightResult(NightTraining):
     arm: str
     night: int
     prior_recall: float
     new_recall: float
     format_confidence: float
     session_recall: tuple[float, ...]
-    prior_buffer_bytes: int
-    anchor_bytes: int
-    slow_updates: int
-    wall_seconds: float
 
 
 def sessions() -> tuple[Session, ...]:
@@ -99,12 +107,12 @@ def small_replay(prior: EpisodicMemory, wake: EpisodicMemory, seed: int) -> list
 
 class Arm:
     def __init__(self, base: Model, name: str, seed: int, balance: Balance) -> None:
-        require(name in (*TEST_ARMS, *DRIFT_ARMS), 'unknown comparison arm')
+        require(name in (*TEST_ARMS, *DRIFT_ARMS, *DUAL_ARMS), 'unknown comparison arm')
         self.name = name
         self.seed = seed
         config = dict(base.config)
         if name in (*FULL_ARMS, *SMALL_ARMS, TUNED):
-            tuned = name in (TUNED, HYBRID)
+            tuned = name in (TUNED, HYBRID, DUAL_HYBRID)
             config['consolidation'] = {
                 'capacity': BUDGET, 'context_length': CONTEXT_LENGTH, 'sleep_steps': BUDGET, 'seed': seed,
                 'fast_lr': 4.0, 'teacher_weight': 0.5,
@@ -122,38 +130,54 @@ class Arm:
     def run_night(self, history: tuple[Session, ...], current: Session, *, retain: bool = False) -> NightResult:
         night = len(history)
         require(night > 0, 'a pretrained origin session is required')
+        arrivals = current.examples(self.seed + (night - 1) * 100)
+        training = self.train_night(history[0], arrivals, night, retain = retain)
+        seen = (*history, current)
+        recall = tuple(fact_accuracy(self.model, session.facts, session.scope) for session in seen)
+        surface = mean(format_probability(self.model, session.facts, session.scope) for session in seen)
+        return NightResult(**asdict(training), arm = self.name, night = night, prior_recall = mean(recall[:-1]),
+                           new_recall = recall[-1], format_confidence = surface, session_recall = recall)
+
+    def train_night(self, origin: Session, arrivals: list[Example], night: int, *, retain: bool) -> NightTraining:
         model, name = self.model, self.name
         memory = model.consolidation
         seed = self.seed + (night - 1) * 100
-        arrivals = current.examples(seed)
         require(len(arrivals) == BUDGET, 'unexpected wake stream length')
         initial_step = model.optimizer.opt.step.item()
         started = time.perf_counter()
 
         if self.prior is not None and night == 1:
-            remember(model, history[0].examples(seed), reservoir = self.prior)
+            remember(model, origin.examples(seed), reservoir = self.prior)
             memory.clear_fast()
         prior_bytes = 0 if self.prior is None else buffer_bytes(self.prior)
-        if name == ROLLING or (name in (PLAIN, TUNED, HYBRID) and self.teacher is None):
+        if name == ROLLING or (name in ORIGIN_ARMS and self.teacher is None):
             self.teacher = FrozenTeacher(model)
+        teachers = () if self.teacher is None else (self.teacher,)
+        # Before N1 the rolling and origin weights are identical, so share one snapshot.
+        if name in DUAL_ARMS and night > 1:
+            teachers = (*teachers, FrozenTeacher(model))
 
         if memory is None:
             for context, target in arrivals:
-                if self.teacher is None:
+                if not teachers:
                     learn(model, context, target)
                 else:
-                    anchor = log_probs(self.teacher.logits(context))
+                    anchors = tuple(log_probs(teacher.logits(context)) for teacher in teachers)
                     learn(model, context, target, logit_loss = lambda logits: {
-                        'anchor_kl': kl_divergence(log_probs(logits), anchor),
+                        'anchor_kl': mean_teacher_kl(log_probs(logits), anchors),
                     })
+        elif name == FORMAT:
+            control = memory.format_control()
+            # Give the control the same wake exposure without changing its origin-only replay.
+            remember(model, arrivals, reservoir = EpisodicMemory(BUDGET, seed))
+            memory.sleep(model, control = control)
         elif name in FULL_ARMS:
-            control = memory.format_control() if name == FORMAT else None
             remember(model, arrivals)
             if name == FULL_CE:
                 self._ce_replay(replay_schedule(memory.memory.episodes, BUDGET, seed))
                 memory.clear_fast()
             else:
-                memory.sleep(model, control = control)
+                memory.sleep(model)
         else:
             wake = EpisodicMemory(BUDGET, seed)
             remember(model, arrivals, reservoir = wake)
@@ -165,7 +189,7 @@ class Arm:
                 self._ce_replay(schedule)
                 memory.clear_fast()
             else:
-                memory.distill_replay(model, schedule, teacher = self.teacher)
+                memory.distill_replay(model, schedule, teacher = teachers)
             if retain and self.prior is not None:
                 for episode in wake.episodes:
                     self.prior.add(episode)
@@ -173,12 +197,8 @@ class Arm:
         updates = model.optimizer.opt.step.item() - initial_step
         require(updates == BUDGET, f'{name} took {updates} slow updates, expected {BUDGET}')
         elapsed = time.perf_counter() - started
-        seen = (*history, current)
-        recall = tuple(fact_accuracy(model, session.facts, session.scope) for session in seen)
-        surface = mean(format_probability(model, session.facts, session.scope) for session in seen)
-        anchor_bytes = 0 if self.teacher is None else self.teacher.nbytes
-        return NightResult(name, night, mean(recall[:-1]), recall[-1], surface, recall,
-                           prior_bytes, anchor_bytes, updates, elapsed)
+        anchor_bytes = sum(teacher.nbytes for teacher in teachers)
+        return NightTraining(prior_bytes, anchor_bytes, updates, elapsed)
 
     def _ce_replay(self, schedule) -> None:
         for episode in schedule:

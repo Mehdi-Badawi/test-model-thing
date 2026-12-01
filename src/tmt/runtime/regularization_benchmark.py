@@ -34,12 +34,16 @@ def clauses(subjects: bytes) -> list[tuple[int, int]]:
 
 
 def stream(facts: list[tuple[int, int]], epochs: int, seed: int, scope: bytes = b'') -> list[Example]:
+    return scoped_stream([(scope, key, answer) for key, answer in facts], epochs, seed)
+
+
+def scoped_stream(facts: list[tuple[bytes, int, int]], epochs: int, seed: int) -> list[Example]:
     rng = random.Random(seed)
     examples = []
     for epoch in range(epochs):
         delimiter = b':='[epoch % 2]
         batch = []
-        for key, answer in facts:
+        for scope, key, answer in facts:
             prompt = (*scope, delimiter, key)
             batch.extend([(prompt, answer), ((*prompt, answer), ord('.'))])
         rng.shuffle(batch)
@@ -48,13 +52,16 @@ def stream(facts: list[tuple[int, int]], epochs: int, seed: int, scope: bytes = 
     return examples
 
 
+def fact_margins(model: Model, key: int, answer: int, scope: bytes) -> tuple[float, ...]:
+    margins = []
+    for delimiter in b':=':
+        scores = model.context_logits((WRAPPER, *scope, delimiter, key))
+        margins.append(scores[answer].item() - scores[ord('0') + ord('1') - answer].item())
+    return tuple(margins)
+
+
 def fact_accuracy(model: Model, facts: list[tuple[int, int]], scope: bytes = b'') -> float:
-    outcomes = []
-    for key, answer in facts:
-        for delimiter in b':=':
-            scores = model.context_logits((WRAPPER, *scope, delimiter, key))
-            outcomes.append(scores[answer].item() > scores[ord('0') + ord('1') - answer].item())
-    return sum(outcomes) / len(outcomes)
+    return sum(margin > 0 for key, answer in facts for margin in fact_margins(model, key, answer, scope)) / (2 * len(facts))
 
 
 def format_probability(model: Model, facts: list[tuple[int, int]], scope: bytes = b'') -> float:
