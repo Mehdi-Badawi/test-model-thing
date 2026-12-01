@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import json
 import math
-import random
 
 import mlx.core as mx
 import pytest
 
 from tmt.runtime import checkpoint
 from tmt.runtime.consolidation import ConsolidationConfig, Episode, FormatControl, replay_schedule
+from tmt.runtime.regularization_benchmark import clauses, fact_accuracy, format_probability, learn, remember, stream
 from tmt.runtime.runtime import TrainingRun
 from tmt.util.validation import ValidationError
 
@@ -33,18 +33,6 @@ def logits(model, context, *, fast=False):
         return scores
     finally:
         model.restore(snapshot)
-
-
-def learn(model, context, target):
-    model.reset()
-    for token in context[:-1]:
-        model.step(mx.array(token), frozen=True, fast=False)
-    model.train_step((context[-1], target, target == 256))
-
-
-def remember(model, examples):
-    for context, target in examples:
-        model.consolidation.wake_step(model, (context[-1], target, target == 256), context[:-1])
 
 
 def memory_state(model):
@@ -103,6 +91,86 @@ def test_sleep_distills_into_slow_weights_and_clears_fast(memory_model, model_sn
     assert {name: value for name, value in model_snapshot(model).items() if name.startswith('runtime.')} == {
         name: value for name, value in state.items() if name.startswith('runtime.')
     }
+
+
+def test_buffer_free_anchor_requires_empty_memory_and_cannot_be_mixed_with_prior_replay(memory_model):
+    model = memory_model()
+    memory = model.consolidation
+    assert memory.memory.seen == 0 and memory.memory.episodes == ()
+    anchor = memory.begin_buffer_free_wake(model)
+    other = memory_model()
+    with pytest.raises(ValidationError, match='belongs to another memory'):
+        other.consolidation.sleep(other, anchor=anchor)
+    remember(model, [((ord('B'), 40), 42)])
+    with pytest.raises(ValidationError, match='requires a fresh episode buffer'):
+        memory.begin_buffer_free_wake(model)
+    with pytest.raises(ValidationError, match='cannot be used with prior replay'):
+        memory.sleep(model, control=memory.format_control(), anchor=anchor)
+    assert memory.sleep(model, anchor=anchor).steps == 6
+
+
+def test_wake_rejects_nonfinite_fast_state_without_writing_an_episode(memory_model, model_snapshot, monkeypatch):
+    model = memory_model()
+    before = model_snapshot(model)
+    memory = model.consolidation
+    fast = memory._fast
+    monkeypatch.setattr(memory, 'predict', lambda features, scores: scores * math.inf)
+    with pytest.raises(ValidationError, match='wake state and logits must be finite'):
+        remember(model, [((3, 4), 8)])
+    assert memory.memory.seen == 0 and memory.memory.episodes == ()
+    assert memory._fast is fast
+    assert model_snapshot(model) == before
+
+
+def test_sleep_rolls_back_on_nonfinite_anchor_logits(memory_model, model_snapshot, monkeypatch):
+    model = memory_model()
+    memory = model.consolidation
+    anchor = memory.begin_buffer_free_wake(model)
+    remember(model, [((3, 4), 8), ((4, 5), 9)])
+    before = model_snapshot(model)
+    wake = memory_state(model)
+    teacher = anchor._teacher._model
+    context_logits = teacher.context_logits
+    calls = 0
+
+    def corrupt_second_output(context):
+        nonlocal calls
+        calls += 1
+        scores = context_logits(context)
+        return scores if calls == 1 else scores * math.nan
+
+    with monkeypatch.context() as patch:
+        patch.setattr(teacher, 'context_logits', corrupt_second_output)
+        with pytest.raises(ValidationError, match='anchor logits must be finite'):
+            memory.sleep(model, anchor=anchor)
+    assert calls == 2
+    assert model_snapshot(model) == before
+    assert memory_state(model) == wake
+    assert memory.sleep(model, anchor=anchor).steps == 6
+
+
+def test_buffer_free_distillation_uses_both_teachers(memory_model):
+    memory = memory_model(teacher_weight=0.5, anchor_weight=1.0).consolidation
+    student = mx.array([0., 0.])
+    wake = mx.log(mx.array([0.75, 0.25]))
+    frozen = mx.log(mx.array([0.1, 0.9]))
+    episode = Episode((0,), 0, student, wake)
+    losses = memory._distill(student, episode, frozen)
+    assert losses['teacher_kl'].item() == pytest.approx(0.5 * (0.75 * math.log(1.5) + 0.25 * math.log(0.5)))
+    assert losses['anchor_kl'].item() == pytest.approx(0.1 * math.log(0.2) + 0.9 * math.log(1.8))
+
+
+@pytest.mark.parametrize('name', ['fast', 'arrival', 'teacher'])
+def test_restore_rejects_nonfinite_consolidation_tensors(memory_model, name):
+    model = memory_model()
+    remember(model, [((3, 4), 8)])
+    before = memory_state(model)
+    memory = model.consolidation
+    tensors = memory.checkpoint_tensors()
+    tensors[name] = mx.full(tensors[name].shape, math.nan, dtype=tensors[name].dtype)
+    with pytest.raises(ValidationError, match='consolidation tensors must be finite'):
+        memory.restore_tensors(tensors)
+    assert memory_state(model) == before
 
 
 @pytest.mark.parametrize('temperature', [0.5, 1.0, 2.0])
@@ -246,40 +314,6 @@ def test_training_run_sleeps_and_resumes(tmp_path, memory_model):
     assert resumed.opt_step == 4
     reports = (resumed.manifest_dir / 'sleep.jsonl').read_text().splitlines()
     assert [json.loads(row)['steps'] for row in reports] == [2, 2]
-
-
-def clauses(subjects):
-    return [(key, ord('0') + i % 2) for i, key in enumerate(subjects)]
-
-
-def stream(facts, epochs, seed, scope=b''):
-    rng = random.Random(seed)
-    examples = []
-    for epoch in range(epochs):
-        delimiter = b':='[epoch % 2]
-        batch = []
-        for key, answer in facts:
-            prompt = (*scope, delimiter, key)
-            batch.extend([(prompt, answer), ((*prompt, answer), ord('.'))])
-        rng.shuffle(batch)
-        examples.extend(batch)
-    return examples
-
-
-def fact_accuracy(model, facts, scope=b''):
-    # Score content using a held-out prompt wrapper and a fixed two-label choice.
-    outcomes = []
-    for key, answer in facts:
-        for delimiter in b':=':
-            scores = logits(model, (ord('['), *scope, delimiter, key))
-            outcomes.append(scores[answer].item() > scores[ord('0') + ord('1') - answer].item())
-    return sum(outcomes) / len(outcomes)
-
-
-def format_probability(model, facts, scope=b''):
-    return sum(
-        mx.softmax(logits(model, (*scope, ord(':'), key, answer)))[ord('.')].item() for key, answer in facts
-    ) / len(facts)
 
 
 @pytest.mark.parametrize('seed', [11, 22, 33])

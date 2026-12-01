@@ -11,6 +11,7 @@ import mlx.core as mx
 import mlx.utils as util
 
 import tmt.util.validation as validation
+from tmt.runtime.regularization import FrozenTeacher, kl_divergence, log_probs
 
 if TYPE_CHECKING:
     from tmt.model.blocks import Config, Fields
@@ -90,6 +91,17 @@ class FormatControl:
 
 
 @dataclass(frozen = True)
+class BufferFreeAnchor:
+    """Pre-wake teacher captured before the first write to the new episode buffer."""
+
+    _owner: Consolidation
+    _teacher: FrozenTeacher
+
+    @property
+    def nbytes(self) -> int: return self._teacher.nbytes
+
+
+@dataclass(frozen = True)
 class SleepReport:
     steps: int
     loss: float
@@ -119,13 +131,6 @@ class Consolidation:
     def clear_fast(self) -> None:
         self._fast = mx.zeros_like(self._fast)
 
-    def _replay_prefix(self, model: Model, prefix: tuple[int, ...]) -> None:
-        # Reconstruct the recurrent features with detached prefix state.
-        model.reset()
-        for token in prefix:
-            model.step(mx.array(token), frozen = True, fast = False)
-        model.evaluate()
-
     def wake_step(
         self, model: Model, inputs: ModelInputs, prefix: tuple[int, ...] = (),
         metrics: dict[str, float] | None = None
@@ -143,7 +148,7 @@ class Consolidation:
 
         snapshot = model.snapshot()
         try:
-            self._replay_prefix(model, context[:-1])
+            model.replay_prefix(context[:-1])
             (features, _, _), (slow, _) = model.step(mx.array(current), fast = False)
             arrival = self.predict(features, slow)
             probabilities = mx.softmax(arrival)
@@ -154,7 +159,7 @@ class Consolidation:
             loss = mx.logsumexp(arrival) - arrival[target]
             episode = Episode(context, target, arrival.astype(mx.float16), teacher.astype(mx.float16))
             stop = probabilities[256:257]
-            mx.eval(fast, loss, stop, arrival, episode.arrival, episode.teacher)
+            validation.arrays_finite((fast, loss, stop, arrival, episode.arrival, episode.teacher), 'wake state and logits')
         finally:
             model.restore(snapshot)
 
@@ -168,11 +173,22 @@ class Consolidation:
         validation.require(prior, 'FormatControl requires prior-stream episodes')
         return FormatControl(self, prior)
 
-    def sleep(self, model: Model, *, control: FormatControl | None = None) -> SleepReport:
+    def begin_buffer_free_wake(self, model: Model) -> BufferFreeAnchor:
+        validation.require(model.consolidation is self, 'memory belongs to another model')
+        validation.require(self.memory.seen == 0, 'buffer-free wake requires a fresh episode buffer')
+        validation.require(self.config.anchor_mode == 'uniform', 'buffer-free wake requires uniform anchor weighting')
+        return BufferFreeAnchor(self, FrozenTeacher(model))
+
+    def sleep(
+        self, model: Model, *, control: FormatControl | None = None, anchor: BufferFreeAnchor | None = None,
+    ) -> SleepReport:
         """Train slow weights on a bounded replay schedule and clear the fast residual."""
         validation.require(model.consolidation is self, 'memory belongs to another model')
         if control is not None:
             validation.require(control._owner is self, 'FormatControl belongs to another memory')
+        if anchor is not None:
+            validation.require(control is None, 'buffer-free anchor cannot be used with prior replay')
+            validation.require(anchor._owner is self, 'buffer-free anchor belongs to another memory')
         episodes = self.memory.episodes if control is None else control._prior
         if not episodes: return SleepReport(0, 0.0, 0.0, 0.0)
 
@@ -183,11 +199,12 @@ class Consolidation:
         steps = self.config.sleep_steps
         try:
             for episode in replay_schedule(episodes, steps, self.config.seed):
-                self._replay_prefix(model, episode.context[:-1])
+                anchor_logits = None if anchor is None else anchor._teacher.logits(episode.context)
+                model.replay_prefix(episode.context[:-1])
                 terms: dict[str, float] = {}
                 loss, _ = model.train_step(
                     (episode.context[-1], episode.target, episode.target == 256),
-                    terms, logit_loss = lambda logits: self._distill(logits, episode)
+                    terms, logit_loss = lambda logits: self._distill(logits, episode, anchor_logits)
                 )
                 total_loss += float(loss.item())
                 teacher_kl += terms['teacher_kl'] / self.config.teacher_weight
@@ -203,26 +220,20 @@ class Consolidation:
         self.clear_fast()
         return SleepReport(steps, total_loss / steps, teacher_kl / steps, anchor_kl / steps)
 
-    def _distill(self, logits: mx.array, episode: Episode) -> dict[str, mx.array]:
-        student = logits - mx.logsumexp(logits)
-
-        def log_probs(logits: mx.array) -> mx.array:
-            logits = logits.astype(mx.float32)
-            return logits - mx.logsumexp(logits)
-
-        def kl(teacher: mx.array) -> mx.array:
-            return mx.sum(mx.exp(teacher) * (teacher - student))
-
-        arrival = log_probs(episode.arrival)
+    def _distill(
+        self, logits: mx.array, episode: Episode, anchor_logits: mx.array | None = None,
+    ) -> dict[str, mx.array]:
+        student = log_probs(logits)
+        anchor = log_probs(episode.arrival if anchor_logits is None else anchor_logits)
         anchor_weight = self.config.anchor_weight
         if self.config.anchor_mode == 'surprise_gated':
             # Surprise uses the pre-adaptation prediction stored with the episode.
             temperature = max(self.config.anchor_temperature, mx.finfo(mx.float32).smallest_normal)
-            anchor_weight = anchor_weight * mx.exp(arrival[episode.target] / temperature)
+            anchor_weight = anchor_weight * mx.exp(anchor[episode.target] / temperature)
 
         return {
-            'teacher_kl': self.config.teacher_weight * kl(log_probs(episode.teacher)),
-            'anchor_kl': anchor_weight * kl(arrival),
+            'teacher_kl': self.config.teacher_weight * kl_divergence(student, log_probs(episode.teacher)),
+            'anchor_kl': anchor_weight * kl_divergence(student, anchor),
         }
 
     def checkpoint_tensors(self) -> dict[str, mx.array]:
@@ -253,6 +264,7 @@ class Consolidation:
         validation.require(count == min(seen, self.config.capacity), 'inconsistent episode count')
         for name in ('arrival', 'teacher'):
             validation.array_shape(tensors[name], (count, vocab), mx.float16, f'episode {name} logits')
+        validation.arrays_finite((tensors['fast'], tensors['arrival'], tensors['teacher']), 'consolidation tensors')
 
         episodes = []
         for index, (length, target, *tokens) in enumerate(tensors['tokens'].tolist()):

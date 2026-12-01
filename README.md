@@ -123,8 +123,25 @@ For test-time adaptation from Python, call `model.consolidation.wake_step(model,
 Capture `control = model.consolidation.format_control()` before a new session to run the prior-stream ablation. On that control arm, call `model.consolidation.sleep(model, control=control)` after wake to use the same step budget and loss on prior clauses. The synthetic comparison runs five arms and three seeds with 64 slow updates per arm. It tests both the original disjoint subjects and a scoped stream that reuses four subjects with reversed labels. It scores factual labels separately from punctuation probability.
 
 ```bash
-PYTHONPATH=./src pytest -q -s test/runtime/test_sleep_consolidation.py -k sequential_forgetting_comparison
+python -m pytest -q -s test/runtime/test_sleep_consolidation.py -k sequential_forgetting_comparison
 ```
+
+### Buffer-free consolidation and EWC
+
+To run buffer-free sleep, pretrain the slow model with an empty consolidation reservoir and uniform anchor weighting. Capture `anchor = model.consolidation.begin_buffer_free_wake(model)`, then call `wake_step` on the new stream and `model.consolidation.sleep(model, anchor=anchor)`. Each sleep update combines the model loss with KL to the episode's adapted wake logits and KL to the frozen pre-wake slow model on that same new context. The frozen model carries slow weights for the live session. Its recurrent state starts empty and each teacher prediction resets the context. Capture the anchor before the first wake write.
+
+Pass an `EWC` object to `model.train_step(..., ewc=ewc)` to apply a diagonal Fisher anchor. `EWC.estimate` averages the squared per-example next-token cross-entropy gradients at the reference weights using detached prefixes. Coupled EWC adds `λ * F * (θ - θ*)` to the task gradient. Decoupled EWC updates the task optimizer first, then pulls the resulting weights toward the reference by `min(lr * λ * F, 1)` per coordinate, using the learning rate from that update. Clipping keeps the pull within the interval between the updated weight and its reference.
+
+Run the offline five-seed scoped-overlap comparison after installing TMT.
+
+```bash
+python -m tmt.runtime.regularization_benchmark
+python -m pytest -q -p no:cacheprovider
+```
+
+The benchmark emits one JSON object per seed. Every arm gets 64 slow updates after the shared pretraining. The EWC sweep compares AdamW with coupled and decoupled pulls and momentum-free SGD with a coupled pull, all at the same learning rate. The fixed sweep uses λ = 0, 1, 10, 100, 1,000, 10,000, and 50,000. The upper end was chosen from the prior-stream Fisher scale and is the head-to-head setting. Online LwF and buffer-free sleep use anchor weight 1.0. Sleep uses wake teacher weight 0.5. The leading recall wrapper appears only during scoring.
+
+CE Replay and Sleep Uniform KL both use all their scheduled updates for the same mixed reservoir and replay order. FormatControl spends those updates on the captured prior stream. Prior buffer bytes count the retained token and logit tensor payload at the prior-to-new boundary. Anchor bytes count the frozen slow weights for LwF and the reference weights plus diagonal Fisher for EWC. These figures describe payloads. Wall time covers arm-specific preparation, wake, and slow updates. It excludes shared pretraining, model cloning, and scoring.
 
 ## Contributing
 

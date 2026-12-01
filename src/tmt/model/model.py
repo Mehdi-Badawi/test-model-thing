@@ -8,6 +8,7 @@ import mlx.utils as util
 import tmt.model.blocks as blocks
 import tmt.model.tokenizers as tokenizers
 from tmt.runtime.consolidation import Consolidation, ConsolidationConfig
+from tmt.runtime.regularization import EWC
 import tmt.util.validation as validation
 
 from collections.abc import Callable
@@ -46,7 +47,10 @@ class Optimizer:
         )
         return self.config['lr'][2] * (1.0 - 0.9 * progress)
 
-    def apply(self, model: Model, grads: blocks.GradTree) -> None:
+    def apply(self, model: Model, grads: blocks.GradTree, ewc: EWC | None = None) -> None:
+        if ewc is not None and not ewc.decoupled:
+            grads = ewc.coupled_gradients(grads, model.trainable_parameters())
+
         if self.compiled is None:
             self.opt.update(model, grads)
             self.evaluate(model)
@@ -59,6 +63,9 @@ class Optimizer:
         else:
             model.update(self.compiled(model.trainable_parameters(), grads))
             self.evaluate(model)
+
+        if ewc is not None and ewc.decoupled:
+            model.update(ewc.pull(model.trainable_parameters(), self.opt.learning_rate))
 
     def evaluate(self, model: Model) -> None: mx.eval(model.parameters(), self.opt.state)
 
@@ -118,6 +125,25 @@ class Model(nn.Module):
             block.validate_runtime(fields)
         for block, fields in zip(self.blocks, snapshot): block.restore(fields)
 
+    def replay_prefix(self, prefix: tuple[int, ...]) -> None:
+        """Start a context and reconstruct its detached recurrent state."""
+        self.reset()
+        for token in prefix:
+            self.step(mx.array(token), frozen = True, fast = False)
+        self.evaluate()
+
+    def context_logits(self, context: tuple[int, ...]) -> mx.array:
+        """Score a context with slow weights and restore the caller's state."""
+        validation.require(context, 'scoring requires a nonempty context')
+        snapshot = self.snapshot()
+        try:
+            self.replay_prefix(context[:-1])
+            _, (logits, _) = self.step(mx.array(context[-1]), fast = False)
+            mx.eval(logits)
+            return logits
+        finally:
+            self.restore(snapshot)
+
     # train and inference
 
     def sample(self, output: mx.array, key: mx.array | None = None) -> mx.array:
@@ -152,7 +178,32 @@ class Model(nn.Module):
 
     def train_step(
         self, inputs: ModelInputs, metrics: dict[str, float] | None = None, *,
-        logit_loss: Callable[[mx.array], dict[str, mx.array]] | None = None
+        logit_loss: Callable[[mx.array], dict[str, mx.array]] | None = None,
+        ewc: EWC | None = None,
+    ) -> tuple[mx.array, ...]:
+        if ewc is None and logit_loss is None:
+            return self._train_step(inputs, metrics, None, None)
+
+        params = self.trainable_parameters()
+        state = util.tree_map(lambda value: value, self.optimizer.opt.state)
+        snapshot = self.snapshot()
+        terms: dict[str, float] = {}
+        try:
+            result = self._train_step(inputs, terms, logit_loss, ewc)
+            arrays = util.tree_flatten((self.parameters(), self.optimizer.opt.state))
+            validation.arrays_finite((value for _, value in arrays), 'regularized training state')
+        except BaseException:
+            self.update(params)
+            self.optimizer.opt.state = state
+            self.optimizer.compiled = None
+            self.restore(snapshot)
+            raise
+        if metrics is not None: metrics.update(terms)
+        return result
+
+    def _train_step(
+        self, inputs: ModelInputs, metrics: dict[str, float] | None,
+        logit_loss: Callable[[mx.array], dict[str, mx.array]] | None, ewc: EWC | None,
     ) -> tuple[mx.array, ...]:
         current, target, _ = inputs
 
@@ -213,10 +264,16 @@ class Model(nn.Module):
 
         self.evaluate()
 
-        mx.eval(loss, *terms.values())
+        if logit_loss is not None or ewc is not None:
+            validation.arrays_finite((loss, output, *terms.values()), 'regularized training loss and logits')
+        else:
+            mx.eval(loss, *terms.values())
         if metrics is not None: metrics.update({name: float(value.item()) for name, value in terms.items()})
 
-        self.optimizer.apply(self, grads)
+        if ewc is None:
+            self.optimizer.apply(self, grads)
+        else:
+            self.optimizer.apply(self, grads, ewc = ewc)
         return loss, (output, stop)
 
     def __call__(self, inputs: ModelInputs, frozen: bool) -> tuple[mx.array, ...]:

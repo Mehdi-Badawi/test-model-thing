@@ -144,6 +144,12 @@ def arrays_match(actual: Any, expected: Any, name: str) -> None:
     key_difference(actual, expected, name)
     for key in expected: array_match(actual[key], expected[key], f'{name}: {key}')
 
+def arrays_finite(values: Iterable[Any], name: str) -> None:
+    import mlx.core as mx
+
+    checks = [mx.all(mx.isfinite(value)) for value in values]
+    require(not checks or mx.all(mx.stack(checks)).item(), f'{name} must be finite')
+
 # files
 
 type FilePath = str | PathLike[str]
