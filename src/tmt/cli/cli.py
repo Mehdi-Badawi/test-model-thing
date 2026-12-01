@@ -88,6 +88,7 @@ HANDLERS: dict[str, commands.Handler] = {
     'train': handlers.handle_train,
     'evaluate': handlers.handle_evaluate,
     'benchmark': handlers.handle_benchmark,
+    'distraction-benchmark': handlers.handle_distraction_benchmark,
     'generate': handlers.handle_generate,
     'sweep': handlers.handle_sweep,
     'inspect': handlers.handle_inspect,

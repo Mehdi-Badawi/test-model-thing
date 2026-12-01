@@ -10,9 +10,30 @@ import tmt.util.validation as validation
 import argparse
 import glob
 import json
+import sys
 from pathlib import Path
 
 # handlers
+
+def handle_distraction_benchmark(args: argparse.Namespace, _: argparse.ArgumentParser) -> None:
+    from tmt.runtime import distraction_benchmark
+
+    settings = {
+        key: getattr(args, key)
+        for key in ('seeds', 'focus_epochs', 'warmup_epochs')
+        if getattr(args, key) is not None
+    }
+    if args.output is not None:
+        validation.file_parent(args.output)
+        if Path(args.output).exists():
+            raise FileExistsError(f'output file already exists: {args.output}')
+    result = distraction_benchmark.run_benchmark(
+        **settings, progress=lambda line: print(line, file=sys.stderr, flush=True),
+    )
+    if args.output is None:
+        print(json.dumps(result, indent=4, allow_nan=False))
+    else:
+        checkpoint.write_json(args.output, result, exclusive=True)
 
 def handle_init(args: argparse.Namespace, _: argparse.ArgumentParser) -> None:
     updates, max_bytes, log_interval, save_interval, eval_interval, sample_interval, sample_prompt, sample_seed, sample_length = commands.fetch_defaults(
