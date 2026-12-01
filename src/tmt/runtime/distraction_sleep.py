@@ -132,16 +132,19 @@ class SleepConsolidation:
         plan, _, _ = self.draw_plan(eligible, gate_wake=self.gate_wake)
         return plan
 
-    def draw_plan(self, eligible: tuple[int, ...], *, gate_wake: bool) -> tuple[SleepPlan, list[int], list[Record]]:
+    def draw_plan(
+        self, eligible: tuple[int, ...], *, gate_wake: bool, wake_limit: int = WAKE_RECORDS,
+        recent_limit: int = RECENT_REPLAYS,
+    ) -> tuple[SleepPlan, list[int], list[Record]]:
         wake_sample = self.rng.sample(range(CYCLE_RECORDS), WAKE_RECORDS)
         ranked = self.rng.sample(range(CYCLE_RECORDS), CYCLE_RECORDS)
         wake_focus = ()
         if gate_wake:
             # Prefer the paired wake draw, then backfill from other admitted arrivals.
             wake_order = dict.fromkeys((*wake_sample, *ranked))
-            wake_sample = [index for index in wake_order if index in eligible][:WAKE_RECORDS]
+            wake_sample = [index for index in wake_order if index in eligible][:wake_limit]
             wake_focus = tuple(self.wake_focus_rng.sample(self.focus, WAKE_RECORDS - len(wake_sample)))
-        recent = tuple(index for index in ranked if index in eligible)[:RECENT_REPLAYS]
+        recent = tuple(index for index in ranked if index in eligible)[:recent_limit]
         focus_draw = self.rng.sample(self.focus, WAKE_RECORDS)
         focus = tuple(focus_draw[:WAKE_RECORDS - len(recent)])
         return SleepPlan(tuple(sorted(wake_sample)), eligible, recent, focus, wake_focus), ranked, focus_draw

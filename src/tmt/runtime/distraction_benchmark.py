@@ -14,9 +14,10 @@ from mlx.utils import tree_map
 from tmt.model.model import Model
 from tmt.model.tokenizers import BPE
 from tmt.runtime import checkpoint
+from tmt.runtime.distraction_content import AssertionCodec, ContentSleep, R10_SETTINGS
 from tmt.runtime.distraction_data import (
     ADVERSARIAL_BUDGETS, ARRIVAL_PARTITIONS, BUDGETS, MIXED_PARTITIONS, PROBE_TEMPLATES,
-    Corpus, Fact, Record, Slot, make_corpus,
+    Corpus, Fact, Record, Slot, make_content_stress_corpus, make_corpus,
 )
 from tmt.runtime.distraction_gate import R8_SETTINGS, R9_SETTINGS, RecurrenceSleep, UnifiedSleep
 from tmt.runtime.distraction_sleep import (
@@ -39,7 +40,13 @@ UNIFIED_ARMS = {
     'R9-window96': replace(R9_SETTINGS, window_arrivals=96),
     'R9-window288': replace(R9_SETTINGS, window_arrivals=288),
 }
-AVAILABLE_ARMS = (*ARMS, 'R8', *UNIFIED_ARMS)
+CONTENT_MATRIX_ARMS = ('R10', 'R8', 'R9', 'R7', 'R2', 'R1', 'R0', 'FormatControl')
+CONTENT_ARMS = {
+    'R10': R10_SETTINGS,
+    'R10-matched-schedule': replace(R10_SETTINGS, wake_limit=WAKE_RECORDS, recent_limit=RECENT_REPLAYS),
+    'R10-raw-training': R10_SETTINGS,
+}
+AVAILABLE_ARMS = (*ARMS, 'R8', *UNIFIED_ARMS, *CONTENT_ARMS)
 DEFAULT_SEEDS = (11, 22, 33)
 DEFAULT_FOCUS_EPOCHS = 12
 DEFAULT_WARMUP_EPOCHS = 6
@@ -277,10 +284,12 @@ def run_seed(
     seed: int, focus_epochs: int, warmup_epochs: int, progress: Callable[[str], None],
     *, arms: tuple[str, ...] = ARMS, matched_syntax: bool = False,
     adversarial: bool = False, mixed: bool = False, budgets: tuple[int, ...] = BUDGETS,
+    content_stress: str | None = None,
 ) -> dict:
     started = perf_counter()
-    corpus = make_corpus(
-        seed, focus_epochs, warmup_epochs, matched_syntax=matched_syntax, adversarial=adversarial, mixed=mixed,
+    corpus = (
+        make_content_stress_corpus(seed, focus_epochs, warmup_epochs, content_stress) if content_stress else
+        make_corpus(seed, focus_epochs, warmup_epochs, matched_syntax=matched_syntax, adversarial=adversarial, mixed=mixed)
     )
     model = new_model(corpus.tokenizer, seed)
     phases = {}
@@ -298,7 +307,7 @@ def run_seed(
     progress(f'seed {seed}: focus complete, 0x salient greedy accuracy {baseline["salient_greedy_prefix_accuracy"]:.3f}')
 
     rows = []
-    partitions = MIXED_PARTITIONS if mixed else ARRIVAL_PARTITIONS if adversarial else ('updated', 'noise')
+    partitions = MIXED_PARTITIONS if mixed else ARRIVAL_PARTITIONS if adversarial or content_stress else ('updated', 'noise')
     exposed = dict.fromkeys(partitions, 0)
     exposure = {}
     previous = 0
@@ -314,7 +323,7 @@ def run_seed(
             model = new_model(corpus.tokenizer, seed)
             state.restore(model)
         sleep = None
-        audit = SleepAudit(partitions) if arm in (*SLEEP_ARMS, 'R8', *UNIFIED_ARMS) else None
+        audit = SleepAudit(partitions) if arm in (*SLEEP_ARMS, 'R8', *UNIFIED_ARMS, *CONTENT_ARMS) else None
         updates = 0
         partition_counts = dict.fromkeys(('neutral', 'replay', *partitions), 0)
         used = dict.fromkeys(partitions, 0)
@@ -346,6 +355,11 @@ def run_seed(
                             sleep = RecurrenceSleep(focus_teacher, corpus.focus, seed, answer_nll)
                         elif arm in UNIFIED_ARMS:
                             sleep = UnifiedSleep(focus_teacher, corpus.focus, seed, UNIFIED_ARMS[arm])
+                        elif arm in CONTENT_ARMS:
+                            sleep = ContentSleep(
+                                focus_teacher, corpus.focus, seed, AssertionCodec(corpus.tokenizer),
+                                CONTENT_ARMS[arm], normalize_training=arm != 'R10-raw-training',
+                            )
                         else:
                             sleep = SleepConsolidation(
                                 focus_teacher, corpus.focus, seed, gated=arm in ('R5', 'R7'), gate_wake=arm == 'R7',
@@ -435,11 +449,15 @@ def run_benchmark(
     progress: Callable[[str], None] = lambda _: None,
     *, arms: tuple[str, ...] | None = None, matched_syntax: bool = False,
     adversarial: bool = False, mixed: bool = False, budgets: tuple[int, ...] | None = None,
+    content_stress: str | None = None,
 ) -> dict:
     if arms is None:
-        arms = (*MATRIX_ARMS, 'R9') if mixed else MATRIX_ARMS if adversarial else ARMS
+        if content_stress:
+            arms = CONTENT_MATRIX_ARMS
+        else:
+            arms = (*MATRIX_ARMS, 'R9') if mixed else MATRIX_ARMS if adversarial else ARMS
     if budgets is None:
-        budgets = ADVERSARIAL_BUDGETS if adversarial or mixed else BUDGETS
+        budgets = ADVERSARIAL_BUDGETS if adversarial or mixed or content_stress else BUDGETS
     validation.require(bool(seeds) and len(set(seeds)) == len(seeds), 'provide at least one distinct seed')
     for seed in seeds:
         validation.seed(seed)
@@ -452,6 +470,8 @@ def run_benchmark(
     validation.require(type(mixed) is bool, 'mixed must be a boolean')
     validation.require(not (adversarial and mixed), 'choose either the hard adversarial or mixed stream')
     validation.require(not (mixed and matched_syntax), 'the mixed stream already uses both styles')
+    validation.require(content_stress in (None, 'paraphrase', 'persistent'), 'unknown content stress condition')
+    validation.require(not (content_stress and (adversarial or mixed or matched_syntax)), 'choose one content stress stream')
     validation.require(
         bool(budgets) and budgets[0] == 0 and list(budgets) == sorted(set(budgets)) and all(b in BUDGETS for b in budgets),
         f'budgets must be increasing, start at zero, and be chosen from {BUDGETS}',
@@ -462,6 +482,7 @@ def run_benchmark(
         run_seed(
             seed, focus_epochs, warmup_epochs, progress,
             arms=arms, matched_syntax=matched_syntax, adversarial=adversarial, mixed=mixed, budgets=budgets,
+            content_stress=content_stress,
         )
         for seed in seeds
     ]
@@ -490,11 +511,16 @@ def run_benchmark(
             'warmup_epochs': warmup_epochs,
             'arms': list(arms),
             'budgets': list(budgets),
-            'regime': 'mixed' if mixed else 'hard-adversarial' if adversarial else 'standard',
-            'matched_syntax': matched_syntax or adversarial,
+            'regime': content_stress or ('mixed' if mixed else 'hard-adversarial' if adversarial else 'standard'),
+            'matched_syntax': bool(matched_syntax or adversarial or content_stress),
             'r8': asdict(R8_SETTINGS) if 'R8' in arms else None,
             'r9': asdict(R9_SETTINGS) if 'R9' in arms else None,
             'r9_variants': {arm: asdict(UNIFIED_ARMS[arm]) for arm in arms if arm in UNIFIED_ARMS and arm != 'R9'},
+            'r10': asdict(R10_SETTINGS) if 'R10' in arms else None,
+            'r10_variants': {
+                arm: {**asdict(CONTENT_ARMS[arm]), 'normalize_training': arm != 'R10-raw-training'}
+                for arm in arms if arm in CONTENT_ARMS and arm != 'R10'
+            },
             'model': checkpoint.group_config(MODEL_CONFIG),
             'surprise_threshold_nats': SURPRISE_THRESHOLD,
             'probe_templates': list(PROBE_TEMPLATES),

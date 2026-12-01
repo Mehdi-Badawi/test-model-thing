@@ -1,7 +1,7 @@
 """MIT-licensed synthetic board meeting and party chatter fixtures."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import product
 from random import Random
 
@@ -13,6 +13,7 @@ ADVERSARIAL_BUDGETS = (0, 2, 5, 10)
 ARRIVAL_PARTITIONS = ('updated', 'novel_update', 'noise', 'familiar_noise')
 MIXED_PARTITIONS = (*ARRIVAL_PARTITIONS, 'standard_noise')
 RECORD_TEMPLATE = 'the record for {entity}: status is '
+PARAPHRASE_TEMPLATE = 'for the record {entity}: status is '
 FOCUS_TEMPLATE = 'Memo note: ' + RECORD_TEMPLATE
 PARTY_TEMPLATE = 'Party chat: ' + RECORD_TEMPLATE
 PROBE_TEMPLATES = ('For the final, ' + RECORD_TEMPLATE, 'Review the archive: ' + RECORD_TEMPLATE)
@@ -174,6 +175,55 @@ def make_corpus(
             stream.append(Slot(incoming, partition, record(template, *neutral[2 * index])))
             stream.append(Slot(party, 'noise', record(noise_template, *neutral[2 * index + 1]), replay))
     return Corpus(tokenizer, warmup, focus, tuple(stream[:n_slots]), salient, updated, seen, unseen)
+
+
+def paraphrase_stream(corpus: Corpus, seed: int) -> Corpus:
+    """Use both content views for all cohorts with one shared outer wrapper."""
+    rng = Random(f'distraction-content-views:{seed}')
+    left_text, right_text = PARAPHRASE_TEMPLATE.split('{entity}')
+    left = tuple(corpus.tokenizer.encode(left_text.encode('ascii')))
+    right = tuple(corpus.tokenizer.encode(right_text.encode('ascii')))
+
+    def rephrase(record: Record) -> Record:
+        if not rng.getrandbits(1):
+            return record
+        entity = record.prompt[-2]
+        prompt = (*record.prompt[:-5], *left, entity, *right)
+        if len(prompt) != len(record.prompt):
+            raise RuntimeError('paraphrase changed the target-token budget')
+        return replace(record, prompt=prompt)
+
+    return replace(corpus, stream=tuple(
+        replace(slot, incoming=rephrase(slot.incoming), neutral=rephrase(slot.neutral))
+        for slot in corpus.stream
+    ))
+
+
+def persistent_boundary(corpus: Corpus, seed: int) -> Corpus:
+    """Assign opposite roles to persistent unknown claims independently of stream generation."""
+    rng = Random(f'distraction-content-boundary:{seed}')
+    novel = tuple(rng.sample(corpus.noise_seen, len(corpus.noise_seen) // 2))
+    chatter = tuple(fact for fact in corpus.noise_seen if fact not in novel)
+    entities = {tuple(corpus.tokenizer.encode(fact.entity.encode('ascii')))[0] for fact in novel}
+    return replace(
+        corpus,
+        stream=tuple(
+            replace(slot, partition='novel_update')
+            if slot.incoming.prompt[-2] in entities else slot
+            for slot in corpus.stream
+        ),
+        novel=novel,
+        noise_seen=chatter,
+        noise_unseen=tuple(Fact(fact.entity, fact.alternative, fact.value) for fact in chatter),
+    )
+
+
+def make_content_stress_corpus(seed: int, focus_epochs: int, warmup_epochs: int, condition: str) -> Corpus:
+    if condition == 'paraphrase':
+        return paraphrase_stream(make_corpus(seed, focus_epochs, warmup_epochs, adversarial=True), seed)
+    if condition == 'persistent':
+        return persistent_boundary(make_corpus(seed, focus_epochs, warmup_epochs, matched_syntax=True), seed)
+    raise ValueError(f'unknown content stress condition {condition!r}')
 
 
 def hard_stream(seed, tokenizer, record, warmup, focus, salient, updated, party_ids, original, *, mixed=False) -> Corpus:

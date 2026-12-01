@@ -31,7 +31,10 @@ def handle_distraction_benchmark(args: argparse.Namespace, _: argparse.ArgumentP
 
     settings = {
         key: getattr(args, key)
-        for key in ('seeds', 'focus_epochs', 'warmup_epochs', 'arms', 'matched_syntax', 'adversarial', 'mixed', 'budgets')
+        for key in (
+            'seeds', 'focus_epochs', 'warmup_epochs', 'arms', 'matched_syntax',
+            'adversarial', 'mixed', 'budgets', 'content_stress',
+        )
         if getattr(args, key) is not None
     }
     if args.output is not None:
