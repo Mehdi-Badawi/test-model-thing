@@ -168,7 +168,7 @@ def _initial_wake(model, keys, prior: PriorReads, conflict: mx.array, beta: floa
 def _mask(logits: mx.array, prior: PriorReads, conflict: mx.array) -> mx.array:
     # Drop predicted obsolete probability mass only on flagged rows. KL's
     # softmax renormalizes it without changing sample count or update budget.
-    old_value = prior.predicted[:, None] == mx.arange(logits.shape[1])
+    old_value = prior.predicted[:, None] == mx.arange(logits.shape[-1])
     return mx.where(conflict[:, None] & old_value, logits + log(MASK_MASS), logits)
 
 
