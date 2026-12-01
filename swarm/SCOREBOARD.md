@@ -6,8 +6,10 @@ Negative and null results are preserved honestly.
 
 ## Throughput, Data & Tooling Baselines
 
-### Batched `(B, T)` Training (`feat/batched-training`, commit `da6a211`)
-- **Audit Status:** **`APPROVED`** (`claude-sonnet-5-5`, 97 CPU in 2.08s / 63 GPU tests passing; [PR Draft #1](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/01-batched-training.md)). *(Follow-up vectorization worker `feat/batched-vectorized-trace` running on VPS.)*
+### Batched `(B, T)` Training (`feat/batched-training`, commit `da6a211`) & Vectorized Loop (`feat/batched-vectorized-trace`, commit `5ab99a2`)
+- **Batched Training Audit Status:** **`APPROVED`** (`claude-sonnet-5-5`, 97 CPU in 2.08s / 63 GPU tests passing; [PR Draft #1](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/01-batched-training.md)).
+- **Vectorized Trace Loop (`feat/batched-vectorized-trace`, `5ab99a2`, VPS local, `in-audit` via `claude-sonnet-5-5`):** Compiled 16-token chunks + single gradient concatenation + shared sparse layout indices; **119 passed**, **`33–39%` fewer Python calls**, exact **`0` max abs diff** across `(1,1), (8,16), (16,16), (32,16)` (`tmt0` & `ceonly`) with bitwise `(1,1)` parity and `B*T <= 65536` guard. Single-core VPS CPU 5-run medians (`da6a211 -> 5ab99a2`):
+  - `tmt0 (8, 16)`: `4,342.57 -> 5,289.31 tok/s` (**`1.218x`**); `tmt0 (16, 16)`: `6,258.49 -> 7,753.10 tok/s` (**`1.239x`**); `tmt0 (32, 16)`: `8,988.16 -> 9,606.37 tok/s` (`1.069x`); `ceonly (32, 16)`: `9,975.60 -> 10,767.60 tok/s` (`1.079x`).
 - **Microbenchmark config:** 2,048 synthetic byte tokens, seed `11`, width `dim=64`, `layers=2`, equal token budget (2,048, 8, and 4 optimizer updates respectively).
 
 | Row | Branch / Config | Block | Batch `(B, T)` | Device / Backend | Tokens/s | Speedup vs `(1, 1)` | Eval BPB | Wall Clock (s) | Audit Status | Notes |
@@ -29,16 +31,16 @@ Negative and null results are preserved honestly.
   - **Audit real-vocab caveat:** Real `.py` code BPE (500 / 5,000 merges) measured **`8.7x–9.9x`** at `1 MB` and `~1.1x` at `1 KB`; adversarial dense random 50k-merge vocab was slower than baseline (`1 KB: 0.20 -> 2.3 ms`, `100 KB: 22 -> 93 ms`).
 
 ### Streaming ByteFiles & Resumable Corpus Iteration (`feat/streaming-bytefiles`, commit `eba00bf`, VPS local)
-- **Audit Status:** `in-audit` (`claude-sonnet-5-5` on VPS in `existing_worktree`; **97 passed**, step-for-step exact resume & identical model/optimizer tensors in both byte and BPE modes).
+- **Audit Status:** **`APPROVED`** (`claude-sonnet-5-5` on VPS; **97 passed in 1.64s**, 0 Crit/High, 1 non-blocking Medium portable-signature note, 3 Low; verified `0` mismatches across 10 adversarial step-resume matrices + real `SIGINT` `43/43` tensor match + `85,254` BPE suffix boundaries + 300 random corpora legacy parity; [PR Draft #13](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/13-streaming-bytefiles.md)). *(Follow-up `feat/streaming-portable-sig` running on VPS.)*
 - **Bounded memory (`tracemalloc` peak RSS with 64 KiB chunks):**
 
 | Corpus size | Streaming peak | Legacy `get()` peak |
 |---|---:|---:|
-| 2 MiB | `137,130 B` | `2,102,378 B` |
-| 16 MiB | `137,130 B` | `16,782,442 B` |
+| 2 MiB | `137,130 B` (`iter_chunks 137,042 B`) | `2,102,378 B` |
+| 16 MiB | `137,130 B` (`iter_chunks 137,042 B`) | `16,782,442 B` |
 
 ### Linux/WSL Install & Sweep Scripts (`feat/linux-cuda-install`, remediated commit `b6daf29`)
-- **Audit Status:** `in-reaudit` (`cursor/grok-4.7` on Host R; remediated High `--benchmark` `${seed_out}/*/*.safetensors` + `--name` discovery, `.gitattributes` `*.sh text eol=lf`, idempotent `printf '%q'` `# TMT_CUDA_HOME` preservation, and `require_arg` + `0 <= seed < 2^64` validation; **95 passed in 3.42s** + `bash -n OK` in WSL1).
+- **Audit Status:** **`APPROVED`** (`cursor/grok-4.7` re-audit on Host R; **0 Critical / 0 High / 0 Medium / 0 Low**, **95 passed in 2.75s**, `bash -n` exit 0, `0 CR` bytes; [PR Draft #11](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/11-linux-cuda-install.md)).
 
 ## Continual Learning & Forgetting Scoreboard
 
@@ -55,7 +57,7 @@ Negative and null results are preserved honestly.
 | R3 | Low-Rank Adapter (rank 4) | `feat/cl-forgetting-benchmark` | 1,284 | `0.667 +/- 0.144` (`6.675 +/- 3.152`) | `0.750 +/- 0.250` (`5.746 +/- 2.812`) | `+1.301 +/- 0.682` | `0.333 +/- 0.289` | `-0.214 +/- 0.459` | 912 updates | 3 | APPROVED | Base trunk frozen; 3.1% trainable params |
 
 ### Wave 3 Integrated 9-Arm Comparison Matrix (`feat/cl-integrated-matrix`, commit `fb04d6b`)
-- **Audit Status:** `in-audit` (`claude-sonnet-5-5` on VPS; **146 passed in 51.64s** on Host R WSL1; full 3-seed matrix `219.162s`).
+- **Audit Status:** **`APPROVED`** (`claude-sonnet-5-5` on VPS; **146 passed in 79.80s**, 0 Crit/High, 3 Medium fairness/power caveats, 6 Low; `(1,1)` bit-equal, `(1,3) <= 3e-8`, `0.0` lane isolation verified; [PR Draft #14](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/14-cl-integrated-matrix.md)).
 - Mean +/- sample SD across seeds `11, 22, 33` (`dim=64`, `layers=2`, `spread=16`, `(B, T)=(1, 1)`, 1,824 warmup + 912 updates per active arm; Sleep wall-clock includes wake phase):
 
 | Arm | New recall | Unchanged recall | Forgetting Δ BPB | Obsolete reversal rate | Updated margin (nats) | FormatControl Δ BPB | Trainable params | Wall-clock (s) |
@@ -85,7 +87,7 @@ Negative and null results are preserved honestly.
 *(Original stream means: `online 95.8 / 100.0`, `replay 85.4 / 89.6`, `uniform 95.8 / 72.9`, `surprise_gated 79.2 / 68.8`, `FormatControl 100.0 / 43.8`.)*
 
 ### Titans / TTT Neural Memory v1 & v2 (`feat/titans-ttt-block`, `feat/titans-conflict-erase`)
-- **v1 (`feat/titans-ttt-block`, remediated commit `290d3fb`):** `in-reaudit` (`claude-sonnet-5-5` on VPS; **87 passed in 12.64s** on Host R WSL1; `checkpoint.save` now rejects NaN/Inf `M` before writing and preserves prior valid checkpoints on rejected overwrite).
+- **v1 (`feat/titans-ttt-block`, remediated commit `290d3fb`):** **`APPROVED`** (`claude-sonnet-5-5` re-audit on VPS; **0 Critical / 0 High / 0 Medium**, 3 Low notes; **87 passed in 12.32s**; `checkpoint.save` rejects NaN/Inf `M` atomically before overwrite; [PR Draft #12](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/12-titans-ttt-block.md)). *(Wave 4 meta-unrolled episodic solver `feat/titans-episodic-meta` running on Host R.)*
   - **Mandatory Reset-`M` & Frozen-Slow-Weight Ablations (`ceonly`, `seeds=[11, 22, 33]`, 1,536 warmup + 768 Shift/`FormatControl` updates, 4-choice chance = 25%):** Slow weights alone were sufficient for `+75.0 pp` new-fact acquisition (`reset M` and `slow-only` both reached `100.0%` post-shift), while stored `M` added `+16.7 +/- 14.4 pp` changed-fact accuracy (`41.7%` vs `25.0%`); live Titans reversed fewer obsolete facts than `tmt0` (`41.7%` vs `83.3%`, with `0.0 +/- 0.0 pp` vs `16.7 +/- 28.9 pp` raw forgetting at `100%` starting unchanged ceiling). Shift wall-clock/throughput cost: `1.91s` (`402.4 tok/s`) vs `tmt0` `1.20s` (`640.0 tok/s`).
   - **Frozen-slow-weight episodic wake probe (`live M` vs `reset M` vs `slow-only`):** `TMT0 live` `23.4 -> 21.9%` (`-1.6 +/- 12.5 pp`), `Titans live M` `21.4 -> 24.0%` (`+2.6 +/- 4.8 pp`), `Titans reset M` `21.4 -> 24.0%` (`+2.6 +/- 1.8 pp`), `Titans slow-only` `21.4 -> 21.4%` (`0.0 +/- 0.0 pp`); paired stored-`M` contribution **`0.0 +/- 3.1 pp`** (motivating Wave 4 `feat/titans-episodic-meta`!).
 
@@ -103,4 +105,50 @@ Negative and null results are preserved honestly.
 - **Windowed TBPTT & Recall/Tracking Probes (`feat/tbptt-and-recall-probes`, commit `3f8ada6`, VPS local):** **`APPROVED`** (`claude-sonnet-5-5`, **85 passed in 3.88s**, 0 Crit/High, 2 non-blocking Med; [PR Draft #5](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/05-tbptt-and-recall-probes.md)). Honest negative smoke Issue #23 induction gains (`6b / 16b`, fixed 2,048 targets): Online `-0.00181 / -0.00251`, `K=4` `-0.00338 / -0.00389`, `K=8` `-0.00143 / -0.00205`, `K=16` `-0.00500 / -0.00867`; tracking top-1 (`2 / 4 / 8` items): Online `61.1% / 30.6% / 18.1%`, `K=8` `61.1% / 27.8% / 12.5%`.
 - **DiLoCo Multi-Peer & Quantized Pseudo-Gradients (`feat/diloco-p2p-proto`, commit `ead8e60`, VPS local):** **`APPROVED`** (`claude-sonnet-5-5` re-audit, **0 open findings**, **106 passed in 4.96s**; [PR Draft #6](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/06-diloco-p2p-proto.md)). `3.98x` int8 compression; clean 4-peer BPB `0.6571, 0.7330, 0.6777` (mean) vs `0.6668, 0.7404, 0.6805` (median); under 1 corrupt peer naive `mean` exploded (`2.2M–15.4M` BPB) while `trimmed_mean` / `coordinate_median` stayed bounded at **`0.614–0.727` BPB**.
 - **Revocable Modular Adapter `modular_cl` (`feat/modular-adapter-cl`, commit `ee9a6f5`, VPS local):** **`APPROVED`** (`claude-sonnet-5-5` re-audit, **0 open findings**, **84 passed in 12.73s**; [PR Draft #7](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/07-modular-adapter-cl.md)). Honest mixed 3-seed matched-LR (`0.05x` trunk LR, `6,689` vs `6,605` params) results: B kept top-1 in all runs; D revised top-1 (`Yes/No`, seeds `11/22/33`): `modular_oracle` `No / Yes / Yes` (`P=0.0610 / 0.9759 / 1.0000`), `modular_cosine` `No / No / Yes` (`0.0610 / 0.0961 / 0.7371`), `tmt0_matched` `Yes / Yes / Yes` (`0.5756 / 0.8106 / 0.9339`).
-- **Gated DeltaNet & CMS Blocks (`feat/gdn-cms-block`, commit `7613659`):** **`CHANGES_REQUESTED -> remediating`** (`codex/gpt-6.2-sol` passed **88/88 natively on VPS**, flagging 2 High + 3 Medium bugs: `_unit` zero-key NaN grad at `dim=1`, missing `validate_runtime` NaN/Inf on `gdn`/`cms`, logit-space decay trace autodiff divergence, `spread=1e8` float32 `decay_logit=Inf`, and `blocks.py` <-> `modern_blocks.py` circular import). Remediation active on Host R.
+- **Gated DeltaNet & CMS Blocks (`feat/gdn-cms-block`, remediated commit `ccc6c33`):** `in-reaudit` (`codex/gpt-6.2-sol` on VPS; **101/101 passed in Host R WSL1** with isolated `g++`, fixing all 5 prior findings: `_unit` squared-norm clamp at `dim=1`, `validate_runtime` NaN/Inf/shape on `gdn` & `cms`, per-step sigmoid trace accumulation matching autodiff, `±12` clipped half-life logits for `spread=1e8`, and clean non-circular import).
+
+## Wave 4 Breakthroughs & Honest Experimental Diagnostics (Running Into Wave 5)
+
+### Jack's 3-Tier Memory Hierarchy Prototype (`feat/three-tier-memory-bridge`, commit `bf0060e`, `in-audit` via Claude)
+- **Pytest:** **115 passed** on Host R WSL1. Tier 1 (`tmt0` working state) -> Tier 2 (surprise-gated fast-weight `M` with slow weights frozen) -> Tier 3 (surprise-gated wake-to-sleep consolidation + `M=0` reset).
+- **3-Seed Results (`seeds=[11, 22, 33]`, 128 matched slow updates, mean +/- SD):**
+  - **Paired `live - reset M` wake accuracy gap:** **`+64.58 +/- 21.95 pp`** (`77.08% -> 12.50%` with **0 slow updates**, proving `M` itself genuinely carries wake memory!).
+  - **Tier 2 -> Tier 3 sleep transfer gain (`post-sleep M=0` minus `reset M`):** **`+66.67 +/- 15.73 pp`** (`12.50% -> 79.17 +/- 19.09%`, reaching `100%` wake on seed 22!).
+  - **Honest Negative Diagnostics Driving Wave 5 (`feat/three-tier-learnability-gate`):** Raw surprise wrote `100.00%` of rare noise and `29.86%` of routine chatter ("surprise != relevance"), and wake-only Tier-3 sleep dropped prior retention (`54.17 +/- 36.08%`, seed 22 `12.50%`) below `CE Replay` (`87.50 +/- 12.50%`).
+
+| Arm | Slow Updates | Prior (%) | Wake (%) | Chatter NLL | tok/s | Wall (s) |
+|---|---:|---:|---:|---:|---:|---:|
+| Online | 128 | `25.00 +/- 12.50` | `100.00 +/- 0.00` | `0.89 +/- 0.01` | `473.26` | `0.27` |
+| Wake-Tier2 (`live M`) | 0 | `22.92 +/- 7.22` | **`77.08 +/- 15.73`** | `2.15 +/- 0.48` | `985.62` | `0.13` |
+| Wake-Tier2 (`reset M`) | 0 | `100.00 +/- 0.00` | `12.50 +/- 6.25` | `7.81 +/- 0.73` | `985.26` | `0.13` |
+| Full 3-Tier (`M=0` post-sleep) | 128 | `54.17 +/- 36.08` | **`79.17 +/- 19.09`** | `1.32 +/- 0.14` | `553.97` | `0.47` |
+| CE Replay | 128 | `87.50 +/- 12.50` | `58.33 +/- 7.22` | `1.26 +/- 0.25` | `470.41` | `0.27` |
+| FormatControl | 128 | `100.00 +/- 0.00` | `12.50 +/- 6.25` | `7.27 +/- 0.69` | `442.12` | `0.29` |
+
+### Multi-Session (4-Night) Continual Learning (`feat/multisession-sleep-cl`, commit `ab5e16b`, `in-audit` via Gemini)
+- **Pytest & Resume:** **106 passed in 35.72s** on Host R WSL1; benchmark ran in `17.16s`; Night-2 stop/resume matched uninterrupted scores identically across all 5 arms and 3 seeds (exact 64 slow updates per session).
+- **Night-4 Multi-Session Summary (`S1..S4` scoped-overlap sequence, seeds `11, 22, 33`, `mean +/- SD`):**
+
+| Arm | S1–S3 Retention (%) | S4 Plasticity (%) | Backward Transfer (pp) | Forgetting (pp) | Total Time (s) |
+|---|---:|---:|---:|---:|---:|
+| Online | `48.61 +/- 2.41` (`S1: 14.58%`) | `95.83 +/- 7.22` | `-45.83 +/- 8.33` | `45.83 +/- 8.33` | `0.85 +/- 0.03` |
+| CE Replay | **`62.50 +/- 3.61`** (`S1: 62.50%`) | `68.75 +/- 6.25` | `-15.28 +/- 4.81` | `18.75 +/- 5.51` | `0.84 +/- 0.01` |
+| Sleep Uniform KL | `60.42 +/- 5.51` (`S1: 54.17%`) | `62.50 +/- 21.65` | `-14.58 +/- 5.51` | `15.97 +/- 7.89` | `1.27 +/- 0.02` |
+| Sleep Surprise-Gated KL | `58.33 +/- 10.42` (`S1: 45.83%`) | `68.75 +/- 10.83` | **`-13.89 +/- 10.69`** | **`15.28 +/- 11.47`** | `1.27 +/- 0.01` |
+| FormatControl (`S1` only) | `50.69 +/- 3.18` (`S1: 100.00%`) | `33.33 +/- 13.01` | `+2.78 +/- 2.41` | `2.78 +/- 2.41` | `1.04 +/- 0.03` |
+
+*(S1 retention drifted over 4 nights under reservoir KL — Wave 5 `feat/multisession-origin-anchor` tests frozen origin-night anchors + session-stratified buffers.)*
+
+### Generative Dreaming vs Replay-Buffer Sleep (`feat/sleep-dreaming-v3`, commit `197c40a`, VPS local)
+- **Pytest:** **107 passed in 44.87s** on VPS CPU (benchmark `29.47s`). Evaluated Google Sleep's dreaming mechanism on the hard `scoped_overlap` benchmark (64 slow updates, starting prior 100%).
+- **Honest Ablation Results (`seeds=[11, 22, 33]`):** Pure buffer-free dreaming collapsed to **`3–8` unique synthetic contexts/seed** (`4.67 +/- 2.89`) and retained only `12.50%` prior accuracy; `Hybrid Dreaming + 25% Buffer` retained **`66.67%` prior / `68.75%` new** (cutting raw carried storage by 75%: `16` episodes / `16,832 B` vs `64` / `67,328 B`, vs `CE Replay 62.50% / 62.50%` and `Sleep Uniform KL 79.17% / 62.50%`), motivating Wave 5 `feat/sleep-dreaming-diverse` with missing `25%-buffer-only` controls + deduplicated diverse dreaming!
+
+| Arm | Prior (%) | New (%) | Raw Prior Carried (eps / B) | Time (s) |
+|---|---:|---:|---:|---:|
+| Online | `25.00 +/- 12.50` | `100.00 +/- 0.00` | `0 / 0` | `0.259` |
+| CE Replay (full) | `62.50 +/- 12.50` | `62.50 +/- 12.50` | `64 / 67,328` | `0.204` |
+| Sleep Uniform KL (full) | `79.17 +/- 7.22` | `62.50 +/- 12.50` | `64 / 67,328` | `0.250` |
+| Sleep Surprise-Gated KL (full) | **`83.33 +/- 7.22`** | `58.33 +/- 7.22` | `64 / 67,328` | `0.261` |
+| Sleep Dreaming KL (`0%` raw buffer) | `12.50 +/- 10.83` | `83.33 +/- 7.22` | **`0 / 0`** | `0.792` |
+| Sleep Hybrid Dreaming + 25% Buffer | `66.67 +/- 7.22` | `68.75 +/- 10.83` | `16 / 16,832` | `0.750` |
+| FormatControl | `100.00 +/- 0.00` | `22.92 +/- 13.01` | `64 / 67,328` | `0.467` |
