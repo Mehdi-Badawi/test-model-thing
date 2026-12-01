@@ -1,4 +1,4 @@
-"""Local six-arm scoped-overlap and distraction experiment."""
+"""Matched-budget wake-gating and prior-rehearsal ablation."""
 
 from __future__ import annotations
 
@@ -19,7 +19,15 @@ from tmt.runtime.consolidation import Episode, replay_schedule
 from tmt.util.validation import require
 
 SEEDS = (11, 22, 33)
-ARMS = ('Online', 'Wake-Tier2 live', 'Wake-Tier2 reset', 'Full 3-Tier', 'CE Replay', 'FormatControl')
+BUDGET = 128
+PRIOR_RATIO = 0.625
+ONLINE, CE, CONTROL = 'Online', 'CE Replay', 'FormatControl'
+RAW = '3-Tier Raw Surprise (wake-only)'
+BALANCED = '3-Tier Raw Surprise (balanced)'
+LEARN = '3-Tier Learnability Gain'
+RECUR = '3-Tier Recurrence+Surprise'
+GATED_ARMS = (RAW, BALANCED, LEARN, RECUR)
+KINDS = ('routine', 'rare', 'fact', 'format')
 LABELS = b'01'
 PRIOR = tuple((key, LABELS[i % 2]) for i, key in enumerate(b'abcdefgh'))
 NOVEL = tuple((key, sum(LABELS) - target) for key, target in PRIOR[:4]) + tuple(
@@ -175,59 +183,36 @@ class Result:
 
 def run_seed(seed, path):
     arrivals, replay_arrivals = wake_stream(seed)
-    budget = len(arrivals)
-    require(2 * len(replay_arrivals) == budget, 'CE replay must have exact 1:1 exposure')
-    model, prior = warmup(seed, budget)
+    require(len(arrivals) == 2 * len(replay_arrivals) == BUDGET, 'expected a 128-step matched budget')
+    model, prior = warmup(seed, BUDGET)
     before = evaluate(model)
     checkpoint.save(path, model, model.config, None)
     initial_step = model.optimizer.opt.state['step'].item()
 
-    def reload():
-        return checkpoint.load(path)[0]
+    def reload(**options):
+        reference, config = checkpoint.load(path)
+        if not options:
+            return reference
+        config = {**config, 'consolidation': {**config['consolidation'], **options}}
+        with checkpoint.preserve_seed():
+            worker = Model(config)
+        worker.update(reference.parameters())
+        worker.restore(reference.snapshot())
+        worker.optimizer.opt.state = reference.optimizer.opt.state
+        return worker
 
-    def result(model, start, expected_updates, tokens, prior_seconds=0.0):
-        seconds = prior_seconds + (perf_counter() - start)
+    def result(model, seconds, expected_updates, tokens):
         updates = model.optimizer.opt.state['step'].item() - initial_step
         require(updates == expected_updates, f'expected {expected_updates} slow steps, got {updates}')
-        return Result(evaluate(model), updates, tokens, seconds)
+        row = Result(evaluate(model), updates, tokens, seconds)
+        return {**asdict(row), 'tok_s': row.tokens_per_second}
 
+    arm_rows = {}
     online = reload()
     start = perf_counter()
     for example in arrivals:
         train(online, example)
-    online_result = result(online, start, budget, budget)
-
-    worker = reload()
-    memory = worker.consolidation
-    def slow_state():
-        tensors = checkpoint.flatten(worker.trainable_parameters(), 'm')
-        tensors.update(checkpoint.flatten(worker.optimizer.opt.state, 'o'))
-        return {name: tensor.tolist() for name, tensor in tensors.items()}
-
-    slow_before = slow_state()
-    writes = {kind: [0, 0] for kind in ('fact', 'format', 'routine', 'rare')}
-    start = perf_counter()
-    for example in arrivals:
-        prime(worker, example.context[:-1])
-        metrics = {}
-        memory.wake_step(worker, example.inputs, example.context[:-1], metrics)
-        writes[example.kind][0] += int(metrics['wake_write'])
-        writes[example.kind][1] += 1
-    live = result(worker, start, 0, budget)
-
-    require(slow_before == slow_state(), 'wake changed slow parameters or optimizer state')
-    wake_state = memory.checkpoint_tensors()
-    start = perf_counter()
-    memory.clear_fast()
-    reset = result(worker, start, 0, budget, live.seconds)
-    require(mx.all(memory.checkpoint_tensors()['fast'] == 0).item(), 'wake reset left nonzero fast weights')
-    require(reset.scores == before, 'M reset must reproduce the warmup scores with frozen slow weights')
-    memory.restore_tensors(wake_state)
-    start = perf_counter()
-    report = memory.sleep(worker)
-    full = result(worker, start, report.steps, budget + report.steps, live.seconds)
-    require(mx.all(memory.checkpoint_tensors()['fast'] == 0).item(), 'sleep left nonzero fast weights')
-    require(not memory.memory.episodes, 'sleep left stale wake episodes')
+    arm_rows[ONLINE] = result(online, perf_counter() - start, BUDGET, BUDGET)
 
     replay = reload()
     schedule = tuple(replay_schedule(prior, len(replay_arrivals), seed))
@@ -235,83 +220,182 @@ def run_seed(seed, path):
     for example, episode in zip(replay_arrivals, schedule, strict=True):
         train(replay, example)
         train(replay, Example(episode.context, episode.target, 'prior'))
-    replay_result = result(replay, start, budget, budget)
+    arm_rows[CE] = result(replay, perf_counter() - start, BUDGET, BUDGET)
 
     control = reload()
     anchor = control.consolidation.format_control(prior, anchor_only=True)
     start = perf_counter()
     control.consolidation.sleep(control, control=anchor)
-    control_result = result(control, start, budget, budget)
+    arm_rows[CONTROL] = result(control, perf_counter() - start, BUDGET, BUDGET)
 
-    drop = live.scores.novel - reset.scores.novel
-    gain = full.scores.novel - reset.scores.novel
+    comparisons = (
+        (RAW, 'raw_surprise', 0.0),
+        (BALANCED, 'raw_surprise', PRIOR_RATIO),
+        (LEARN, 'learnability_gain', PRIOR_RATIO),
+        (RECUR, 'recurrence_surprise', PRIOR_RATIO),
+    )
+    for arm, gate, ratio in comparisons:
+        worker = reload(wake_gate=gate, three_tier_sleep_prior_ratio=ratio)
+        memory = worker.consolidation
+        if ratio:
+            memory.set_sleep_prior(prior)
+
+        def slow_state():
+            tensors = checkpoint.flatten(worker.trainable_parameters(), 'm')
+            tensors.update(checkpoint.flatten(worker.optimizer.opt.state, 'o'))
+            return {name: tensor.tolist() for name, tensor in tensors.items()}
+
+        slow_before = slow_state()
+        counts = {kind: {'seen': 0, 'writes': 0, 'promotions': 0} for kind in KINDS}
+        start = perf_counter()
+        for example in arrivals:
+            prime(worker, example.context[:-1])
+            metrics = {}
+            memory.wake_step(worker, example.inputs, example.context[:-1], metrics)
+            row = counts[example.kind]
+            row['seen'] += 1
+            row['writes'] += int(metrics['wake_write'])
+            row['promotions'] += int(metrics['wake_promote'])
+        wake_seconds = perf_counter() - start
+        live = result(worker, wake_seconds, 0, BUDGET)
+        require(slow_before == slow_state(), 'wake changed slow parameters or optimizer state')
+        require(
+            memory.memory.seen == sum(row['promotions'] for row in counts.values()),
+            'promotion counts must match reservoir admissions'
+        )
+
+        wake_state = memory.checkpoint_tensors()
+        start = perf_counter()
+        memory.clear_fast()
+        reset = result(worker, wake_seconds + (perf_counter() - start), 0, BUDGET)
+        require(mx.all(memory.checkpoint_tensors()['fast'] == 0).item(), 'wake reset left nonzero fast weights')
+        require(reset['scores'] == asdict(before), 'M reset must reproduce warmup scores')
+        memory.restore_tensors(wake_state)
+
+        start = perf_counter()
+        report = memory.sleep(worker)
+        post = result(worker, wake_seconds + (perf_counter() - start), BUDGET, 2 * BUDGET)
+        require(report.steps == BUDGET, 'sleep must use the matched budget')
+        require(report.prior_steps == int(BUDGET * ratio), 'wrong benchmark sleep prior quota')
+        require(mx.all(memory.checkpoint_tensors()['fast'] == 0).item(), 'sleep left nonzero fast weights')
+        require(not memory.memory.episodes, 'sleep left stale wake episodes')
+
+        arm_rows[arm] = {
+            **post, 'live': live, 'reset': reset, 'counts': counts, 'sleep': asdict(report),
+            'reset_drop': live['scores']['novel'] - reset['scores']['novel'],
+            'sleep_gain': post['scores']['novel'] - reset['scores']['novel'],
+        }
+
+    raw, balanced = arm_rows[RAW], arm_rows[BALANCED]
+    require(raw['counts'] == balanced['counts'], 'sleep ratio changed wake admissions')
+    require(raw['live']['scores'] == balanced['live']['scores'], 'sleep ratio changed live wake scores')
+
+    def filters(arm):
+        counts = arm_rows[arm]['counts']
+        for event in ('writes', 'promotions'):
+            rates = {kind: counts[kind][event] / counts[kind]['seen'] for kind in KINDS}
+            if rates['rare'] or rates['routine'] > 0.25 or rates['routine'] >= rates['fact']:
+                return False
+        return True
+
     proofs = {
-        'prior warmup >= 75%': before.prior >= 0.75,
-        'full sleep used the matched slow-update budget': full.slow_updates == budget,
-        'paired M reset drop >= 25 pp': drop >= 0.25,
-        'post-sleep transfer gain >= 12.5 pp': gain >= 0.125,
-        'routine chatter write rate <= 25% and below fact rate': (
-            writes['routine'][0] / writes['routine'][1] <= 0.25
-            and writes['routine'][0] / writes['routine'][1] < writes['fact'][0] / writes['fact'][1]
+        'Prior warmup >= 75%': before.prior >= 0.75,
+        'Balanced raw retains at least as much prior as wake-only raw': (
+            arm_rows[BALANCED]['scores']['prior'] >= arm_rows[RAW]['scores']['prior']
         ),
+        'Learnability blocks rare chatter and favors facts over routine chatter': filters(LEARN),
+        'Recurrence blocks rare chatter and favors facts over routine chatter': filters(RECUR),
+        'Learnability live minus reset wake accuracy >= 25 pp': arm_rows[LEARN]['reset_drop'] >= 0.25,
+        'Learnability post-sleep wake transfer >= 12.5 pp': arm_rows[LEARN]['sleep_gain'] >= 0.125,
     }
-    arms = dict(zip(ARMS, (online_result, live, reset, full, replay_result, control_result), strict=True))
-    return {
-        'seed': seed, 'warmup': asdict(before), 'writes': writes, 'proofs': proofs,
-        'reset_drop': drop, 'sleep_gain': gain, 'sleep': asdict(report),
-        'arms': {arm: {**asdict(row), 'tok_s': row.tokens_per_second} for arm, row in arms.items()},
-    }
+    return {'seed': seed, 'warmup': asdict(before), 'arms': arm_rows, 'proofs': proofs}
+
+
+def retention_deltas(runs):
+    return [run['arms'][LEARN]['scores']['prior'] - run['arms'][CE]['scores']['prior'] for run in runs]
 
 
 def markdown(runs):
-    def summary(values, scale=1.0):
+    def summary(values, scale=1):
         return f'{mean(values) * scale:.2f} ± {stdev(values) * scale:.2f}'
 
+    def table(headers, rows):
+        lines = ['| ' + ' | '.join(headers) + ' |', '| ' + ' | '.join(['---'] * len(headers)) + ' |']
+        return '\n'.join(lines + ['| ' + ' | '.join(map(str, row)) + ' |' for row in rows])
+
+    def phase_rows(run):
+        rows = {}
+        for arm, row in run['arms'].items():
+            if arm in GATED_ARMS:
+                rows[f'{arm} live'] = row['live']
+                rows[f'{arm} reset'] = row['reset']
+            rows[arm] = row
+        return rows
+
+    def score_cells(rows):
+        metrics = [
+            ('scores', 'prior', 100), ('scores', 'novel', 100),
+            ('scores', 'chatter_nll', 1), ('scores', 'routine_nll', 1), ('scores', 'rare_nll', 1),
+            (None, 'tok_s', 1), (None, 'seconds', 1),
+        ]
+        cells = [rows[0]['slow_updates']]
+        for group, name, scale in metrics:
+            values = [(row[group] if group else row)[name] for row in rows]
+            cells.append(summary(values, scale) if len(rows) > 1 else f'{values[0] * scale:.2f}')
+        return cells
+
+    def rate_cells(row):
+        cells = []
+        for event in ('writes', 'promotions'):
+            counts = row['counts']
+            total = sum(counts[kind][event] for kind in KINDS)
+            cells.extend(counts[kind][event] / counts[kind]['seen'] for kind in KINDS)
+            cells.append(counts['fact'][event] / total if total else None)
+        return [row['reset_drop'], row['sleep_gain'], *cells]
+
+    score_headers = ('Arm', 'Slow steps', 'Prior %', 'Wake %', 'Chatter NLL', 'Routine NLL', 'Rare NLL', 'tok/s', 'Seconds')
+    rate_headers = ('Arm', 'Live minus reset (pp)', 'Sleep minus reset (pp)', *(
+        f'{label} {kind} %' for label in ('Write', 'Promote')
+        for kind in (*KINDS, 'fact precision')
+    ))
     prior = summary([run['warmup']['prior'] for run in runs], 100)
     novel = summary([run['warmup']['novel'] for run in runs], 100)
+    phases = [phase_rows(run) for run in runs]
     lines = [
-        f'Warmup prior accuracy {prior}% and wake-fact accuracy {novel}%. Sample SD across {len(runs)} seeds.',
-        '',
-        '| Arm | Slow updates | Prior accuracy (%) | Wake accuracy (%) | Chatter NLL | Routine NLL | Rare NLL | tok/s | Seconds |',
-        '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
+        f'Warmup prior accuracy {prior}% and wake accuracy {novel}%. Values use sample SD across {len(runs)} seeds.',
+        '### Across seeds',
+        table(score_headers, (
+            (arm, *score_cells([phase[arm] for phase in phases]))
+            for arm in phases[0]
+        )),
+        table(rate_headers, (
+            (arm, *(summary(list(values), 100) if all(value is not None for value in values) else '—'
+                    for values in zip(*(rate_cells(run['arms'][arm]) for run in runs), strict=True)))
+            for arm in GATED_ARMS
+        )),
     ]
-    for arm in ARMS:
-        rows = [run['arms'][arm] for run in runs]
-        steps = {row['slow_updates'] for row in rows}
-        metrics = [
-            str(steps.pop()) if len(steps) == 1 else summary([row['slow_updates'] for row in rows]),
-            *(summary([row['scores'][key] for row in rows], scale) for key, scale in (
-                ('prior', 100), ('novel', 100), ('chatter_nll', 1), ('routine_nll', 1), ('rare_nll', 1),
+    for run, phase in zip(runs, phases, strict=True):
+        lines.extend([
+            f"### Seed {run['seed']}",
+            f"Warmup prior {run['warmup']['prior']:.2%}, wake {run['warmup']['novel']:.2%}.",
+            table(score_headers, ((arm, *score_cells([row])) for arm, row in phase.items())),
+            table(rate_headers, (
+                (arm, *(f'{value * 100:.2f}' if value is not None else '—' for value in rate_cells(run['arms'][arm])))
+                for arm in GATED_ARMS
             )),
-            *(summary([row[key] for row in rows]) for key in ('tok_s', 'seconds')),
-        ]
-        lines.append('| ' + ' | '.join([arm, *metrics]) + ' |')
-
-    lines.extend(['', '| Paired effect | Percentage points |', '| --- | ---: |'])
-    for key, label in [('reset_drop', 'Live minus reset wake accuracy'), ('sleep_gain', 'Post-sleep minus reset wake accuracy')]:
-        lines.append(f"| {label} | {summary([run[key] for run in runs], 100)} |")
+        ])
     lines.extend([
-        '', '| Seed | Live wake (%) | Reset wake (%) | Post-sleep wake (%) | Post-sleep prior (%) | Routine writes |',
-        '| ---: | ---: | ---: | ---: | ---: | ---: |',
+        '### Outcome checks',
+        table(('Check', 'Passing seeds'), (
+            (proof, ', '.join(str(run['seed']) for run in runs if run['proofs'][proof]) or 'None')
+            for proof in runs[0]['proofs']
+        )),
     ])
-    for run in runs:
-        live = run['arms']['Wake-Tier2 live']['scores']['novel']
-        reset = run['arms']['Wake-Tier2 reset']['scores']['novel']
-        full = run['arms']['Full 3-Tier']['scores']
-        written, seen = run['writes']['routine']
-        lines.append(
-            f"| {run['seed']} | {live:.2%} | {reset:.2%} | {full['novel']:.2%} | "
-            f"{full['prior']:.2%} | {written}/{seen} |"
-        )
-    lines.extend(['', '| Wake writes | Rate (%) |', '| --- | ---: |'])
-    for kind in runs[0]['writes']:
-        values = [run['writes'][kind][0] / run['writes'][kind][1] for run in runs]
-        lines.append(f'| {kind} | {summary(values, 100)} |')
-    lines.extend(['', '| Predefined check | Passing seeds |', '| --- | --- |'])
-    for proof in runs[0]['proofs']:
-        passing = ', '.join(str(run['seed']) for run in runs if run['proofs'][proof]) or 'None'
-        lines.append(f'| {proof} | {passing} |')
-    return '\n'.join(lines)
+    deltas = retention_deltas(runs)
+    delta_rows = [(f"Seed {run['seed']}", f'{delta * 100:+.2f}') for run, delta in zip(runs, deltas, strict=True)]
+    delta_rows.append(('Mean ± sample SD', summary(deltas, 100)))
+    lines.append(table(('Learnability prior retention minus CE Replay', 'Percentage points'), delta_rows))
+    return '\n\n'.join(lines)
 
 
 def main():
@@ -322,7 +406,8 @@ def main():
         path = Path(directory) / 'warmup.safetensors'
         runs = [run_seed(seed, path) for seed in SEEDS]
     print(json.dumps(runs, indent=2, allow_nan=False) if args.json else markdown(runs))
-    return int(not all(all(run['proofs'].values()) for run in runs))
+    passed = all(all(run['proofs'].values()) for run in runs) and mean(retention_deltas(runs)) >= 0
+    return int(not passed)
 
 
 if __name__ == '__main__':

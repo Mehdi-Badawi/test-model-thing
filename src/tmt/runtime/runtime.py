@@ -177,6 +177,8 @@ class TrainingRun:
                 self.model = model.Model(config, merges)
                 self.config = config
 
+        if self.model.consolidation is not None: self.model.consolidation.validate_sleep_prior()
+
         # directories
 
         self.checkpoint = Path(path)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+from collections import OrderedDict
 from collections.abc import Iterator
 from dataclasses import dataclass, fields
 from typing import TYPE_CHECKING
@@ -29,6 +30,11 @@ class ConsolidationConfig:
     anchor_mode: str = 'uniform'
     anchor_temperature: float = 1.0
     wake_threshold: float | None = None  # Next-token NLL in nats. None keeps the prefix-replay wake API.
+    wake_gate: str = 'raw_surprise'
+    wake_min_gain: float = 0.75
+    wake_max_post_loss: float = 2.0
+    wake_min_recurrence: int = 2
+    three_tier_sleep_prior_ratio: float = 0.0
 
     def __post_init__(self) -> None:
         for name in ('capacity', 'context_length', 'sleep_steps'):
@@ -43,6 +49,24 @@ class ConsolidationConfig:
         if self.wake_threshold is not None:
             validation.finite(self.wake_threshold, 'wake_threshold')
             validation.positive(self.wake_threshold, 'wake_threshold', strict = False)
+        validation.require(
+            self.wake_gate in ('raw_surprise', 'learnability_gain', 'recurrence_surprise'), 'invalid wake_gate'
+        )
+        for name in ('wake_min_gain', 'wake_max_post_loss'):
+            value = getattr(self, name)
+            validation.finite(value, name)
+            validation.positive(value, name)
+        validation.require(
+            type(self.wake_min_recurrence) is int and 2 <= self.wake_min_recurrence <= 2 ** 31 - 1,
+            'wake_min_recurrence must be an integer between 2 and 2**31 - 1'
+        )
+        ratio = self.three_tier_sleep_prior_ratio
+        validation.finite(ratio, 'three_tier_sleep_prior_ratio')
+        validation.require(0 <= ratio < 1, 'three_tier_sleep_prior_ratio must be in [0, 1)')
+        if ratio:
+            validation.require(self.sleep_steps >= 2, 'balanced sleep requires at least two sleep steps')
+        if ratio or self.wake_gate != 'raw_surprise':
+            validation.require(self.wake_threshold is not None, 'three-tier options require wake_threshold')
 
     @classmethod
     def from_model_config(cls, config: Config) -> ConsolidationConfig | None:
@@ -104,6 +128,8 @@ class SleepReport:
     loss: float
     teacher_kl: float
     anchor_kl: float  # Includes novelty gating, before the global anchor weight.
+    wake_steps: int = 0
+    prior_steps: int = 0
 
 
 def replay_schedule(episodes: tuple[Episode, ...], steps: int, seed: int) -> Iterator[Episode]:
@@ -120,6 +146,8 @@ class Consolidation:
     def __init__(self, config: ConsolidationConfig, vocab: int, dim: int) -> None:
         self.config = config
         self.memory = EpisodicMemory(config.capacity, config.seed)
+        self._prior: tuple[Episode, ...] = ()
+        self._recurrences: OrderedDict[tuple[tuple[int, ...], int], int] = OrderedDict()
         self._fast = mx.zeros((vocab, dim))
 
     def predict(self, features: mx.array, logits: mx.array) -> mx.array:
@@ -158,6 +186,11 @@ class Consolidation:
         )
 
         threshold = self.config.wake_threshold
+        gate = self.config.wake_gate
+        pattern = (context, target)
+        recurrence = None
+        if gate == 'recurrence_surprise':
+            recurrence = min(self._recurrences.get(pattern, 0) + 1, self.config.wake_min_recurrence)
         snapshot = model.snapshot() if threshold is None else None
         try:
             if snapshot is not None: self._replay_prefix(model, context[:-1])
@@ -168,27 +201,42 @@ class Consolidation:
             surprise = loss.item()
             validation.finite(surprise, 'wake surprise')
             write = threshold is None or surprise > threshold
+            if recurrence is not None:
+                write = write and recurrence >= self.config.wake_min_recurrence
             if write:
                 # One normalized CE gradient step on the linear associative memory.
                 error = probabilities.at[target].add(-1.0)
                 scale = self.config.fast_lr / (1.0 + mx.sum(mx.square(features)))
                 fast = self._fast - scale * error[:, None] * features[None, :]
                 teacher = slow + fast @ features
-                episode = Episode(context, target, arrival.astype(mx.float16), teacher.astype(mx.float16))
-                for name, tensor in (('fast', fast), ('arrival', episode.arrival), ('teacher', episode.teacher)):
-                    validation.array_finite(tensor, name)
+                if gate == 'learnability_gain':
+                    post_loss = (mx.logsumexp(teacher) - teacher[target]).item()
+                    validation.finite(post_loss, 'wake post-update loss')
+                    gain = surprise - post_loss
+                    write = gain >= self.config.wake_min_gain and post_loss <= self.config.wake_max_post_loss
+                    if metrics is not None:
+                        metrics.update(wake_gain = gain, wake_post_ce = post_loss)
+                if write:
+                    episode = Episode(context, target, arrival.astype(mx.float16), teacher.astype(mx.float16))
+                    for name, tensor in (('fast', fast), ('arrival', episode.arrival), ('teacher', episode.teacher)):
+                        validation.array_finite(tensor, name)
         finally:
             if snapshot is not None: model.restore(snapshot)
 
         if threshold is not None:
             for block, state in zip(model.blocks, states): block.commit(state, {})
             model.evaluate()
+        if recurrence is not None:
+            self._recurrences[pattern] = recurrence
+            self._recurrences.move_to_end(pattern)
+            if len(self._recurrences) > self.config.capacity: self._recurrences.popitem(last = False)
         if write:
             self.memory.add(episode)
             self._fast = fast
         if metrics is not None:
             metrics['wake_ce'] = surprise
-            if threshold is not None: metrics['wake_write'] = float(write)
+            if threshold is not None:
+                metrics.update(wake_write = float(write), wake_promote = float(write))
         return loss, (arrival, probabilities[256:257])
 
     def format_control(self, prior: tuple[Episode, ...] | None = None, *, anchor_only: bool = False) -> FormatControl:
@@ -196,25 +244,58 @@ class Consolidation:
         validation.require(prior, 'FormatControl requires prior-stream episodes')
         return FormatControl(self, prior, anchor_only)
 
+    def set_sleep_prior(self, prior: tuple[Episode, ...]) -> None:
+        """Register a bounded reservoir of frozen pre-wake arrival anchors."""
+        validation.require(self.config.three_tier_sleep_prior_ratio, 'prior anchors require balanced sleep')
+        validation.require(0 < len(prior) <= self.config.capacity, 'invalid prior anchor count')
+        for episode in prior:
+            validation.require(
+                all(type(token) is int for token in (*episode.context, episode.target)), 'invalid prior anchor token'
+            )
+            self._validate_context(len(episode.context), episode.target, episode.context)
+        tensors = self._pack_episodes(prior)
+        self._validate_episodes(tensors)
+        self._prior = self._unpack_episodes(tensors)
+
+    def validate_sleep_prior(self) -> None:
+        if self.config.three_tier_sleep_prior_ratio:
+            validation.require(self._prior, 'balanced sleep requires prior anchors from set_sleep_prior')
+
     def sleep(self, model: Model, *, control: FormatControl | None = None) -> SleepReport:
         """Train slow weights on a bounded replay schedule and clear the fast residual."""
         validation.require(model.consolidation is self, 'memory belongs to another model')
         if control is not None:
             validation.require(control._owner is self, 'FormatControl belongs to another memory')
-        episodes = self.memory.episodes if control is None else control._prior
+        if control is None: self.validate_sleep_prior()
+        wake = self.memory.episodes if control is None else ()
+        prior = self._prior if control is None else control._prior
         gated = self.config.wake_threshold is not None
-        if not episodes:
-            if gated: self.clear_fast()
+        if not (wake or prior):
+            if gated:
+                self.clear_fast()
+                self._recurrences.clear()
             return SleepReport(0, 0.0, 0.0, 0.0)
-        anchor_only = control is not None and control.anchor_only
+        prior_anchor_only = control is None or control.anchor_only
+
+        steps = self.config.sleep_steps
+        if wake and prior:
+            quota = int(steps * self.config.three_tier_sleep_prior_ratio + 0.5)
+            prior_steps = min(steps - 1, max(1, quota))
+        else:
+            prior_steps = steps if prior else 0
+        wake_steps = steps - prior_steps
+        prior_replay = replay_schedule(prior, prior_steps, self.config.seed)
+        wake_replay = replay_schedule(wake, wake_steps, self.config.seed)
 
         snapshot = model.snapshot()
         parameters = model.trainable_parameters()
         optimizer = util.tree_map(lambda value: value, model.optimizer.opt.state)
         total_loss = teacher_kl = anchor_kl = 0.0
-        steps = self.config.sleep_steps
         try:
-            for episode in replay_schedule(episodes, steps, self.config.seed):
+            for step in range(steps):
+                use_prior = (step + 1) * prior_steps // steps > step * prior_steps // steps
+                episode = next(prior_replay if use_prior else wake_replay)
+                anchor_only = use_prior and prior_anchor_only
                 self._replay_prefix(model, episode.context[:-1])
                 terms: dict[str, float] = {}
                 loss, _ = model.train_step(
@@ -236,8 +317,10 @@ class Consolidation:
             model.restore(snapshot)
 
         self.clear_fast()
-        if gated and control is None: self.memory.clear()
-        return SleepReport(steps, total_loss / steps, teacher_kl / steps, anchor_kl / steps)
+        if gated and control is None:
+            self.memory.clear()
+            self._recurrences.clear()
+        return SleepReport(steps, total_loss / steps, teacher_kl / steps, anchor_kl / steps, wake_steps, prior_steps)
 
     def _distill(self, logits: mx.array, episode: Episode, *, anchor_only: bool = False) -> dict[str, mx.array]:
         student = logits - mx.logsumexp(logits)
@@ -261,7 +344,23 @@ class Consolidation:
         return terms
 
     def checkpoint_tensors(self) -> dict[str, mx.array]:
-        episodes = self.memory.episodes
+        tensors = {
+            'fast': self._fast,
+            'seen': mx.array(self.memory.seen, dtype = mx.uint64),
+            **self._pack_episodes(self.memory.episodes),
+        }
+        if self.config.three_tier_sleep_prior_ratio:
+            tensors.update({f'prior_{name}': value for name, value in self._pack_episodes(self._prior).items()})
+        if self.config.wake_gate == 'recurrence_surprise':
+            width = self.config.context_length
+            rows = [
+                (count, len(context), target, *context, *((0,) * (width - len(context))))
+                for (context, target), count in self._recurrences.items()
+            ]
+            tensors['recurrences'] = mx.array(rows, dtype = mx.int32).reshape((-1, width + 3))
+        return tensors
+
+    def _pack_episodes(self, episodes: tuple[Episode, ...]) -> dict[str, mx.array]:
         width = self.config.context_length
         tokens = [
             (len(ep.context), ep.target, *ep.context, *((0,) * (width - len(ep.context))))
@@ -269,44 +368,79 @@ class Consolidation:
         ]
         empty = mx.zeros((0, self._fast.shape[0]), dtype = mx.float16)
         return {
-            'fast': self._fast,
-            'seen': mx.array(self.memory.seen, dtype = mx.uint64),
             'tokens': mx.array(tokens, dtype = mx.int32).reshape((-1, width + 2)),
             'arrival': mx.stack([ep.arrival for ep in episodes]) if episodes else empty,
             'teacher': mx.stack([ep.teacher for ep in episodes]) if episodes else empty,
         }
 
     def validate_runtime(self, tensors: Fields) -> None:
-        validation.key_difference(tensors, ('fast', 'seen', 'tokens', 'arrival', 'teacher'), 'consolidation tensors')
+        keys = ['fast', 'seen', 'tokens', 'arrival', 'teacher']
+        if self.config.three_tier_sleep_prior_ratio: keys.extend(('prior_tokens', 'prior_arrival', 'prior_teacher'))
+        if self.config.wake_gate == 'recurrence_surprise': keys.append('recurrences')
+        validation.key_difference(tensors, keys, 'consolidation tensors')
         validation.array_match(tensors['fast'], self._fast, 'fast weights')
+        validation.array_finite(tensors['fast'], 'consolidation fast')
         validation.array_shape(tensors['seen'], (), mx.uint64, 'reservoir arrival count')
+        self._validate_episodes(tensors)
+        validation.require(
+            tensors['tokens'].shape[0] == min(tensors['seen'].item(), self.config.capacity),
+            'inconsistent episode count'
+        )
+        if self.config.three_tier_sleep_prior_ratio: self._validate_episodes(tensors, 'prior_')
+        if self.config.wake_gate == 'recurrence_surprise':
+            table = tensors['recurrences']
+            validation.array_shape(table, (None, self.config.context_length + 3), mx.int32, 'recurrence rows')
+            validation.require(table.shape[0] <= self.config.capacity, 'recurrence capacity exceeded')
+            patterns = set()
+            for count, length, target, *tokens in table.tolist():
+                self._validate_context(length, target, tokens)
+                pattern = (tuple(tokens[:length]), target)
+                validation.require(
+                    1 <= count <= self.config.wake_min_recurrence and pattern not in patterns,
+                    'invalid recurrence row'
+                )
+                patterns.add(pattern)
+
+    def _validate_episodes(self, tensors: Fields, prefix: str = '') -> None:
         width = self.config.context_length
         vocab = self._fast.shape[0]
-        validation.array_shape(tensors['tokens'], (None, width + 2), mx.int32, 'episode tokens')
-        seen = tensors['seen'].item()
-        count = tensors['tokens'].shape[0]
-        validation.require(count == min(seen, self.config.capacity), 'inconsistent episode count')
+        table = tensors[f'{prefix}tokens']
+        validation.array_shape(table, (None, width + 2), mx.int32, 'episode tokens')
+        count = table.shape[0]
+        validation.require(count <= self.config.capacity, 'episode capacity exceeded')
         for name in ('arrival', 'teacher'):
-            validation.array_shape(tensors[name], (count, vocab), mx.float16, f'episode {name} logits')
-        for name in ('fast', 'arrival', 'teacher'):
-            validation.array_finite(tensors[name], f'consolidation {name}')
+            logits = tensors[f'{prefix}{name}']
+            validation.array_shape(logits, (count, vocab), mx.float16, f'episode {name} logits')
+            validation.array_finite(logits, f'episode {name} logits')
 
-        for length, target, *tokens in tensors['tokens'].tolist():
-            validation.require(0 < length <= width, 'invalid episode context length')
-            validation.require(
-                all(0 <= token < vocab for token in (*tokens[:length], target)), 'episode token outside vocabulary'
-            )
+        for length, target, *tokens in table.tolist(): self._validate_context(length, target, tokens)
+
+    def _validate_context(self, length: int, target: int, tokens: list[int] | tuple[int, ...]) -> None:
+        validation.require(0 < length <= self.config.context_length, 'invalid episode context length')
+        validation.require(
+            all(0 <= token < self._fast.shape[0] for token in (*tokens[:length], target)),
+            'episode token outside vocabulary'
+        )
+
+    def _unpack_episodes(self, tensors: Fields, prefix: str = '') -> tuple[Episode, ...]:
+        episodes = []
+        for index, (length, target, *tokens) in enumerate(tensors[f'{prefix}tokens'].tolist()):
+            # Materialize independent rows so subsequent evictions can release them.
+            arrival = tensors[f'{prefix}arrival'][index] + mx.array(0, dtype = mx.float16)
+            teacher = tensors[f'{prefix}teacher'][index] + mx.array(0, dtype = mx.float16)
+            mx.eval(arrival, teacher)
+            episodes.append(Episode(tuple(tokens[:length]), target, arrival, teacher))
+        return tuple(episodes)
 
     def restore_tensors(self, tensors: Fields) -> None:
         self.validate_runtime(tensors)
-        episodes = []
-        for index, (length, target, *tokens) in enumerate(tensors['tokens'].tolist()):
-            # Materialize independent rows so subsequent evictions can release them.
-            arrival = tensors['arrival'][index] + mx.array(0, dtype = mx.float16)
-            teacher = tensors['teacher'][index] + mx.array(0, dtype = mx.float16)
-            mx.eval(arrival, teacher)
-            episodes.append(Episode(tuple(tokens[:length]), target, arrival, teacher))
-
+        episodes = self._unpack_episodes(tensors)
+        if self.config.three_tier_sleep_prior_ratio: self._prior = self._unpack_episodes(tensors, 'prior_')
+        if self.config.wake_gate == 'recurrence_surprise':
+            self._recurrences = OrderedDict(
+                ((tuple(tokens[:length]), target), count)
+                for count, length, target, *tokens in tensors['recurrences'].tolist()
+            )
         self._fast = tensors['fast']
         self.memory.seen = tensors['seen'].item()
-        self.memory._episodes = episodes
+        self.memory._episodes = list(episodes)

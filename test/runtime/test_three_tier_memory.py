@@ -6,18 +6,18 @@ import mlx.core as mx
 import pytest
 
 from tmt.runtime import checkpoint
-from tmt.runtime.consolidation import Episode
+from tmt.runtime.consolidation import ConsolidationConfig, Episode
 from tmt.util.validation import ValidationError
 
 
 @pytest.fixture
 def gated_model(model_init):
-    def create(*, decoder_bias=1.0, layers=1):
+    def create(*, decoder_bias=1.0, layers=1, **options):
         model = model_init({
             'dim': 8, 'layers': layers, 'loss': 'ceonly', 'lr': (1000, 2000, 0.025),
             'consolidation': {
                 'capacity': 2, 'context_length': 4, 'fast_lr': 16.0, 'wake_threshold': 1.0,
-                'sleep_steps': 16, 'anchor_mode': 'surprise_gated',
+                'sleep_steps': 16, 'anchor_mode': 'surprise_gated', **options,
             },
         })
         decoder = model.decoder.decode
@@ -201,3 +201,123 @@ def test_gated_checkpoint_resumes_mid_sequence(tmp_path, gated_model, model_snap
     assert resumed.consolidation.sleep(resumed) == model.consolidation.sleep(model)
     assert model_snapshot(resumed) == model_snapshot(model)
     assert memory_state(resumed) == memory_state(model)
+
+
+@pytest.mark.parametrize('options,pattern', [
+    ({'wake_gate': 'unknown'}, 'wake_gate'),
+    ({'wake_gate': 'learnability_gain'}, 'wake_threshold'),
+    ({'wake_min_gain': math.nan}, 'wake_min_gain'),
+    ({'wake_max_post_loss': 0.0}, 'wake_max_post_loss'),
+    ({'wake_min_recurrence': 1}, 'wake_min_recurrence'),
+    ({'three_tier_sleep_prior_ratio': 1.0}, 'prior_ratio'),
+    ({'three_tier_sleep_prior_ratio': 0.5, 'sleep_steps': 1}, 'sleep steps'),
+])
+def test_invalid_gate_or_rehearsal_config(options, pattern):
+    with pytest.raises(ValidationError, match=pattern):
+        ConsolidationConfig(**options)
+
+
+def test_learnability_rejects_high_post_loss_then_writes_compressible_target(gated_model):
+    model = gated_model(wake_gate='learnability_gain', fast_lr=4.0)
+    initial = memory_state(model)
+    decoder = model.decoder.decode
+    decoder.bias = decoder.bias.at[40].add(-30.0).at[41].add(2.0)
+    _, rare = wake(model, 2, 40)
+    assert rare['wake_gain'] >= model.consolidation.config.wake_min_gain
+    assert rare['wake_post_ce'] > model.consolidation.config.wake_max_post_loss
+    assert rare['wake_write'] == rare['wake_promote'] == 0
+    assert memory_state(model) == initial
+
+    model.reset()
+    model.step(mx.array(1), frozen=True)
+    _, fact = wake(model, 2, 41, (1,))
+    assert fact['wake_gain'] >= model.consolidation.config.wake_min_gain
+    assert fact['wake_post_ce'] < model.consolidation.config.wake_max_post_loss
+    assert fact['wake_write'] == fact['wake_promote'] == 1
+    assert model.consolidation.memory.episodes[0].target == 41
+
+
+def test_learnability_requires_gain_as_well_as_post_loss(gated_model):
+    model = gated_model(wake_gate='learnability_gain', wake_min_gain=10.0)
+    initial = memory_state(model)
+    _, metrics = wake(model, 2, 41)
+    assert metrics['wake_ce'] > model.consolidation.config.wake_threshold
+    assert metrics['wake_post_ce'] < model.consolidation.config.wake_max_post_loss
+    assert metrics['wake_write'] == metrics['wake_promote'] == 0
+    assert memory_state(model) == initial
+
+
+def test_recurrence_tracks_context_and_target_with_bounded_checkpointable_history(tmp_path, gated_model):
+    model = gated_model(wake_gate='recurrence_surprise')
+
+    def observe(candidate, prefix, target):
+        candidate.reset()
+        candidate.step(mx.array(prefix), frozen=True)
+        _, metrics = wake(candidate, 7, target, (prefix,))
+        assert metrics['wake_write'] == metrics['wake_promote']
+        return metrics['wake_write']
+
+    assert observe(model, 4, 40) == observe(model, 5, 40) == 0
+    assert observe(model, 4, 41) == 0  # Evicts the oldest pattern, even with the same target input.
+    assert model.consolidation.memory.seen == 0
+    path = tmp_path / 'model.safetensors'
+    checkpoint.save(path, model, model.config, None)
+    resumed, _ = checkpoint.load(path)
+    for candidate in (model, resumed):
+        assert observe(candidate, 4, 40) == 0
+        assert observe(candidate, 4, 41) == 1
+        episode, = candidate.consolidation.memory.episodes
+        assert episode.context == (4, 7) and episode.target == 41
+    assert memory_state(model) == memory_state(resumed)
+    assert resumed.consolidation.sleep(resumed).steps == 16
+    assert memory_state(resumed)['recurrences'] == []
+
+
+def test_recurrence_still_requires_surprise(gated_model):
+    model = gated_model(decoder_bias=9.0, wake_gate='recurrence_surprise')
+    for _ in range(3):
+        _, metrics = wake(model, 7, ord('#'))
+        assert metrics['wake_write'] == metrics['wake_promote'] == 0
+    assert model.consolidation.memory.seen == 0
+
+
+def test_balanced_sleep_round_trips_anchors_and_interleaves_exact_quota(tmp_path, gated_model, monkeypatch):
+    model = gated_model(three_tier_sleep_prior_ratio=0.4, sleep_steps=7)
+    logits = query(model, (1, 2)).astype(mx.float16)
+    model.consolidation.set_sleep_prior((Episode((1, 2), 3, logits, logits + 1),))
+    wake(model, 10, 11)
+    path = tmp_path / 'model.safetensors'
+    checkpoint.save(path, model, model.config, None)
+    model, _ = checkpoint.load(path)
+    memory = model.consolidation
+    before = memory_state(model)
+    train = model.train_step
+    calls = []
+
+    def observe(inputs, terms, **kwargs):
+        assert kwargs['include_base_loss'] is False
+        result = train(inputs, terms, **kwargs)
+        calls.append((inputs[1], set(terms)))
+        return result
+
+    monkeypatch.setattr(model, 'train_step', observe)
+    report = memory.sleep(model)
+    assert (report.steps, report.wake_steps, report.prior_steps) == (7, 4, 3)
+    anchor, wake_loss = (3, {'anchor_kl'}), (11, {'anchor_kl', 'teacher_kl'})
+    assert calls == [wake_loss, wake_loss, anchor, wake_loss, anchor, wake_loss, anchor]
+    assert {k: v for k, v in memory_state(model).items() if k.startswith('prior_')} == {
+        k: v for k, v in before.items() if k.startswith('prior_')
+    }
+    assert not memory.memory.episodes
+    assert mx.all(memory.checkpoint_tensors()['fast'] == 0).item()
+
+
+def test_balanced_sleep_requires_anchors_and_can_rehearse_without_writes(gated_model):
+    model = gated_model(three_tier_sleep_prior_ratio=0.5)
+    memory = model.consolidation
+    with pytest.raises(ValidationError, match='requires prior anchors'):
+        memory.sleep(model)
+    logits = query(model, (1,)).astype(mx.float16)
+    memory.set_sleep_prior((Episode((1,), 2, logits, logits),))
+    report = memory.sleep(model)
+    assert (report.steps, report.wake_steps, report.prior_steps) == (16, 0, 16)
