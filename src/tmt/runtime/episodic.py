@@ -30,7 +30,8 @@ def initial_state(model: Model, batch_size: int) -> list[Fields]:
 
 def rollout(
     model: Model, tokens: mx.array, state: list[Fields], *,
-    detach: bool = False, ungated: bool = False, trace: list[list[Fields]] | None = None,
+    detach: bool = False, ungated: bool = False, fast: bool = True,
+    trace: list[list[Fields]] | None = None,
 ) -> tuple[mx.array, list[Fields]]:
     encoded = model.encoder(tokens)
     outputs = []
@@ -40,8 +41,9 @@ def rollout(
         diagnostics = []
         for block, fields in zip(model.blocks, state, strict = True):
             if isinstance(block, TitansBlock):
-                x, fields, aux = block.transition(x, fields, ungated = ungated)
-                diagnostics.append(aux)
+                if fast:
+                    x, fields, aux = block.transition(x, fields, ungated = ungated)
+                    diagnostics.append(aux)
             elif isinstance(block, TMT0Block):
                 x, fields, _ = block.transition(x, fields['states'], enc)
             else:
@@ -94,11 +96,24 @@ def validate_state(model: Model, state: list[Fields]) -> None:
             require(mx.all(mx.isfinite(fields['states'])).item(), 'non-finite recurrent episode state')
 
 
-def train_episode_batch(model: Model, batch: EpisodeBatch, *, meta: bool = True) -> float:
+def train_episode_batch(
+    model: Model, batch: EpisodeBatch, *, meta: bool = True, clip_norm: float | None = None,
+    metrics: dict[str, float] | None = None,
+) -> float:
     (loss, state), grads = episode_value_and_grad(model, batch, meta = meta)
     checks = [mx.all(mx.isfinite(grad)) for _, grad in tree_flatten(grads)]
     require(mx.all(mx.stack([mx.isfinite(loss), *checks])).item(), 'non-finite episode loss or gradient')
     validate_state(model, state)
+    if clip_norm is not None or metrics is not None:
+        if clip_norm is not None:
+            require(0 < clip_norm < float('inf'), 'clip norm must be finite and positive')
+        squared_norms = [mx.sum(mx.square(grad)) for _, grad in tree_flatten(grads)]
+        norm = mx.sqrt(mx.sum(mx.stack(squared_norms))).item()
+        require(norm < float('inf'), 'non-finite episode gradient norm')
+        if metrics is not None:
+            metrics['grad_norm'] = norm
+        if clip_norm is not None and norm > clip_norm:
+            grads = tree_map(lambda grad: grad * (clip_norm / norm), grads)
     model.optimizer.apply(model, grads)
     return loss.item()
 
@@ -108,7 +123,7 @@ def query_arms(model: Model, query: mx.array, state: list[Fields], *, ungated: b
     validate_state(model, state)
     states = {'live': state}
     if model.config['block'] == 'titans':
-        states['reset_M'] = [{**fields, 'M': mx.zeros_like(fields['M'])} for fields in state]
+        states['reset_M'] = reset_memory(state)
 
     logits = {}
     for arm, incoming in states.items():
@@ -117,7 +132,17 @@ def query_arms(model: Model, query: mx.array, state: list[Fields], *, ungated: b
         logits[arm] = model.decoder.decode(outputs[:, -1])
 
     if 'reset_M' in logits:
-        # With the memory read disabled on every layer, the residual stream is
-        # exactly the encoder output, including on the final query token.
-        logits['slow_only'] = model.decoder.decode(model.encoder(query[:, -1]))
+        if model.config.get('titans_working_memory', False):
+            outputs, after = rollout(model, query, initial_state(model, query.shape[0]), fast = False)
+            validate_state(model, after)
+            features = outputs[:, -1]
+        else:
+            # With every Titans block bypassed, only the final encoding is needed.
+            features = model.encoder(query[:, -1])
+        logits['slow_only'] = model.decoder.decode(features)
     return logits
+
+
+def reset_memory(state: list[Fields]) -> list[Fields]:
+    """Zero only incoming Titans M, preserving momentum and working state."""
+    return [{**fields, 'M': mx.zeros_like(fields['M'])} if 'M' in fields else fields for fields in state]

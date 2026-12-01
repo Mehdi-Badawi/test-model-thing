@@ -10,9 +10,29 @@ import tmt.util.validation as validation
 import argparse
 import glob
 import json
+import sys
 from pathlib import Path
 
 # handlers
+
+def handle_titans_consolidate(args: argparse.Namespace, _: argparse.ArgumentParser) -> None:
+    import mlx.core as mx
+
+    from tmt.runtime.three_tier_benchmark import run
+
+    validation.file_parent(Path(args.output))
+    overrides = {}
+    for name in ('seeds', 'pretrain_steps', 'batch_size', 'eval_count', 'sleep_steps'):
+        value = getattr(args, name)
+        if value is not None:
+            overrides[name] = value
+    mx.set_default_device(mx.cpu)
+    report = run(
+        **overrides, diagnose = args.diagnose_pretraining,
+        progress = lambda line: print(line, file = sys.stderr, flush = True),
+    )
+    checkpoint.write_json(args.output, report)
+
 
 def handle_init(args: argparse.Namespace, _: argparse.ArgumentParser) -> None:
     updates, max_bytes, log_interval, save_interval, eval_interval, sample_interval, sample_prompt, sample_seed, sample_length = commands.fetch_defaults(

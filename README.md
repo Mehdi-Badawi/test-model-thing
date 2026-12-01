@@ -96,14 +96,11 @@ tmt sweep grid.json sweep.json --seed 325
 
 ### Titans episodic meta-training
 
-Run the standalone MLX CPU benchmark from the checkout. On Host R WSL1, use the existing CPU environment and isolated compiler.
+Run the standalone benchmark with the project installed in a Python environment with MLX CPU support.
 
 ```bash
-export PATH=/var/tmp/tmt-gated-gxx-74c392b3/bin:$PATH
-export MLX_CPU_CACHE_DIR=/var/tmp/tmt-mlx-cache
-export TMPDIR=/var/tmp
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=./src ~/tmt-venv-cpu/bin/python scripts/benchmark_titans_episodic.py
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=./src ~/tmt-venv-cpu/bin/pytest -q -p no:cacheprovider
+python -m tmt.runtime.titans_episodic_benchmark
+python -m pytest -q -p no:cacheprovider
 ```
 
 The benchmark generates synthetic byte-token facts locally and prints its results to stdout. The default run uses seeds 11, 22, and 33, with 192 training batches of 48 episodes per model and 1,024 evaluation episodes per seed and distractor span. Each episode presents four randomly assigned facts. Train, development, and test use disjoint entities and ordered wrapper pairs. The individual wrapper tokens and four candidate value tokens are shared. The query contains the wrapper and entity, and four-choice chance is 25%. The 1x and 4x spans add 8 and 32 distractor tokens, measured against the eight entity/value tokens in support.
@@ -111,6 +108,32 @@ The benchmark generates synthetic byte-token facts locally and prints its result
 Both Titans arms start with identical 32-dimensional models, including learned key, value, and query projections and a learned surprise threshold and sharpness. Standard Titans uses next-token cross-entropy at each position with gradients cut at each state transition and averaged over the batch. Meta Titans uses final query cross-entropy and differentiates through every write, decay, and read in the episode. TMT0 uses the same width and next-token objective, with its recurrent state unrolled to recover the eligibility-trace gradients at fixed weights. All three see the same training streams and take the same number of optimizer steps.
 
 Evaluation keeps slow parameters fixed. The reset arm zeros only `M` immediately before the query wrapper and preserves `S` and `prevkey`. The query can still write to `M`. The slow-only arm bypasses fast-memory reads throughout the query. The chatter test warms up a repeating two-token pattern, then interleaves the pattern with the facts. It pairs the learned gate with a zero-threshold override on the same model and reports fact and chatter surprise as the norm of the associative gradient before gating. The aggregates use sample standard deviation across seeds.
+
+### Three-tier Titans wake-to-sleep consolidation
+
+```bash
+python -m tmt titans-consolidate results.json --diagnose-pretraining
+python -m pytest -q -p no:cacheprovider
+```
+
+The benchmark generates its data and runs on MLX CPU. It uses no external model or service. A TMT0 block provides recurrent working memory over the query prefix. During Wake, the meta-pretrained Titans layers write to the episode-local fast matrix `M` while the slow parameters stay frozen. During Sleep, the recurrent student runs with Titans reads and writes disabled. It minimizes the full-vocabulary KL divergence from cached live-Wake logits, with optional replay of the pre-night slow model's predictions on prior facts. Morning queries have no support context and start with fresh recurrent state.
+
+Each seed learns 16 prior facts through an initial KL-only night. All arms start the next session from those same slow weights. That session supplies 16 new facts in four-fact episodes with 32 distractors. The two frozen Wake arms score the same episodes with live `M` and with only the incoming `M` zeroed. Their queries can still write to `M`. All slow-update arms use 64 AdamW updates with 32 query rows per update and the same learning-rate schedule. They score new facts the following morning with Titans disabled.
+
+| Slow-update arm | Targets per update |
+| --- | --- |
+| Online | 32 current fact labels at presentation |
+| CE Replay | 16 current and 16 prior fact labels |
+| Sleep KL | 32 current live-Wake distributions |
+| Sleep KL + prior replay anchor | 16 current live-Wake and 16 prior pre-night slow distributions |
+| FormatControl | 32 prior fact labels on the same wrapper schedule |
+| Sleep KL, scoped to new entity embeddings | 32 current live-Wake distributions with updates restricted to new entity token rows |
+
+The scoped arm leaves every weight outside the new entity embedding rows fixed. In this setup prior queries never contain new entity IDs, so the benchmark verifies that their morning logits stay exactly equal.
+
+Each prior and new fact is tested using four wrapper pairs whose token IDs never appear as inputs or labels during pretraining, Wake teacher capture, or slow updates. Morning evaluation reuses the facts so it measures persistence across formats. The report includes four-choice accuracy, four-choice negative log-likelihood, and prior changes from the initial consolidated model. Accuracy for each session is computed over 64 correlated queries covering 16 facts. Aggregates use sample standard deviation across seeds. The pretraining diagnostics keep the original episodic test split. They independently test global gradient clipping at norm 1.0, a 24-update linear learning-rate warmup, and half-scale random initialization.
+
+The runtime exposes `wake`, `sleep_step`, and `morning` in `tmt.runtime.consolidation`. To resume at a Sleep update boundary, save the student with the standard model checkpoint and retain the ordered replay batches. You can also reconstruct the replay from the frozen pre-night teacher checkpoint and the same session inputs. Resume at the saved optimizer step with the same learning-rate schedule.
 
 ## Contributing
 

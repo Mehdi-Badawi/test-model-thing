@@ -242,6 +242,16 @@ BENCHMARK: Arguments = {
     },
 }
 
+TITANS_CONSOLIDATE: Arguments = {
+    'output': {'help': 'JSON benchmark report'},
+    '--seeds': {'type': int, 'nargs': '+', 'help': 'paired seeds (default: 11 22 33)'},
+    '--pretrain-steps': {'type': int, 'help': 'meta-pretraining updates per seed (default: 192)'},
+    '--batch-size': {'type': int, 'help': 'pretraining episodes per update (default: 48)'},
+    '--eval-count': {'type': int, 'help': 'pretraining diagnostic episodes per seed (default: 1024)'},
+    '--sleep-steps': {'type': int, 'help': 'slow optimizer updates per trained arm (default: 64)'},
+    '--diagnose-pretraining': {'action': 'store_true', 'help': 'also compare clipping, warmup and init scaling'},
+}
+
 GENERATE: Arguments = {
     'checkpoint': {
         'help': 'strict checkpoint for frozen generation'
@@ -303,6 +313,7 @@ COMMANDS: list[Command] = [
     Command('train', 'train a model on byte files', (TRAIN, ), (TRAIN_SETTINGS, )),
     Command('evaluate', 'score next-token predictions', (EVAL, )),
     Command('benchmark', 'run byte and CoLA benchmarks', (BENCHMARK, )),
+    Command('titans-consolidate', 'benchmark three-tier Titans wake-to-sleep consolidation', (TITANS_CONSOLIDATE, )),
     Command('generate', 'generate bytes until stop or byte limit', (GENERATE, )),
     Command('sweep', 'run a sequential model grid', (SWEEP, )),
     Command('inspect', 'show checkpoint state and run status', (INSPECT, )),

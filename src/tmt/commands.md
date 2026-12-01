@@ -28,6 +28,19 @@ Each `loss.jsonl` row has the fields `completed`, `opt_step`, `loss`, `loss_mean
 
 (WIP)
 
+## titans-consolidate
+
+```bash
+python -m tmt titans-consolidate results.json --diagnose-pretraining
+```
+
+Runs the synthetic three-tier benchmark locally and writes per-seed and aggregate JSON.
+The default run uses seeds 11, 22, and 33. Every trained arm gets 64 slow updates
+with 32 queries per update. The frozen Wake arms take zero updates.
+`--diagnose-pretraining` adds paired clipping, warmup, and initialization experiments.
+Use `--seeds`, `--pretrain-steps`, `--batch-size`, `--eval-count`, and `--sleep-steps`
+to change the experiment budget. See the README for the evaluation protocol.
+
 ## generate
 
 (WIP)

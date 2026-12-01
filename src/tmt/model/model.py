@@ -79,6 +79,12 @@ class Model(nn.Module):
         self.optimizer = Optimizer(config, self.aux)
 
         self.blocks: list[blocks.Block] = [blocks.BLOCKS[config['block']](config, self.aux) for _ in range(config['layers'])]
+        if config['block'] == 'titans' and config.get('titans_working_memory', False):
+            # Start with the pretrained Titans residual stream. The TMT0
+            # contribution can grow during slow updates without changing Wake at initialization.
+            working = blocks.TMT0Block(config, self.aux)
+            working.weights.weight = mx.zeros_like(working.weights.weight)
+            self.blocks.append(working)
         self.loss: blocks.Loss = blocks.LOSSES[config['loss']](config, self.aux)
 
         for block in self.blocks:

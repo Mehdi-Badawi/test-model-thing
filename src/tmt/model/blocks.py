@@ -269,6 +269,8 @@ class TitansBlock(Block):
     def validate_config(config: Config) -> None:
         learned = config.get('titans_learned_memory', False)
         validation.require(type(learned) is bool, 'titans_learned_memory must be a bool')
+        working = config.get('titans_working_memory', False)
+        validation.require(type(working) is bool, 'titans_working_memory must be a bool')
         threshold = config.get('titans_surprise_threshold', 0.05)
         validation.require(
             type(threshold) in (int, float) and 0.0 <= threshold <= 1.0,
