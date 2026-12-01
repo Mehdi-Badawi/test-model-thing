@@ -126,6 +126,34 @@ Capture `control = model.consolidation.format_control()` before a new session to
 PYTHONPATH=./src pytest -q -s test/runtime/test_sleep_consolidation.py -k sequential_forgetting_comparison
 ```
 
+### Four-night continual learning benchmark
+
+Run the standalone MLX benchmark with seeds 11, 22, and 33. Each seed starts all five arms from the same 160-update punctuation warmup on disjoint scopes and entities. Session 1 introduces eight facts. Each later session introduces four new entities and reverses four earlier values under a new scope. Each arm takes 64 slow optimizer steps per night for 256 after warmup.
+
+| Arm | Update schedule |
+| --- | --- |
+| Online | Learn the current stream in arrival order. |
+| CE Replay | Admit the stream to a 64-slot reservoir, then train with cross-entropy on its sampled episodes. |
+| Sleep Uniform KL | Adapt only the fast residual during wake, then train slow weights with CE, teacher KL, and uniform arrival KL. Clear the fast residual after sleep. |
+| Sleep Surprise-Gated KL | Use the same wake and replay schedule with surprise-gated arrival KL. Clear the fast residual after sleep. |
+| FormatControl | Encode S1 during the first wake, then run four uniform-KL sleeps on those same S1 episodes. |
+
+CE Replay and both sleep arms retain the same episode identities and use the same replay order for each seed and night. Each night evaluates every session on two held-out wrappers, with the fast residual disabled. Accuracy compares the two possible values. Punctuation confidence averages the full-vocabulary probability of `.` after the true value on the held-out wrappers. Even future sessions are scored, so below-chance accuracy can reflect the reversed labels on shared entities.
+
+```bash
+# On Host R WSL1, use the existing MLX CPU environment and isolated compiler.
+export PATH=/var/tmp/tmt-gated-gxx-74c392b3/bin:$PATH
+export MLX_CPU_CACHE_DIR=/var/tmp/tmt-mlx-cache
+export TMPDIR=/var/tmp
+mkdir -p runs
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=./src ~/tmt-venv-cpu/bin/python \
+    -m tmt.runtime.multisession --output runs/multisession-results.json
+```
+
+Use `--checkpoint-dir runs/multisession-checkpoints --through-night 2` to save all arms through Night 2. Rerun with the same checkpoint directory and `--resume` to continue with Session 3. The optional JSON includes per-seed and per-session scores and reservoir counts. The printed tables use sample standard deviations across seeds.
+
+Backward transfer is Night 4 accuracy minus accuracy on the session's first night. Forgetting is the best accuracy from the session's first night through Night 3 minus Night 4 accuracy. Both metrics average S1–S3 within each seed. For FormatControl, these same calculations include accuracy drift on the untrained S2 and S3 probes. Arm times include updates and probe scoring. Matrix wall-clock measures the current invocation, including shared warmup, arm setup, and checkpoint I/O when enabled.
+
 ## Contributing
 
 There aren't really that many rules to contributing here! Just be nice, abide by the GitHub community guidelines, and don't go _too_ off topic. I try to be as welcoming as possible, in the spirit of open source.

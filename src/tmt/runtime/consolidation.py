@@ -58,19 +58,19 @@ class Episode:
     teacher: mx.array
 
 
-class EpisodicMemory:
+class EpisodicMemory[T]:
     """Uniform reservoir with a deterministic, checkpointable arrival counter."""
 
     def __init__(self, capacity: int, seed: int) -> None:
         self.capacity = capacity
         self.seed = seed
         self.seen = 0
-        self._episodes: list[Episode] = []
+        self._episodes: list[T] = []
 
     @property
-    def episodes(self) -> tuple[Episode, ...]: return tuple(self._episodes)
+    def episodes(self) -> tuple[T, ...]: return tuple(self._episodes)
 
-    def add(self, episode: Episode) -> None:
+    def add(self, episode: T) -> None:
         self.seen += 1
         if len(self._episodes) < self.capacity:
             self._episodes.append(episode)
@@ -79,6 +79,12 @@ class EpisodicMemory:
         # Each arrival gets its own reproducible draw so resume needs no RNG state.
         index = random.Random((self.seed << 64) + self.seen).randrange(self.seen)
         if index < self.capacity: self._episodes[index] = episode
+
+    def restore(self, seen: int, episodes: list[T]) -> None:
+        validation.require(type(seen) is int and seen >= 0, 'invalid reservoir arrival count')
+        validation.require(len(episodes) == min(seen, self.capacity), 'inconsistent episode count')
+        self.seen = seen
+        self._episodes = episodes.copy()
 
 
 @dataclass(frozen = True)
@@ -97,7 +103,7 @@ class SleepReport:
     anchor_kl: float  # Includes novelty gating, before the global anchor weight.
 
 
-def replay_schedule(episodes: tuple[Episode, ...], steps: int, seed: int) -> Iterator[Episode]:
+def replay_schedule[T](episodes: tuple[T, ...], steps: int, seed: int) -> Iterator[T]:
     if not episodes: return
     rng = random.Random(seed)
     order = list(range(len(episodes)))
@@ -107,10 +113,18 @@ def replay_schedule(episodes: tuple[Episode, ...], steps: int, seed: int) -> Ite
         yield episodes[order[offset]]
 
 
+def replay_prefix(model: Model, prefix: tuple[int, ...]) -> None:
+    # Reconstruct the recurrent features with detached prefix state.
+    model.reset()
+    for token in prefix:
+        model.step(mx.array(token), frozen = True, fast = False)
+    model.evaluate()
+
+
 class Consolidation:
     def __init__(self, config: ConsolidationConfig, vocab: int, dim: int) -> None:
         self.config = config
-        self.memory = EpisodicMemory(config.capacity, config.seed)
+        self.memory = EpisodicMemory[Episode](config.capacity, config.seed)
         self._fast = mx.zeros((vocab, dim))
 
     def predict(self, features: mx.array, logits: mx.array) -> mx.array:
@@ -118,13 +132,6 @@ class Consolidation:
 
     def clear_fast(self) -> None:
         self._fast = mx.zeros_like(self._fast)
-
-    def _replay_prefix(self, model: Model, prefix: tuple[int, ...]) -> None:
-        # Reconstruct the recurrent features with detached prefix state.
-        model.reset()
-        for token in prefix:
-            model.step(mx.array(token), frozen = True, fast = False)
-        model.evaluate()
 
     def wake_step(
         self, model: Model, inputs: ModelInputs, prefix: tuple[int, ...] = (),
@@ -143,7 +150,7 @@ class Consolidation:
 
         snapshot = model.snapshot()
         try:
-            self._replay_prefix(model, context[:-1])
+            replay_prefix(model, context[:-1])
             (features, _, _), (slow, _) = model.step(mx.array(current), fast = False)
             arrival = self.predict(features, slow)
             probabilities = mx.softmax(arrival)
@@ -168,7 +175,9 @@ class Consolidation:
         validation.require(prior, 'FormatControl requires prior-stream episodes')
         return FormatControl(self, prior)
 
-    def sleep(self, model: Model, *, control: FormatControl | None = None) -> SleepReport:
+    def sleep(
+        self, model: Model, *, control: FormatControl | None = None, replay_seed: int | None = None
+    ) -> SleepReport:
         """Train slow weights on a bounded replay schedule and clear the fast residual."""
         validation.require(model.consolidation is self, 'memory belongs to another model')
         if control is not None:
@@ -182,8 +191,9 @@ class Consolidation:
         total_loss = teacher_kl = anchor_kl = 0.0
         steps = self.config.sleep_steps
         try:
-            for episode in replay_schedule(episodes, steps, self.config.seed):
-                self._replay_prefix(model, episode.context[:-1])
+            seed = self.config.seed if replay_seed is None else replay_seed
+            for episode in replay_schedule(episodes, steps, seed):
+                replay_prefix(model, episode.context[:-1])
                 terms: dict[str, float] = {}
                 loss, _ = model.train_step(
                     (episode.context[-1], episode.target, episode.target == 256),
@@ -265,6 +275,5 @@ class Consolidation:
             mx.eval(arrival, teacher)
             episodes.append(Episode(context, target, arrival, teacher))
 
+        self.memory.restore(seen, episodes)
         self._fast = tensors['fast']
-        self.memory.seen = seen
-        self.memory._episodes = episodes
