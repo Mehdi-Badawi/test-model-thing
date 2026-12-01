@@ -23,11 +23,11 @@ Negative and null results are preserved honestly.
 ### Parallel Sweep Runtime (`feat/parallel-sweep-runtime`, commit `add8f3b`, Issue `#9`)
 - **Audit Status:** **`APPROVED`** (`gemini-4-hydrogen` on Host R; **0 Critical / 0 High / 0 Medium / 0 Low**; **80 passed in 7.24s** via `spawn`, exact `mx.array_equal` tensor & metric parity between `--workers 1` and `--workers 2`, atomic `results.jsonl`, fault isolation; [PR Draft #3](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/03-parallel-sweep-runtime.md)).
 
-### BPE Merge Lag Optimization (`feat/bpe-merge-perf`, commit `795b2d2`, VPS local)
-- **Audit Status:** **`APPROVED`** (`claude-sonnet-5-5` on VPS; **86 passed in 2.81s**, 0 mismatches across 3 independent fuzz seeds covering 30k static + 6k random merge graphs + dense/UTF-8; 2 transparent non-blocking Medium notes; [PR Draft #8](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/08-bpe-merge-perf.md)).
-- **Verified benchmark rerun (`scripts/benchmark_bpe.py`, 5 repeats):**
-  - Sparse-interaction prose `encode` `1 MB`: **`3,004 -> 169 ms`** (**`17.8x`**, claimed `~18.5x`); static `merge` `1 MB`: `2,881 -> 2,293 ms` (`1.26x`); binary `encode` `1 MB`: `1,486 -> 444 ms` (`3.4x`); dense `encode` `1 MB`: `6,265 -> 3,350 ms` (`1.9x`); `BPE.__init__`: `143.9 -> 12.7 ms` (`11x`); `tiktoken`: `57.9 -> 33.3 ms` (`1.7x`); `huggingface`: `90.8 -> 12.5 ms` (`7.3x`).
-  - **Audit real-vocab caveat:** Real `.py` code BPE (500 / 5,000 merges) measured **`8.7x–9.9x`** at `1 MB` and `~1.1x` at `1 KB`; adversarial dense random 50k-merge vocab was slower than baseline (`1 KB: 0.20 -> 2.3 ms`, `100 KB: 22 -> 93 ms`).
+### BPE Merge Lag & Large-Vocab Optimization (`feat/bpe-merge-perf` @ `795b2d2` -> `feat/bpe-largevocab-opt` @ `16363cd`, VPS local)
+- **v1 (`795b2d2`) & v2 (`16363cd`) Audit Status:** Both **`APPROVED`** (`claude-sonnet-5-5` on VPS; v2 **`16363cd`** **0 Crit/High**, 1 non-blocking Medium note `M1` on copy-on-expose `.ranks` getter permanently falling back to `BPE.merge`, 4 Low; **94 passed in 4.77s**; [PR Draft #8](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/08-bpe-merge-perf.md) -> superseded by [PR Draft #24](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/24-bpe-largevocab-opt.md)).
+- **v2 Independent Parity, Mutation & Speedup Verification (`16363cd`):**
+  - `TOTAL BAD 0` across 16 table configurations (5k/20k/50k dense bytes/ASCII/multi-tier, cascading chains; `_merge_dense` invoked 384 times), `400` fuzz tables / `1,200` encodes with `0` mismatches, and `23/23` mutation & 4-thread concurrency checks passing.
+  - Interleaved best-of-5 CPU benchmarks faster than BOTH `7f6c319` (`1.74–4.46x`) and `795b2d2` (`1.23–4.25x`) across all 9 dense 5k/20k/50k cases (`dense-allbytes-5k rand-bytes`: `41.5 -> 14.9 ms` `2.78x` vs `7f6c319` / `4.25x` vs `795b2d2`; `dense-allbytes-20k python-src`: `217.2 -> 51.9 ms` `4.18x` / `2.52x`; `dense-allbytes-50k python-src`: `530.1 -> 118.8 ms` `4.46x` / `1.23x`; directional under shared host load), while `94` tests pass in `4.03s` on clean run with `10.45–13.32x` speedup on Python + indentation vocab.
 
 ### Streaming ByteFiles & Resumable Corpus Iteration (`feat/streaming-bytefiles`, `eba00bf` & `feat/streaming-portable-sig`, `bb2ebb5`, VPS local)
 - **v1 Audit Status:** **`APPROVED`** (`claude-sonnet-5-5` on VPS; **97 passed in 1.64s**, 0 Crit/High, 1 non-blocking Medium portable-signature note, 3 Low; verified `0` mismatches across 10 adversarial step-resume matrices + real `SIGINT` `43/43` tensor match + `85,254` BPE suffix boundaries + 300 random corpora legacy parity; [PR Draft #13](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/13-streaming-bytefiles.md)).
@@ -106,9 +106,9 @@ Negative and null results are preserved honestly.
 - **DiLoCo Multi-Peer & Quantized Pseudo-Gradients (`feat/diloco-p2p-proto`, commit `ead8e60`, VPS local):** **`APPROVED`** (`claude-sonnet-5-5` re-audit, **0 open findings**, **106 passed in 4.96s**; [PR Draft #6](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/06-diloco-p2p-proto.md)). `3.98x` int8 compression; clean 4-peer BPB `0.6571, 0.7330, 0.6777` (mean) vs `0.6668, 0.7404, 0.6805` (median); under 1 corrupt peer naive `mean` exploded (`2.2M–15.4M` BPB) while `trimmed_mean` / `coordinate_median` stayed bounded at **`0.614–0.727` BPB**.
 - **Revocable Modular Adapter `modular_cl` (`feat/modular-adapter-cl`, commit `ee9a6f5`, VPS local):** **`APPROVED`** (`claude-sonnet-5-5` re-audit, **0 open findings**, **84 passed in 12.73s**; [PR Draft #7](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/07-modular-adapter-cl.md)). Honest mixed 3-seed matched-LR (`0.05x` trunk LR, `6,689` vs `6,605` params) results: B kept top-1 in all runs; D revised top-1 (`Yes/No`, seeds `11/22/33`): `modular_oracle` `No / Yes / Yes` (`P=0.0610 / 0.9759 / 1.0000`), `modular_cosine` `No / No / Yes` (`0.0610 / 0.0961 / 0.7371`), `tmt0_matched` `Yes / Yes / Yes` (`0.5756 / 0.8106 / 0.9339`).
 - **Gated DeltaNet & CMS Blocks (`feat/gdn-cms-block`, remediated commit `62e0a46`):** **`APPROVED`** (`VPS-REAUDIT2-CODEX-GDN-CMS`; **0 Critical / 0 High / 0 Medium / 0 Low**; **107 passed in 2.44s** on VPS CPU & `4.01s` on Host R WSL1; `18/18` direct `Block.restore` / `Model.restore` / `checkpoint.load` non-finite rejections atomic; [PR Draft #21](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/21-gdn-cms-block.md)).
-- **BPE Large-Vocab & Mutation-Safe Index (`feat/bpe-largevocab-opt`, commit `16363cd`, VPS local, `in-audit` via Claude):** **94 passed in 4.03s**; external `ranks` read/replace safely switches to global merge; **1.72–3.93x faster** than `795b2d2` on `5k–50k` dense random bytes (`16.28 / 43.27 / 98.32 ms`), **11.48–14.19x** vs pre-index on sparse prose, and **10.45–13.32x** vs pre-index on real Python + indentation vocab (`4.86–6.26 ms`).
+- **BPE Large-Vocab & Mutation-Safe Index (`feat/bpe-largevocab-opt`, commit `16363cd`, VPS local):** **`APPROVED`** (`claude-sonnet-5-5` on VPS; **0 Crit/High**, 1 non-blocking Med `M1`, 4 Low; **94 passed in 4.77s**; [PR Draft #24](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/24-bpe-largevocab-opt.md)). `TOTAL BAD 0` across 16 table configs + `400` fuzz tables / `1,200` encodes; `23/23` mutation & 4-thread checks passed; faster than `7f6c319` (`1.74–4.46x`) and `795b2d2` (`1.23–4.25x`) across all 9 dense 5k–50k cases.
 
-## Wave 4–8 Breakthroughs & Honest Experimental Diagnostics
+## Wave 4–9 Breakthroughs & Honest Experimental Diagnostics
 
 ### BREAKTHROUGH — Meta-Unrolled Titans Tier-2 Episodic Memory (`feat/titans-episodic-meta` @ `9ca1ced` -> `feat/meta-titans-3tier-sleep` @ `a21212e`)
 - **v1 Audit Status:** **`APPROVED`** (`claude-sonnet-5-5` on VPS; **0 Crit/High**, 2 Med caveats on seed variance & slow-param checkpoint finiteness, 6 Low; **106 passed in 29.92s**; `0` shared entities/wrapper pairs over `3,000` episodes/split, `slow params unchanged: True`; [PR Draft #22](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/22-titans-episodic-meta.md)). (`VPS-W8-CODEX-CHECKPOINT-FINITE-ALL` hardens slow-weight/optimizer save/load finiteness.)
@@ -160,7 +160,7 @@ Negative and null results are preserved honestly.
 
 ### Multi-Session (4-Night) Continual Learning v1–v3 (`ab5e16b` -> `ecd470b` -> `feat/multisession-recency-balanced` @ `98217f2`)
 - **v1 Audit Status:** **`APPROVED`** (`gemini-4-hydrogen` on Host R; **0 Crit/High/Med**, 1 Low README host-snippet cleanup; **106 passed in 40.62s**; exact 64 updates/night; Night-2 stop/resume identical across all 60 evaluations; zero `FormatControl` leakage; [PR Draft #15](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/15-multisession-sleep-cl.md)).
-- **v2 & v3 Recency-Balanced 50/50 Matrix (`98217f2`, 127 passed in 140.40s, `1,044` Night-2 resume tensors bit-identical, `in-audit` via Claude):** Under fixed `64` updates/night (`N4` split `11/11/10/32` across `S1..S4`):
+- **v2 & v3 Recency-Balanced 50/50 Matrix (`98217f2`):** **`APPROVED`** (`claude-sonnet-5-5` on VPS; **0 Crit/High/Med**, 4 Low framing caveats; **127 passed in 93.90s**; [PR Draft #25](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/25-multisession-recency-balanced.md)). Under fixed `64` updates/night (`132` arm-nights across `seeds=[11, 22, 33]`, `0` held-out leaks; `--through-night 2` -> `--resume` bit-identical across `33` checkpoints / `1,044` tensors; `N4` split `11/11/10/32` across `S1..S4`):
 
 | Arm (`N4`, `seeds=[11, 22, 33]`) | S1 / S2 / S3 / S4 (%) | S1–S3 Mean (%) | All-4 Mean (%) | Punctuation (%) |
 |---|---|---:|---:|---:|
@@ -214,10 +214,43 @@ Negative and null results are preserved honestly.
 | `cms` | `101,133` | `4,397 +/- 199` | `0.93 +/- 0.04` | `4.636 +/- 0.116` | Continuum Memory System |
 | `titans` | `99,591` | `827 +/- 22` | `4.96 +/- 0.13` | **`4.521 +/- 0.110`** | Best Eval BPB; `7.5x` slower -> Wave 7 `feat/titans-chunked-compiled`! |
 
-### Buffer-Free Regularization Baselines: Online EWC vs LwF (`feat/cl-regularization-baselines`, commit `e6492d7`)
-- **Audit & Remediation Status:** **`CHANGES_REQUESTED`** (`VPS-AUDIT-CLAUDE-EWC-LWF`, **162 passed in 96.66s**, EWC math/sign exact; H1 `/home/clresearch/...` path leak in report + M1 finding that EWC recovers `0.50–1.00` unchanged recall at `λ >= 1e4` due to Fisher scale -> `VPS-W8-FIX-EWC-LWF` scrubbing paths & running `λ = 1e4 / 1e5` sweep).
-  - Buffer-free `LwF (α=1.0)` reached `66.7 +/- 26.0%` prior / `62.5 +/- 12.5%` new on `scoped_overlap` (`0` replay buffer vs `CE Replay 62.5%` and `Sleep 79.2%`); Wave 7 `R-W7-CODEX-DECOUPLED-EWC-LWF-SLEEP` tests `Decoupled EWC` + `Buffer-Free LwF-Anchored Sleep`.
+### Buffer-Free Regularization Baselines, Decoupled EWC & LwF-Sleep (`feat/cl-regularization-baselines` @ `e6492d7` -> `feat/buffer-free-lwf-ewc-sleep` @ `ff012d9`)
+- **v1 Audit & Remediation Status:** **`CHANGES_REQUESTED`** (`VPS-AUDIT-CLAUDE-EWC-LWF`, **162 passed in 96.66s**, EWC math/sign exact; H1 path leak + M1 `λ >= 1e4` finding -> `VPS-W8-FIX-EWC-LWF` remediating now).
+- **Decoupled EWC + Buffer-Free LwF-Sleep 5-Seed Head-to-Head (`ff012d9`, 115 passed in 26.89s, `seeds=[11, 22, 33, 44, 55]`, 64 slow updates/arm, `in-audit` via Claude):** Decoupled EWC bypasses AdamW's moment normalization (`45.00%` prior / `100.00%` new at `λ=50,000` vs `16.25% / 100.00%` at `λ=0`), and **0-prior-buffer Plain LwF reached `70.00% / 65.00%`** vs `67,328 B` full-buffer `Sleep Uniform KL (72.50% / 66.25%)`:
 
-## Active 12-Thread Cluster Roster (Wake #11: 6 Host R + 6 VPS, 0 Heavy Host L)
-- **Host R (6):** `R-W7-CODEX-3TIER-HELD-OUT-SEEDS`, `R-W7-CODEX-DECOUPLED-EWC-LWF-SLEEP`, `R-W7-CODEX-TITANS-CHUNK-OPT`, `R-W8-FIX-SCALED-ARCH`, `R-W8-CODEX-JACK-SLEEP-GATED-WAKE`, `R-W8-CODEX-META-TITANS-MULTISESSION`
-- **VPS (6):** `VPS-AUDIT-CLAUDE-JACK-SLEEP`, `VPS-AUDIT-CLAUDE-META-3TIER`, `VPS-AUDIT-CLAUDE-MULTISESSION-V3`, `VPS-AUDIT-CLAUDE-BPE-V2`, `VPS-W8-FIX-EWC-LWF`, `VPS-W8-CODEX-CHECKPOINT-FINITE-ALL`
+| Arm (`λ=50,000`, 5 seeds) | Prior Buffer (B) | Anchor (B) | Prior Mean (%) | New Mean (%) | Notes |
+|---|---:|---:|---:|---:|---|
+| `Online` | `0` | `0` | `16.25%` | `100.00%` | Baseline forgetting |
+| `CE Replay (100%)` | `67,328` | `0` | `61.25%` | `63.75%` | Full raw replay |
+| `Sleep Uniform KL (100%)` | `67,328` | `0` | **`72.50%`** | `66.25%` | Reproduces `79.2% / 62.5%` on 3-seed subset |
+| `Coupled AdamW-EWC` | `0` | `52,840` | `52.50%` | `92.50%` | High-λ recovery (`λ=0`: `16.25%`) |
+| `Decoupled EWC` | `0` | `52,840` | `45.00%` | `100.00%` | Leaves AdamW moments untouched |
+| `SGD-EWC` | `0` | `52,840` | `85.00%` | `53.75%` | `λ=0` SGD already `66.25% / 57.50%` |
+| `Plain LwF` | `0` | `26,420` | **`70.00%`** | `65.00%` | Closest buffer-free arm to full-buffer Sleep |
+| `Buffer-Free LwF-Sleep` | `0` | `26,420` | `50.00%` | `80.00%` | Tuned in Wave 9 (`feat/lwf-sleep-pareto`) |
+| `FormatControl` | `67,328` | `0` | `100.00%` | `28.75%` | Format/prior ceiling |
+
+*(EWC `λ` sweep 0 / 1e3 / 1e4 / 5e4 prior/new%: Coupled `16.25/100` -> `25/100` -> `43.75/100` -> `52.50/92.50`; Decoupled `16.25/100` -> `21.25/100` -> `31.25/100` -> `45/100`; SGD-EWC `66.25/57.50` -> `67.50/57.50` -> `72.50/60` -> `85/53.75`.)*
+
+### Compiled Chunked Titans Throughput (`feat/titans-chunked-compiled`, commit `5453297`, `in-audit` via Claude)
+- **Verification (`163 passed in 21.62s`):** Batches `W_k, W_v, W_q` and compiles sequential 8-token chunks + exact-length tails across boundaries (`T ∈ {1, 7, 8, 9, 15, 16, 17, 32}`, `dim ∈ {32, 64, 128}`); `9ca1ced` checkpoints load bit-exactly; max abs diff `<= 9.54e-7` across logits/M/grads/loss (32-update optimizer/slow weights `<= 1.20e-6` at `dim=128`).
+- **Interleaved CPU Speedup & Exact Accuracy Parity:** Speeds up frozen `step` (`1.29–1.38x`), online `train_step` (`1.52–1.67x`), and `B=8, T=32` meta training (`1.15–1.59x`, full recall bench `27.9s -> 18.3s`) while reproducing **exact** `77.41%` / `+53.71 pp` live−reset `M` 32-distractor recall across seeds `11, 22, 33`. *(Honest throughput gap: `dim=128` online reached `347–670 tok/s` and frozen `step 1,582 tok/s` vs control `tmt0` `514 / 2,467 tok/s`; `6,182 tok/s` remains unmet on this workload.)*
+
+### 3-Tier True 5-Seed Held-Out Validation (`feat/three-tier-heldout-validation`, commit `091ac29`, `in-audit` via Gemini)
+- **Verification (`135 passed in 34.52s`):** Configs frozen on dev seeds `(11, 22, 33)` at `f5a3b1b` before running once on untouched held-out seeds `(44, 55, 66, 77, 88)` (`128` slow updates/arm, `0` rare-chatter writes). **Two-Stage Recovery (`94/34`)** lifted held-out fact writes to **`76.25% (122/160)`**, `98.46%` precision, `0/80` rare chatter, and **`85.00%` prior**, but dropped post-sleep `M=0` wake to `61.25%` (`-8.75 pp` below 70% target), whereas frozen **Learnability Gain (`80/48`)** hit **`71.25%` wake / `80.00%` prior** at `44.38%` fact writes — motivating Wave 9 balanced `80/48` + Anchor-KL recovery (`feat/three-tier-pareto-recovery`).
+
+| Split | Arm | Prior/Wake Steps | Final Wake (`M=0`) | Final Prior | Fact Writes | Rare Writes | Fact Precision |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Dev (`11..33`) | `Learnability Gain` | `80 / 48` | `54.17%` | `87.50%` | `32.29% (31/96)` | `0/48` | `74.44%` |
+| Dev (`11..33`) | `Recurrence+Surprise` | `80 / 48` | `43.75%` | `91.67%` | `35.42% (34/96)` | `0/48` | `80.95%` |
+| Dev (`11..33`) | `Two-Stage Recovery` | `94 / 34` | `68.75%` | `85.42%` | `69.79% (67/96)` | `0/48` | `93.05%` |
+| Test (`44..88`) | `Learnability Gain` | `80 / 48` | **`71.25%`** | `80.00%` | `44.38% (71/160)` | **`0/80`** | `92.22%` |
+| Test (`44..88`) | `Recurrence+Surprise` | `80 / 48` | `68.75%` | `76.25%` | `31.25% (50/160)` | **`0/80`** | `94.55%` |
+| Test (`44..88`) | `Two-Stage Recovery` | `94 / 34` | `61.25%` | **`85.00%`** | **`76.25% (122/160)`** | **`0/80`** | **`98.46%`** |
+
+### All-Tensor Checkpoint Finiteness (`feat/checkpoint-finite-all`, commit `c0e8404`, VPS local, `in-audit` via Claude)
+- **Verification (`214 passed in 43.59s`):** Rejects `NaN`, `+Inf`, and `-Inf` across ALL floating-point model (`m.*`), optimizer (`o.*` + `o.step`), and runtime tensors atomically before file overwrite on `checkpoint.save` or state mutation on `checkpoint.load` / `Model.restore`, plus portable `README.md` command cleanup.
+
+## Active 12-Thread Cluster Roster (Wake #12: 6 Host R + 6 VPS, 0 Heavy Host L)
+- **Host R (6):** `R-W8-FIX-SCALED-ARCH`, `R-W8-CODEX-JACK-SLEEP-GATED-WAKE`, `R-W8-CODEX-META-TITANS-MULTISESSION`, `R-AUDIT-GEMINI-3TIER-HELDOUT`, `R-W9-CODEX-3TIER-PARETO-80-48`, `R-W9-CODEX-LWF-SLEEP-HYBRID`
+- **VPS (6):** `VPS-AUDIT-CLAUDE-JACK-SLEEP`, `VPS-AUDIT-CLAUDE-META-3TIER`, `VPS-W8-FIX-EWC-LWF`, `VPS-AUDIT-CLAUDE-CHECKPOINT-FINITE`, `VPS-AUDIT-CLAUDE-TITANS-CHUNK`, `VPS-AUDIT-CLAUDE-LWF-EWC-SLEEP`
