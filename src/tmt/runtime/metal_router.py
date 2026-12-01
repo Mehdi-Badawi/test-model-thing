@@ -10,7 +10,7 @@ from time import perf_counter
 import mlx.core as mx
 import mlx.nn as nn
 import mlx.optimizers as opt
-from mlx.utils import tree_flatten
+from mlx.utils import tree_flatten, tree_map
 
 from tmt.model.model import Model
 from tmt.runtime import benchmark, checkpoint, cl_benchmark as cl, metal_eight_night as nights, metal_matrix as matrix, scaled_archs as scaled
@@ -108,7 +108,6 @@ def run_one(seed, slots, warmup=32, updates=16):
     checkpoint.seed(seed)
     model = Model(matrix.config('tmt0', 256))
     scaled.train(model, tuple(scaled.batches(corpus.base, stop=True)), warmup)
-    from mlx.utils import tree_map
     initial = model.trainable_parameters(), tree_map(lambda x: x, model.optimizer.opt.state)
     reference = Model(model.config)
     reference.update(initial[0])

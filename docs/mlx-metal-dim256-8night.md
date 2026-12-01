@@ -12,15 +12,22 @@ The router experiment uses the same warmup and nightly shift stream on tmt0. The
 
 Memory fields are separate: `logical_retained_payload_bytes` counts the teacher parameter and retained document payload for the matrix, or slot parameter payload and a two-byte-per-entry logical key/slot encoding for the router. It excludes Python object overhead, optimizer state, shared model/data, temporary tensors, and evaluation allocations. The replay arm assumes all 64 current prior documents are retained. `peak_mlx_active_bytes` measures MLX active allocations during each training arm and can include the model, optimizer, teacher, temporary tensors and other live arrays. It is not the buffer size; do not add it to logical payload. Wall times are host-load-sensitive and should not be interpreted as isolated GPU throughput without independent GPU-utilization measurements.
 
-Use fresh paths outside the repository; JSONL is append-only. Pilot seed 11 is separate from the requested evaluation seeds.
+The default architecture list in `metal_eight_night.py` excludes `titans` because eight-night wall-clock and memory scaling for Titans is covered separately on `feat/mlx-metal-titans-multisession`. The runner still accepts `titans` for an optional diagnostic.
+
+Oracle vs Routed is an exact-key correctness control. Fuzzy learned routing is deferred to `feat/mlx-metal-dim512-router-bpe`. For adapter arms, `optimized_tokens` is fixed by the configured budget, `n_docs * active_tokens_per_doc` (`updates * BATCH * WIDTH`, counting all processed documents and all CE target positions per document). `adapter_active_targets` counts only the CE targets on rows routed to a slot. Mean CE includes the zero-gated off-key rows. Those rows contribute zero adapter gradient but still enter the mean's denominator. Averaging across all rows scales the effective adapter gradient by the active-slot fraction relative to a mean over active rows. See [target accounting](../src/tmt/runtime/metal_router.py#L145) and [adapter loss](../src/tmt/runtime/metal_router.py#L68).
+
+Use fresh paths outside the repository. JSONL is append-only. Pilot seed 11 is separate from the requested evaluation seeds.
 
 ```sh
-PYTHONPATH=./src python3 -m tmt.runtime.metal_eight_night --output /tmp/tmt-8night.jsonl
-PYTHONPATH=./src python3 -m tmt.runtime.metal_router --output /tmp/tmt-router.jsonl
+output_dir=$(mktemp -d)
+PYTHONPATH=./src python3 -m tmt.runtime.metal_eight_night --output "$output_dir/tmt-8night.jsonl"
+PYTHONPATH=./src python3 -m tmt.runtime.metal_router --output "$output_dir/tmt-router.jsonl"
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=./src python3 -m pytest -q -p no:cacheprovider
 ```
 
 ## Results
+
+Freeze SHA mapping (original → rebased) is `7519f311596b26886b115bdb295c2b79cf201f08` → `a72c2df9c4701acd03511166da3a0e13d6319691`. The ancestor `dim=256` commits (`84cfb17..e50a855`) on `feat/mlx-metal-dim256-cl-matrix` must be squashed or rewritten before any public upstream PR.
 
 The code and protocol were frozen at `7519f311596b26886b115bdb295c2b79cf201f08`, before the requested seed runs. MLX 0.32.5 reported `Device(gpu, 0)`. Every matrix arm and night completed 16 observed optimizer updates and 4,096 CE targets; all 20 architecture/seed runs and 10 router runs completed. Results are mean ± sample standard deviation over five seeds. All-night updated accuracy is calculated as the mean of each seed’s eight nightly values, then summarized across seeds. The parenthesized count in the night-8 conditional revision column is the number of seeds with an eligible denominator. Logical payload and peak MLX active bytes are means across all 40 seed/night observations for that arm; they measure different things as described above.
 
@@ -54,16 +61,18 @@ In these runs, Online had the highest mean night-8 updated recall in each archit
 
 ### Key-routed adapters
 
+The rows marked **shared reference** identify the Single-Slot Adapter and Base + Selective LwF controls for both K values. Each K run measured its own peak MLX active bytes, so both measurements are shown. The reported SDs use `n=5`, with seeds `44` and `55` overlapping the one-revision matrix.
+
 | K | Arm | Night 8 unchanged % | Night 8 new % | Night 8 updated % | Night 8 on updated % | Night 8 off updated % | `logical_retained_payload_bytes` | `peak_mlx_active_bytes` |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 2 | Single-Slot Adapter | 40.0 ± 5.6 | 31.2 ± 9.9 | 60.0 ± 12.2 | 63.6 ± 13.6 | 57.7 ± 21.8 | 16,448 | 39,213,271 |
+| 2 | Single-Slot Adapter (**shared reference**) | 40.0 ± 5.6 | 31.2 ± 9.9 | 60.0 ± 12.2 | 63.6 ± 13.6 | 57.7 ± 21.8 | 16,448 | 39,213,271 |
 | 2 | Multi-Slot Key-Routed Adapter | 40.0 ± 5.6 | 38.8 ± 8.1 | 62.5 ± 14.7 | 70.8 ± 18.4 | 57.7 ± 21.8 | 32,864 | 40,673,230 |
 | 2 | Oracle Multi-Slot | 40.0 ± 5.6 | 38.8 ± 8.1 | 62.5 ± 14.7 | 70.8 ± 18.4 | 57.7 ± 21.8 | 32,864 | 40,683,879 |
-| 2 | Base + Selective LwF | 35.0 ± 15.7 | 100.0 ± 0.0 | 63.8 ± 11.2 | 68.7 ± 25.1 | 60.1 ± 14.6 | 3,685,380 | 102,547,531 |
-| 4 | Single-Slot Adapter | 40.0 ± 5.6 | 31.2 ± 9.9 | 60.0 ± 12.2 | 63.6 ± 13.6 | 57.7 ± 21.8 | 16,448 | 46,640,711 |
+| 2 | Base + Selective LwF (**shared reference**) | 35.0 ± 15.7 | 100.0 ± 0.0 | 63.8 ± 11.2 | 68.7 ± 25.1 | 60.1 ± 14.6 | 3,685,380 | 102,547,531 |
+| 4 | Single-Slot Adapter (**shared reference**) | 40.0 ± 5.6 | 31.2 ± 9.9 | 60.0 ± 12.2 | 63.6 ± 13.6 | 57.7 ± 21.8 | 16,448 | 46,640,711 |
 | 4 | Multi-Slot Key-Routed Adapter | 40.0 ± 5.6 | 53.8 ± 3.4 | 65.0 ± 19.6 | 72.8 ± 22.6 | 57.7 ± 21.8 | 65,696 | 48,210,474 |
 | 4 | Oracle Multi-Slot | 40.0 ± 5.6 | 53.8 ± 3.4 | 65.0 ± 19.6 | 72.8 ± 22.6 | 57.7 ± 21.8 | 65,696 | 48,208,888 |
-| 4 | Base + Selective LwF | 35.0 ± 15.7 | 100.0 ± 0.0 | 63.8 ± 11.2 | 68.7 ± 25.1 | 60.1 ± 14.6 | 3,685,380 | 109,214,766 |
+| 4 | Base + Selective LwF (**shared reference**) | 35.0 ± 15.7 | 100.0 ± 0.0 | 63.8 ± 11.2 | 68.7 ± 25.1 | 60.1 ± 14.6 | 3,685,380 | 109,214,766 |
 
 
 For each K, the five multi-slot runs contained 80 written-off keys and 65 keys unseen by the router; zero activated a slot. The latter set includes keys seen in warmup, as well as two even-valued keys per seed never used as keys in either warmup or shifts. These checks compared actual adapter and base logits and had maximum absolute difference `0.0`. Slot occupancy across seeds was K=2: `[6, 7]`, `[6, 10]`, `[9, 7]`, `[7, 10]`, `[9, 9]`; K=4: `[3, 4, 3, 3]`, `[2, 7, 4, 3]`, `[4, 3, 5, 4]`, `[4, 6, 3, 4]`, `[3, 5, 6, 4]`. Every slot had multiple keys. Across all 30 adapter/seed/K combinations, detached held-out logits differed from the warmup base by exactly `0.0`, and base parameters were exactly equal. The oracle and routed accuracy matched on every night, as expected from the identical gate policy. On/off subgroup values have varying denominators by seed. The multi-slot adapter had 1,664–2,304 active targets per night out of the 4,096 CE targets processed, depending on the seed.
@@ -71,5 +80,7 @@ For each K, the five multi-slot runs contained 80 written-off keys and 65 keys u
 ### Timing and concurrent load
 
 A known separate Titans Metal benchmark process was present in 824 of 831 process samples during the matrix and 87 of 87 samples during the router run. Sampling identifies that process, not actual GPU utilization or all possible GPU clients. Runs were sequential within this experiment, but the competing job makes timings unsuitable as isolated latency comparisons. The matrix took 875.29 s and the router took 91.72 s in total, including startup and synchronization. Mean ± sample SD per complete architecture/seed matrix run: tmt0 25.9 ± 14.3 s, tmt1 32.5 ± 14.6 s, gdn 57.5 ± 20.0 s, cms 58.9 ± 11.6 s. Router K=2 and K=4 runs took 9.7 ± 2.3 s and 8.4 ± 1.7 s, respectively. The optional Titans diagnostic was not run as part of this experiment.
+
+The JSONLs for the `875.29 s` matrix and `91.72 s` router runs are untracked Apple Silicon runner artifacts. Host R CPU tests validate the experiment code and test logic only.
 
 The full requested pytest command completed with `254 passed in 89.94s (0:01:29)`; `git diff --check` also passed.
