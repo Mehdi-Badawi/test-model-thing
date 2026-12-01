@@ -118,6 +118,10 @@ During wake, each observed next token updates a fast residual on the decoder. Th
 
 Set `anchor_mode` to `"surprise_gated"` to multiply the arrival KL by `P_arrival(target) ** (1 / anchor_temperature)`. More surprising targets receive a weaker anchor. The default `"uniform"` uses the full anchor weight for every episode. The reported `anchor_kl` includes the per-episode gate and excludes the global `anchor_weight`.
 
+Set `session_stratified` to `true` to divide the fixed buffer among observed sessions. Each session gets `capacity // session_count` slots, with remainder slots assigned to the earliest sessions. Opening a session downsamples older buckets to their new quotas. Arrivals then compete only within their own session. An undersized bucket leaves its unused slots free, and the number of sessions cannot exceed `capacity`. The first wake after a completed ordinary sleep opens the next session.
+
+Set `origin_anchored` to `true` to freeze a retained episode's slow logits immediately after its first sleep. Its first sleep uses the wake teacher and arrival logits. Later sleeps use the frozen origin prediction for both KL terms and, when gated, compute surprise from the original pre-adaptation arrival. The checkpoint carries the per-session arrival counts and boundary when stratification is enabled, and the locked origin logits and pending locks when origin anchoring is enabled. Both options default to `false`.
+
 For test-time adaptation from Python, call `model.consolidation.wake_step(model, (token, observed_target, end), prefix)`. Ordinary inference uses the residual when enabled. Pass `fast=False` to `model.step` to score slow weights directly. Replayed prefixes reconstruct recurrent state with gradients detached at the scored token's context boundary.
 
 Capture `control = model.consolidation.format_control()` before a new session to run the prior-stream ablation. On that control arm, call `model.consolidation.sleep(model, control=control)` after wake to use the same step budget and loss on prior clauses. The synthetic comparison runs five arms and three seeds with 64 slow updates per arm. It tests both the original disjoint subjects and a scoped stream that reuses four subjects with reversed labels. It scores factual labels separately from punctuation probability.
@@ -128,17 +132,20 @@ PYTHONPATH=./src pytest -q -s test/runtime/test_sleep_consolidation.py -k sequen
 
 ### Four-night continual learning benchmark
 
-Run the standalone MLX benchmark with seeds 11, 22, and 33. Each seed starts all five arms from the same 160-update punctuation warmup on disjoint scopes and entities. Session 1 introduces eight facts. Each later session introduces four new entities and reverses four earlier values under a new scope. Each arm takes 64 slow optimizer steps per night for 256 after warmup.
+Run the standalone MLX benchmark with seeds 11, 22, and 33. Each seed starts all seven learning arms and the S1-only control from the same 160-update punctuation warmup on disjoint scopes and entities. Session 1 introduces eight facts. Each later session introduces four new entities and reverses four earlier values under a new scope. Each arm takes 64 slow optimizer steps per night for 256 after warmup.
 
 | Arm | Update schedule |
 | --- | --- |
 | Online | Learn the current stream in arrival order. |
-| CE Replay | Admit the stream to a 64-slot reservoir, then train with cross-entropy on its sampled episodes. |
-| Sleep Uniform KL | Adapt only the fast residual during wake, then train slow weights with CE, teacher KL, and uniform arrival KL. Clear the fast residual after sleep. |
-| Sleep Surprise-Gated KL | Use the same wake and replay schedule with surprise-gated arrival KL. Clear the fast residual after sleep. |
+| CE Replay (reservoir) | Admit the stream to a 64-slot flat reservoir, then train with cross-entropy on its sampled episodes. |
+| CE Replay (session-stratified) | Train with cross-entropy on the 64-slot session-stratified reservoir. |
+| Sleep Uniform KL (reservoir) | Adapt the fast residual during wake, then train slow weights with CE, teacher KL, and uniform arrival KL. |
+| Sleep Surprise-Gated KL (reservoir) | Use the same wake and replay schedule with surprise-gated arrival KL. |
+| Sleep Origin-Anchored Uniform KL (stratified) | Use the stratified reservoir and lock origin predictions after each episode's first sleep. |
+| Sleep Origin-Anchored Surprise-Gated KL (stratified) | Use origin targets with the surprise gate from the episode's first wake. |
 | FormatControl | Encode S1 during the first wake, then run four uniform-KL sleeps on those same S1 episodes. |
 
-CE Replay and both sleep arms retain the same episode identities and use the same replay order for each seed and night. Each night evaluates every session on two held-out wrappers, with the fast residual disabled. Accuracy compares the two possible values. Punctuation confidence averages the full-vocabulary probability of `.` after the true value on the held-out wrappers. Even future sessions are scored, so below-chance accuracy can reflect the reversed labels on shared entities.
+For a given reservoir policy, CE Replay and the two corresponding sleep arms retain the same episode identities and use the same replay order for each seed and night. Each night evaluates every session on two held-out wrappers, with the fast residual disabled. Accuracy compares the two possible values. Punctuation confidence averages the full-vocabulary probability of `.` after the true value on the held-out wrappers. Even future sessions are scored, so below-chance accuracy can reflect the reversed labels on shared entities.
 
 ```bash
 # On Host R WSL1, use the existing MLX CPU environment and isolated compiler.
@@ -150,7 +157,7 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=./src ~/tmt-venv-cpu/bin/python \
     -m tmt.runtime.multisession --output runs/multisession-results.json
 ```
 
-Use `--checkpoint-dir runs/multisession-checkpoints --through-night 2` to save all arms through Night 2. Rerun with the same checkpoint directory and `--resume` to continue with Session 3. The optional JSON includes per-seed and per-session scores and reservoir counts. The printed tables use sample standard deviations across seeds.
+Use `--checkpoint-dir runs/multisession-checkpoints --through-night 2` to save all arms through Night 2. Rerun with the same checkpoint directory and `--resume` to continue with Session 3. The optional JSON includes per-seed and per-session scores and reservoir counts by session. The printed tables use sample standard deviations across seeds.
 
 Backward transfer is Night 4 accuracy minus accuracy on the session's first night. Forgetting is the best accuracy from the session's first night through Night 3 minus Night 4 accuracy. Both metrics average S1–S3 within each seed. For FormatControl, these same calculations include accuracy drift on the untrained S2 and S3 probes. Arm times include updates and probe scoring. Matrix wall-clock measures the current invocation, including shared warmup, arm setup, and checkpoint I/O when enabled.
 

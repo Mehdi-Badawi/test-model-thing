@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import random
 import sys
+from collections import Counter
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -46,12 +47,24 @@ NIGHTS = len(CURRICULUM)
 class Arm(StrEnum):
     ONLINE = 'Online'
     CE_REPLAY = 'CE Replay'
+    CE_STRATIFIED = 'CE Replay (session-stratified)'
     UNIFORM = 'Sleep Uniform KL'
     GATED = 'Sleep Surprise-Gated KL'
+    ORIGIN_UNIFORM = 'Sleep Origin-Anchored Uniform KL'
+    ORIGIN_GATED = 'Sleep Origin-Anchored Surprise-Gated KL'
     FORMAT_CONTROL = 'FormatControl'
 
+    @property
+    def label(self) -> str:
+        if self in (Arm.CE_REPLAY, Arm.UNIFORM, Arm.GATED):
+            return f'{self.value} (reservoir)'
+        if self in ORIGIN_ARMS:
+            return f'{self.value} (stratified)'
+        return self.value
 
-SLEEP_ARMS = (Arm.UNIFORM, Arm.GATED, Arm.FORMAT_CONTROL)
+
+ORIGIN_ARMS = (Arm.ORIGIN_UNIFORM, Arm.ORIGIN_GATED)
+SLEEP_ARMS = (Arm.UNIFORM, Arm.GATED, *ORIGIN_ARMS, Arm.FORMAT_CONTROL)
 
 
 def session_stream(night: int, seed: int) -> list[Example]:
@@ -78,9 +91,11 @@ def model_config(arm: Arm, seed: int) -> Config:
         config['consolidation'] = {
             'capacity': CAPACITY, 'context_length': 4, 'sleep_steps': NIGHT_STEPS, 'seed': seed,
             'fast_lr': 4.0, 'teacher_weight': 0.5, 'anchor_weight': 0.25,
-            'anchor_mode': 'surprise_gated' if arm == Arm.GATED else 'uniform',
+            'anchor_mode': 'surprise_gated' if arm in (Arm.GATED, Arm.ORIGIN_GATED) else 'uniform',
             'anchor_temperature': 1.0,
         }
+        if arm in ORIGIN_ARMS:
+            config['consolidation'].update(session_stratified=True, origin_anchored=True)
     return config
 
 
@@ -147,6 +162,7 @@ class NightResult:
     reservoir_seen: int
     reservoir_size: int
     seconds: float
+    reservoir_by_session: tuple[int, ...] = ()
 
 
 def optimizer_step(model: Model) -> int:
@@ -159,7 +175,9 @@ class ArmRun:
         self.seed = seed
         self.model = model
         self.nights: list[NightResult] = []
-        self.replay = EpisodicMemory[Example](CAPACITY, seed) if arm == Arm.CE_REPLAY else None
+        self.replay = None
+        if arm in (Arm.CE_REPLAY, Arm.CE_STRATIFIED):
+            self.replay = EpisodicMemory[Example](CAPACITY, seed, session_stratified=arm == Arm.CE_STRATIFIED)
 
     @classmethod
     def start(cls, arm: Arm, seed: int, snapshot: Model) -> ArmRun:
@@ -179,6 +197,7 @@ class ArmRun:
         replay_seed = (self.seed << 8) + night
         sleep = self.model.consolidation
         seen = stored = 0
+        distribution: Counter[int] = Counter()
 
         if sleep is not None:
             # The control encodes S1 once, then sleeps on those same S1 episodes each night.
@@ -188,14 +207,16 @@ class ArmRun:
             require(optimizer_step(self.model) == prior_step, 'wake updated the slow optimizer')
             sleep.sleep(self.model, replay_seed=replay_seed)
             seen, stored = sleep.memory.seen, len(sleep.memory.episodes)
+            distribution.update(episode.context[0] for episode in sleep.memory.episodes)
         else:
             arrivals = session_stream(night, self.seed)
             examples = iter(arrivals)
             if self.replay is not None:
                 for example in arrivals:
-                    self.replay.add(example)
+                    self.replay.add(example, session=night if self.replay.session_stratified else 1)
                 examples = replay_schedule(self.replay.episodes, NIGHT_STEPS, replay_seed)
                 seen, stored = self.replay.seen, len(self.replay.episodes)
+                distribution.update(context[0] for context, _ in self.replay.episodes)
             for context, target in examples:
                 learn(self.model, context, target)
 
@@ -203,7 +224,8 @@ class ArmRun:
         require(updates == NIGHT_STEPS, 'night did not use the matched slow-update budget')
         self.model.reset()
         probes = score(self.model)
-        result = NightResult(night, probes, updates, seen, stored, perf_counter() - started)
+        result = NightResult(night, probes, updates, seen, stored, perf_counter() - started,
+                             tuple(distribution[scope] for scope, _ in CURRICULUM))
         self.nights.append(result)
         return result
 
@@ -217,6 +239,8 @@ class ArmRun:
                 'replay': self.replay.episodes if self.replay is not None else (),
             },
         }
+        if self.replay is not None and self.replay.session_stratified:
+            config['multisession']['replay_session_seen'] = self.replay.session_seen
         checkpoint.save(path, self.model, config, None)
 
     @classmethod
@@ -246,12 +270,19 @@ class ArmRun:
                 'checkpoint optimizer step differs from night history')
 
         last = run.nights[-1]
+        session_seen = (NIGHT_STEPS,) * len(run.nights)
         if run.replay is not None:
-            run.replay.restore(last.reservoir_seen, list(state['replay']))
+            replay_session_seen = state.get('replay_session_seen', ())
+            if run.replay.session_stratified:
+                require(replay_session_seen == session_seen, 'checkpoint replay session counts differ from night history')
+            run.replay.restore(last.reservoir_seen, state['replay'], session_seen=replay_session_seen)
         if model.consolidation is not None:
             tensors = model.consolidation.checkpoint_tensors()
             require(tensors['seen'].item() == last.reservoir_seen and mx.all(tensors['fast'] == 0).item(),
                     'checkpoint is not at a completed sleep boundary')
+            if arm in ORIGIN_ARMS:
+                require(tensors['session_complete'].item() and tuple(tensors['session_seen'].tolist()) == session_seen,
+                        'checkpoint sleep session counts differ from night history')
         return run
 
 
@@ -275,7 +306,7 @@ def run_matrix(through_night: int, directory: Path | None, resume: bool) -> list
                 row = run.advance()
                 if path is not None:
                     run.save(path)
-                print(f'Seed {seed} · {arm} · N{row.night} · {row.slow_updates} slow updates',
+                print(f'Seed {seed} · {arm.label} · N{row.night} · {row.slow_updates} slow updates',
                       file=sys.stderr, flush=True)
             runs.append(run)
     return runs
@@ -301,18 +332,18 @@ def markdown_report(runs: list[ArmRun], wall_seconds: float) -> str:
     nights = len(runs[0].nights)
     night_headers = [f'N{n + 1}' for n in range(nights)]
     accuracy = [
-        [arm.value, f'S{i + 1}', *[stat(run.nights[n].probes[i].accuracy for run in arms) for n in range(nights)]]
+        [arm.label, f'S{i + 1}', *[stat(run.nights[n].probes[i].accuracy for run in arms) for n in range(nights)]]
         for arm, arms in grouped.items() for i in range(NIGHTS)
     ]
     sections = ['### Held-out accuracy (%)', table(['Arm', 'Probe', *night_headers], accuracy)]
     if nights == NIGHTS:
-        outcome = [[arm.value, *[stat(values) for values in zip(*(final_metrics(run) for run in arms))]]
+        outcome = [[arm.label, *[stat(values) for values in zip(*(final_metrics(run) for run in arms))]]
                    for arm, arms in grouped.items()]
         sections.extend(['### Night 4 outcomes', table(
             ['Arm', 'S1–S3 retention (%)', 'S4 plasticity (%)', 'Backward transfer (pp)', 'Forgetting (pp)'], outcome
         )])
     surface = [
-        [arm.value, *[stat(mean(probe.format_probability for probe in run.nights[n].probes) for run in arms)
+        [arm.label, *[stat(mean(probe.format_probability for probe in run.nights[n].probes) for run in arms)
                       for n in range(nights)], stat((sum(row.seconds for row in run.nights) for run in arms), scale=1)]
         for arm, arms in grouped.items()
     ]
@@ -341,7 +372,7 @@ def main() -> None:
         checkpoint.write_json(args.output, {
             'seeds': SEEDS, 'slow_updates_per_night': NIGHT_STEPS, 'reservoir_capacity': CAPACITY,
             'shared_warmup_steps': WARMUP_STEPS, 'wall_seconds': wall_seconds,
-            'runs': [{'arm': run.arm.value, 'seed': run.seed, 'nights': [asdict(row) for row in run.nights]}
+            'runs': [{'arm': run.arm.label, 'seed': run.seed, 'nights': [asdict(row) for row in run.nights]}
                      for run in runs],
         }, exclusive=True)
     print(markdown_report(runs, wall_seconds))

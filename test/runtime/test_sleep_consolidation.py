@@ -8,7 +8,7 @@ import mlx.core as mx
 import pytest
 
 from tmt.runtime import checkpoint
-from tmt.runtime.consolidation import ConsolidationConfig, Episode, FormatControl, replay_schedule
+from tmt.runtime.consolidation import ConsolidationConfig, Episode, EpisodicMemory, FormatControl, replay_schedule
 from tmt.runtime.runtime import TrainingRun
 from tmt.util.validation import ValidationError
 
@@ -85,6 +85,49 @@ def test_reservoir_cap_and_determinism(memory_model):
     assert any(row[1] > 4 for row in memory_state(first)['tokens'])
 
 
+def test_stratified_reservoir_rebalances_without_cross_session_replacement():
+    reservoir = EpisodicMemory[tuple[int, int]](10, 11, session_stratified=True)
+    for session, counts in enumerate(((2,), (2, 5), (2, 3, 3), (2, 3, 2, 2)), 1):
+        previous = set(reservoir.episodes)
+        arrivals = 2 if session == 1 else 20
+        for index in range(arrivals):
+            reservoir.add((session, index), session=session)
+        assert tuple(sum(s == i for s, _ in reservoir.episodes) for i in range(1, session + 1)) == counts
+        assert {entry for entry in reservoir.episodes if entry[0] < session} <= previous
+        assert reservoir.seen == 2 + (session - 1) * 20
+
+
+def test_origin_logits_freeze_after_first_sleep_and_survive_checkpoint(memory_model, tmp_path):
+    model = memory_model(origin_anchored=True, session_stratified=True)
+    saved = {}
+    for session in range(1, 5):
+        memory = model.consolidation
+        remember(model, [((session, token), token + 1) for token in range(10, 14)])
+        if session == 2:
+            path = tmp_path / 'pending-origin.safetensors'
+            checkpoint.save(path, model, model.config, None)
+            before = memory_state(model)
+            model, _ = checkpoint.load(path)
+            assert memory_state(model) == before
+            memory = model.consolidation
+
+        current = [episode for episode in memory.memory.episodes if episode.context[0] == session]
+        assert all(episode.origin is None for episode in current)
+        for episode in current:
+            saved[episode.context] = (episode.arrival.tolist(), episode.teacher.tolist())
+
+        memory.sleep(model)
+        for episode in memory.memory.episodes:
+            assert episode.origin is not None
+            wake = episode.arrival.tolist(), episode.teacher.tolist()
+            if episode.context[0] == session:
+                assert wake == saved[episode.context]
+                expected = logits(model, episode.context).astype(mx.float16)
+                assert mx.array_equal(episode.origin, expected).item()
+                saved[episode.context] = (*wake, episode.origin.tolist())
+            assert (*wake, episode.origin.tolist()) == saved[episode.context]
+
+
 def test_sleep_distills_into_slow_weights_and_clears_fast(memory_model, model_snapshot):
     model = memory_model()
     model.step(mx.array(11), frozen=True)
@@ -129,6 +172,25 @@ def test_surprise_gate_weights_the_arrival_kl(memory_model, temperature):
         assert actual['anchor_kl'].item() == pytest.approx(explicit['anchor_kl'] * p ** (1 / temperature))
 
 
+def test_origin_targets_drive_both_kl_terms_with_original_arrival_gate(memory_model):
+    memory = memory_model(
+        origin_anchored=True, anchor_mode='surprise_gated', teacher_weight=0.5, anchor_weight=0.25,
+    ).consolidation
+    arrival = mx.array([0.0, -4.0], dtype=mx.float16)
+    origin = mx.array([1.0, 2.0], dtype=mx.float16)
+    student = mx.array([3.0, 4.0])
+    episode = Episode((0,), 1, arrival, arrival, origin)
+    terms = memory._distill(student, episode)
+    assert terms['teacher_kl'].item() == pytest.approx(0.0, abs=1e-6)
+    assert terms['anchor_kl'].item() == pytest.approx(0.0, abs=1e-6)
+
+    shifted_terms = memory._distill(arrival, episode)
+    teacher_kl = shifted_terms['teacher_kl'].item() / memory.config.teacher_weight
+    assert teacher_kl > 0
+    gate = mx.softmax(arrival.astype(mx.float32))[episode.target].item()
+    assert shifted_terms['anchor_kl'].item() == pytest.approx(teacher_kl * gate * memory.config.anchor_weight)
+
+
 @pytest.mark.parametrize('options', [
     {'anchor_mode': 'unknown'},
     {'anchor_temperature': 0.0},
@@ -161,6 +223,27 @@ def test_failed_sleep_restores_wake_and_optimizer_state(memory_model, model_snap
     assert model_snapshot(model) == state
     assert memory_state(model) == wake
     assert model.consolidation.sleep(model).steps == 6
+
+
+def test_interrupted_origin_capture_rolls_back_sleep(memory_model, model_snapshot, monkeypatch):
+    model = memory_model(origin_anchored=True, session_stratified=True)
+    remember(model, [((2, 3), 4), ((2, 4), 5)])
+    memory = model.consolidation
+    before, wake = model_snapshot(model), memory_state(model)
+    capture = memory._capture_origin
+
+    def interrupt(model, episode):
+        if episode.target == 5: raise KeyboardInterrupt
+        return capture(model, episode)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(memory, '_capture_origin', interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            memory.sleep(model)
+    assert model_snapshot(model) == before
+    assert memory_state(model) == wake
+    memory.sleep(model)
+    assert all(episode.origin is not None for episode in memory.memory.episodes)
 
 
 @pytest.mark.parametrize('options', [{}, {'anchor_mode': 'surprise_gated', 'anchor_temperature': 0.5}])

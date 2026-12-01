@@ -120,13 +120,18 @@ def test_matched_budget_and_replay_reservoir_across_four_nights(warmup_snapshot,
                 arrivals = 1 if run.arm == Arm.FORMAT_CONTROL else night
                 assert row.reservoir_seen == arrivals * cl.NIGHT_STEPS
 
-        ce, uniform, gated, control = schedules
-        assert len(ce) == len(control) == cl.NIGHT_STEPS
+        ce, ce_stratified, uniform, gated, origin_uniform, origin_gated, control = schedules
+        assert all(len(order) == cl.NIGHT_STEPS for order in schedules)
         assert ce == uniform == gated
+        assert ce_stratified == origin_uniform == origin_gated
         assert {context[0] for context, _ in ce} == {scope for scope, _ in cl.CURRICULUM[:night]}
+        quota, remainder = divmod(cl.CAPACITY, night)
+        expected = tuple(quota + (i < remainder) if i < night else 0 for i in range(cl.NIGHTS))
+        for arm in (Arm.CE_STRATIFIED, *cl.ORIGIN_ARMS):
+            assert next(run for run in runs if run.arm == arm).nights[-1].reservoir_by_session == expected
 
 
-def test_format_control_never_requests_later_streams(warmup_snapshot, monkeypatch):
+def test_format_control_never_requests_later_streams(warmup_snapshot, monkeypatch, tmp_path):
     stream = cl.session_stream
     allowed = set(stream(1, 11))
     requested = []
@@ -148,8 +153,12 @@ def test_format_control_never_requests_later_streams(warmup_snapshot, monkeypatc
     run = ArmRun.start(Arm.FORMAT_CONTROL, 11, warmup_snapshot)
     run.advance()
     s1_memory = memory_state(run)
-    for _ in range(1, cl.NIGHTS):
+    for night in range(2, cl.NIGHTS + 1):
         run.advance()
+        if night == 2:
+            path = tmp_path / 'format-control.safetensors'
+            run.save(path)
+            run = ArmRun.load(path, Arm.FORMAT_CONTROL, 11)
         assert memory_state(run) == s1_memory
     assert requested == [1]
     assert len(replayed) == cl.NIGHTS * cl.NIGHT_STEPS
@@ -191,12 +200,24 @@ def test_resume_after_sleep_two_matches_uninterrupted_run(arm, warmup_snapshot, 
         run.advance()
     path = tmp_path / 'after-night-2.safetensors'
     run.save(path)
+    if arm == Arm.ORIGIN_GATED:
+        interrupted = ArmRun.load(path, arm, 11)
+        train_step = interrupted.model.train_step
+
+        def interrupt(*args, **kwargs):
+            train_step(*args, **kwargs)
+            raise KeyboardInterrupt
+
+        interrupted.model.train_step = interrupt
+        with pytest.raises(KeyboardInterrupt):
+            interrupted.advance()
     resumed = ArmRun.load(path, arm, 11)
 
     assert resumed.nights == run.nights
     assert model_snapshot(resumed.model) == model_snapshot(run.model)
     if run.replay is not None:
-        assert (resumed.replay.seen, resumed.replay.episodes) == (run.replay.seen, run.replay.episodes)
+        assert resumed.replay.session_seen == run.replay.session_seen
+        assert resumed.replay.episodes == run.replay.episodes
     if run.model.consolidation is not None:
         assert memory_state(resumed) == memory_state(run)
 

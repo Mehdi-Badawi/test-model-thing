@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import random
 from collections.abc import Iterator
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from typing import TYPE_CHECKING
 
 import mlx.core as mx
@@ -28,6 +28,8 @@ class ConsolidationConfig:
     seed: int = 0
     anchor_mode: str = 'uniform'
     anchor_temperature: float = 1.0
+    session_stratified: bool = False
+    origin_anchored: bool = False
 
     def __post_init__(self) -> None:
         for name in ('capacity', 'context_length', 'sleep_steps'):
@@ -38,6 +40,8 @@ class ConsolidationConfig:
             validation.finite(value, name)
             validation.positive(value, name)
         validation.require(self.anchor_mode in ('uniform', 'surprise_gated'), 'invalid anchor_mode')
+        for name in ('session_stratified', 'origin_anchored'):
+            validation.require(type(getattr(self, name)) is bool, f'{name} must be a boolean')
         validation.seed(self.seed, 'consolidation seed')
 
     @classmethod
@@ -56,35 +60,79 @@ class Episode:
     target: int
     arrival: mx.array
     teacher: mx.array
+    origin: mx.array | None = None  # Slow logits captured after the first sleep.
 
 
 class EpisodicMemory[T]:
-    """Uniform reservoir with a deterministic, checkpointable arrival counter."""
+    """A uniform reservoir, optionally partitioned into equal session quotas."""
 
-    def __init__(self, capacity: int, seed: int) -> None:
+    def __init__(self, capacity: int, seed: int, *, session_stratified: bool = False) -> None:
         self.capacity = capacity
         self.seed = seed
-        self.seen = 0
-        self._episodes: list[T] = []
+        self.session_stratified = session_stratified
+        self._sessions: list[list[T]] = []
+        self._session_seen: list[int] = []
 
     @property
-    def episodes(self) -> tuple[T, ...]: return tuple(self._episodes)
+    def seen(self) -> int: return sum(self._session_seen)
 
-    def add(self, episode: T) -> None:
-        self.seen += 1
-        if len(self._episodes) < self.capacity:
-            self._episodes.append(episode)
+    @property
+    def session_seen(self) -> tuple[int, ...]: return tuple(self._session_seen)
+
+    @property
+    def episodes(self) -> tuple[T, ...]:
+        return tuple(episode for bucket in self._sessions for episode in bucket)
+
+    def _quotas(self, sessions: int) -> tuple[int, ...]:
+        if sessions == 0: return ()
+        quota, remainder = divmod(self.capacity, sessions)
+        return tuple(quota + (index < remainder) for index in range(sessions))
+
+    def add(self, episode: T, *, session: int = 1) -> None:
+        num_sessions = len(self._sessions)
+        validation.require(
+            type(session) is int and session in (num_sessions, num_sessions + 1)
+            and 1 <= session <= self.capacity and (self.session_stratified or session == 1),
+            'invalid reservoir session or no slots for another session',
+        )
+        if session > num_sessions:
+            for index, (bucket, quota) in enumerate(zip(self._sessions, self._quotas(session))):
+                if len(bucket) > quota:
+                    rng = random.Random(f'{self.seed}:resize:{session}:{index}')
+                    self._sessions[index] = rng.sample(bucket, quota)
+            self._sessions.append([])
+            self._session_seen.append(0)
+
+        self._session_seen[-1] += 1
+        count = self._session_seen[-1]
+        bucket = self._sessions[-1]
+        quota = self.capacity // session
+        if len(bucket) < quota:
+            bucket.append(episode)
             return
 
-        # Each arrival gets its own reproducible draw so resume needs no RNG state.
-        index = random.Random((self.seed << 64) + self.seen).randrange(self.seen)
-        if index < self.capacity: self._episodes[index] = episode
+        # Keep the original draw for S1 and use separate draws for later sessions.
+        index = random.Random(((session - 1) << 128) + (self.seed << 64) + count).randrange(count)
+        if index < quota: bucket[index] = episode
 
-    def restore(self, seen: int, episodes: list[T]) -> None:
+    def restore(self, seen: int, episodes: tuple[T, ...] | list[T], *, session_seen: tuple[int, ...] = ()) -> None:
         validation.require(type(seen) is int and seen >= 0, 'invalid reservoir arrival count')
-        validation.require(len(episodes) == min(seen, self.capacity), 'inconsistent episode count')
-        self.seen = seen
-        self._episodes = episodes.copy()
+        if not self.session_stratified:
+            validation.require(not session_seen, 'unexpected session counts for a flat reservoir')
+            session_seen = (seen,) if seen else ()
+        validation.require(
+            len(session_seen) <= self.capacity and all(type(count) is int and count > 0 for count in session_seen)
+            and sum(session_seen) == seen, 'invalid reservoir session counts',
+        )
+        sizes = tuple(min(quota, count) for quota, count in zip(self._quotas(len(session_seen)), session_seen))
+        validation.require(len(episodes) == sum(sizes), 'inconsistent episode count')
+        buckets = []
+        offset = 0
+        for size in sizes:
+            buckets.append(list(episodes[offset:offset + size]))
+            offset += size
+        self._sessions = buckets
+        self._session_seen = list(session_seen)
 
 
 @dataclass(frozen = True)
@@ -124,7 +172,8 @@ def replay_prefix(model: Model, prefix: tuple[int, ...]) -> None:
 class Consolidation:
     def __init__(self, config: ConsolidationConfig, vocab: int, dim: int) -> None:
         self.config = config
-        self.memory = EpisodicMemory[Episode](config.capacity, config.seed)
+        self.memory = EpisodicMemory[Episode](config.capacity, config.seed, session_stratified = config.session_stratified)
+        self._session_complete = False
         self._fast = mx.zeros((vocab, dim))
 
     def predict(self, features: mx.array, logits: mx.array) -> mx.array:
@@ -165,7 +214,11 @@ class Consolidation:
         finally:
             model.restore(snapshot)
 
-        self.memory.add(episode)
+        session = 1
+        if self.config.session_stratified:
+            session = max(1, len(self.memory.session_seen) + self._session_complete)
+        self.memory.add(episode, session = session)
+        self._session_complete = False
         self._fast = fast
         if metrics is not None: metrics['wake_ce'] = float(loss.item())
         return loss, (arrival, stop)
@@ -202,6 +255,12 @@ class Consolidation:
                 total_loss += float(loss.item())
                 teacher_kl += terms['teacher_kl'] / self.config.teacher_weight
                 anchor_kl += terms['anchor_kl'] / self.config.anchor_weight
+            if control is None and self.config.origin_anchored:
+                episodes = tuple(self._capture_origin(model, episode) for episode in episodes)
+                self.memory.restore(
+                    self.memory.seen, episodes,
+                    session_seen = self.memory.session_seen if self.config.session_stratified else (),
+                )
         except BaseException:
             model.update(parameters)
             model.optimizer.opt.state = optimizer
@@ -211,7 +270,17 @@ class Consolidation:
             model.restore(snapshot)
 
         self.clear_fast()
+        if control is None and self.config.session_stratified:
+            self._session_complete = True
         return SleepReport(steps, total_loss / steps, teacher_kl / steps, anchor_kl / steps)
+
+    def _capture_origin(self, model: Model, episode: Episode) -> Episode:
+        if episode.origin is not None: return episode
+        replay_prefix(model, episode.context[:-1])
+        _, (logits, _) = model.step(mx.array(episode.context[-1]), frozen = True, fast = False)
+        origin = logits.astype(mx.float16)
+        mx.eval(origin)
+        return replace(episode, origin = origin)
 
     def _distill(self, logits: mx.array, episode: Episode) -> dict[str, mx.array]:
         student = logits - mx.logsumexp(logits)
@@ -224,6 +293,10 @@ class Consolidation:
             return mx.sum(mx.exp(teacher) * (teacher - student))
 
         arrival = log_probs(episode.arrival)
+        # Settled episodes distill the slow model from their first completed sleep.
+        # Keep surprise tied to the first wake prediction in either case.
+        anchor = arrival if episode.origin is None else log_probs(episode.origin)
+        teacher = log_probs(episode.teacher) if episode.origin is None else anchor
         anchor_weight = self.config.anchor_weight
         if self.config.anchor_mode == 'surprise_gated':
             # Surprise uses the pre-adaptation prediction stored with the episode.
@@ -231,8 +304,8 @@ class Consolidation:
             anchor_weight = anchor_weight * mx.exp(arrival[episode.target] / temperature)
 
         return {
-            'teacher_kl': self.config.teacher_weight * kl(log_probs(episode.teacher)),
-            'anchor_kl': anchor_weight * kl(arrival),
+            'teacher_kl': self.config.teacher_weight * kl(teacher),
+            'anchor_kl': anchor_weight * kl(anchor),
         }
 
     def checkpoint_tensors(self) -> dict[str, mx.array]:
@@ -243,16 +316,27 @@ class Consolidation:
             for ep in episodes
         ]
         empty = mx.zeros((0, self._fast.shape[0]), dtype = mx.float16)
-        return {
+        tensors = {
             'fast': self._fast,
             'seen': mx.array(self.memory.seen, dtype = mx.uint64),
             'tokens': mx.array(tokens, dtype = mx.int32).reshape((-1, width + 2)),
             'arrival': mx.stack([ep.arrival for ep in episodes]) if episodes else empty,
             'teacher': mx.stack([ep.teacher for ep in episodes]) if episodes else empty,
         }
+        if self.config.session_stratified:
+            tensors['session_seen'] = mx.array(self.memory.session_seen, dtype = mx.uint64)
+            tensors['session_complete'] = mx.array(self._session_complete)
+        if self.config.origin_anchored:
+            origins = [ep.teacher if ep.origin is None else ep.origin for ep in episodes]
+            tensors['origin'] = mx.stack(origins) if origins else empty
+            tensors['origin_locked'] = mx.array([ep.origin is not None for ep in episodes], dtype = mx.bool_)
+        return tensors
 
     def restore_tensors(self, tensors: Fields) -> None:
-        validation.key_difference(tensors, ('fast', 'seen', 'tokens', 'arrival', 'teacher'), 'consolidation tensors')
+        keys = ['fast', 'seen', 'tokens', 'arrival', 'teacher']
+        if self.config.session_stratified: keys.extend(('session_seen', 'session_complete'))
+        if self.config.origin_anchored: keys.extend(('origin', 'origin_locked'))
+        validation.key_difference(tensors, keys, 'consolidation tensors')
         validation.array_match(tensors['fast'], self._fast, 'fast weights')
         validation.array_shape(tensors['seen'], (), mx.uint64, 'reservoir arrival count')
         width = self.config.context_length
@@ -260,20 +344,39 @@ class Consolidation:
         validation.array_shape(tensors['tokens'], (None, width + 2), mx.int32, 'episode tokens')
         seen = tensors['seen'].item()
         count = tensors['tokens'].shape[0]
-        validation.require(count == min(seen, self.config.capacity), 'inconsistent episode count')
+        validation.require(count <= min(seen, self.config.capacity), 'inconsistent episode count')
         for name in ('arrival', 'teacher'):
             validation.array_shape(tensors[name], (count, vocab), mx.float16, f'episode {name} logits')
 
+        session_seen = ()
+        session_complete = False
+        if self.config.session_stratified:
+            validation.array_shape(tensors['session_seen'], (None,), mx.uint64, 'reservoir session counts')
+            validation.array_shape(tensors['session_complete'], (), mx.bool_, 'reservoir session boundary')
+            session_seen = tuple(tensors['session_seen'].tolist())
+            session_complete = tensors['session_complete'].item()
+            validation.require(not session_complete or session_seen, 'completed reservoir has no sessions')
+
+        locked = [False] * count
+        if self.config.origin_anchored:
+            validation.array_shape(tensors['origin'], (count, vocab), mx.float16, 'episode origin logits')
+            validation.array_shape(tensors['origin_locked'], (count,), mx.bool_, 'episode origin locks')
+            locked = tensors['origin_locked'].tolist()
+            validation.require(not session_complete or all(locked), 'completed session has unlocked origin logits')
+
         episodes = []
-        for index, (length, target, *tokens) in enumerate(tensors['tokens'].tolist()):
+        for index, ((length, target, *tokens), is_locked) in enumerate(zip(tensors['tokens'].tolist(), locked)):
             validation.require(0 < length <= width, 'invalid episode context length')
             context = tuple(tokens[:length])
             validation.require(all(0 <= token < vocab for token in (*context, target)), 'episode token outside vocabulary')
             # Materialize independent rows so subsequent evictions can release them.
-            arrival = tensors['arrival'][index] + mx.array(0, dtype = mx.float16)
-            teacher = tensors['teacher'][index] + mx.array(0, dtype = mx.float16)
-            mx.eval(arrival, teacher)
-            episodes.append(Episode(context, target, arrival, teacher))
+            zero = mx.array(0, dtype = mx.float16)
+            arrival = tensors['arrival'][index] + zero
+            teacher = tensors['teacher'][index] + zero
+            origin = mx.take(tensors['origin'], mx.array(index), axis = 0) if is_locked else None
+            mx.eval(arrival, teacher, origin)
+            episodes.append(Episode(context, target, arrival, teacher, origin))
 
-        self.memory.restore(seen, episodes)
+        self.memory.restore(seen, episodes, session_seen = session_seen)
         self._fast = tensors['fast']
+        self._session_complete = session_complete
