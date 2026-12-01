@@ -110,12 +110,15 @@ class Model(nn.Module):
     def snapshot(self) -> list[blocks.Fields]:
         return [block.snapshot() for block in self.blocks]
 
-    def restore(self, snapshot: list[blocks.Fields]):
+    def validate_runtime(self, snapshot: list[blocks.Fields]) -> None:
         validation.iterable_length(snapshot, self.blocks, 'model snapshot')
 
         for block, fields in zip(self.blocks, snapshot):
             block.validate(block.fields(), fields)
             block.validate_runtime(fields)
+
+    def restore(self, snapshot: list[blocks.Fields]) -> None:
+        self.validate_runtime(snapshot)
         for block, fields in zip(self.blocks, snapshot): block.restore(fields)
 
     # train and inference
@@ -152,9 +155,11 @@ class Model(nn.Module):
 
     def train_step(
         self, inputs: ModelInputs, metrics: dict[str, float] | None = None, *,
-        logit_loss: Callable[[mx.array], dict[str, mx.array]] | None = None
+        logit_loss: Callable[[mx.array], dict[str, mx.array]] | None = None,
+        include_base_loss: bool = True,
     ) -> tuple[mx.array, ...]:
         current, target, _ = inputs
+        validation.require(include_base_loss or logit_loss is not None, 'training requires a loss')
 
         byte = mx.array(current)
         params = self.trainable_parameters()
@@ -164,12 +169,13 @@ class Model(nn.Module):
             (x, states, auxiliary), (output, stop) = self.step(byte, probes, fast = False)
 
             terms = {}
-            tgt = mx.array(target)
-
-            loss = self.loss.loss({
-                'x': x, 'output': output,
-                'target': tgt, 'target_emb': mx.stop_gradient(self.encoder(tgt))
-            }, terms)
+            loss = mx.array(0.0)
+            if include_base_loss:
+                tgt = mx.array(target)
+                loss = self.loss.loss({
+                    'x': x, 'output': output,
+                    'target': tgt, 'target_emb': mx.stop_gradient(self.encoder(tgt))
+                }, terms)
 
             if logit_loss is not None:
                 extra = logit_loss(output)

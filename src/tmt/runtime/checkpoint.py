@@ -224,11 +224,16 @@ def save(path: validation.FilePath, m: model.Model, config: blocks.Config, merge
 
     memory_config = None if m.consolidation is None else m.consolidation.config
     validation.require(memory_config == ConsolidationConfig.from_model_config(config), 'consolidation config mismatch')
+    m.validate_runtime(m.snapshot())
+    memory_tensors = None
+    if m.consolidation is not None:
+        memory_tensors = m.consolidation.checkpoint_tensors()
+        m.consolidation.validate_runtime(memory_tensors)
     m.optimizer.opt.init(m.trainable_parameters())
     parameters = flatten(m.parameters(), 'm')
     parameters.update(flatten(m.optimizer.opt.state, 'o'))
-    if m.consolidation is not None:
-        parameters.update(flatten(m.consolidation.checkpoint_tensors(), 'c'))
+    if memory_tensors is not None:
+        parameters.update(flatten(memory_tensors, 'c'))
     m.optimizer.evaluate(m)
 
     path = Path(path)

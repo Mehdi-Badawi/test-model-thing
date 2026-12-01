@@ -28,6 +28,7 @@ class ConsolidationConfig:
     seed: int = 0
     anchor_mode: str = 'uniform'
     anchor_temperature: float = 1.0
+    wake_threshold: float | None = None  # Next-token NLL in nats. None keeps the prefix-replay wake API.
 
     def __post_init__(self) -> None:
         for name in ('capacity', 'context_length', 'sleep_steps'):
@@ -39,6 +40,9 @@ class ConsolidationConfig:
             validation.positive(value, name)
         validation.require(self.anchor_mode in ('uniform', 'surprise_gated'), 'invalid anchor_mode')
         validation.seed(self.seed, 'consolidation seed')
+        if self.wake_threshold is not None:
+            validation.finite(self.wake_threshold, 'wake_threshold')
+            validation.positive(self.wake_threshold, 'wake_threshold', strict = False)
 
     @classmethod
     def from_model_config(cls, config: Config) -> ConsolidationConfig | None:
@@ -70,6 +74,10 @@ class EpisodicMemory:
     @property
     def episodes(self) -> tuple[Episode, ...]: return tuple(self._episodes)
 
+    def clear(self) -> None:
+        self.seen = 0
+        self._episodes.clear()
+
     def add(self, episode: Episode) -> None:
         self.seen += 1
         if len(self._episodes) < self.capacity:
@@ -87,6 +95,7 @@ class FormatControl:
 
     _owner: Consolidation
     _prior: tuple[Episode, ...]
+    anchor_only: bool = False
 
 
 @dataclass(frozen = True)
@@ -118,6 +127,7 @@ class Consolidation:
 
     def clear_fast(self) -> None:
         self._fast = mx.zeros_like(self._fast)
+        mx.eval(self._fast)
 
     def _replay_prefix(self, model: Model, prefix: tuple[int, ...]) -> None:
         # Reconstruct the recurrent features with detached prefix state.
@@ -130,7 +140,13 @@ class Consolidation:
         self, model: Model, inputs: ModelInputs, prefix: tuple[int, ...] = (),
         metrics: dict[str, float] | None = None
     ) -> tuple[mx.array, tuple[mx.array, mx.array]]:
-        """Predict before adapting to the observed next token, leaving slow weights frozen."""
+        """Predict before adapting to the observed next token, leaving slow weights frozen.
+
+        In gated mode the caller resets recurrence at sequence boundaries and feeds
+        inputs in order. The supplied prefix is used only to archive the bounded
+        replay context. Replay starts at zero state, so context before this window
+        affects arrival logits but is outside the replay input.
+        """
         validation.require(model.consolidation is self, 'memory belongs to another model')
         current, target, _ = inputs
         start = max(0, len(prefix) - self.config.context_length + 1)
@@ -141,32 +157,44 @@ class Consolidation:
             'wake token outside vocabulary'
         )
 
-        snapshot = model.snapshot()
+        threshold = self.config.wake_threshold
+        snapshot = model.snapshot() if threshold is None else None
         try:
-            self._replay_prefix(model, context[:-1])
-            (features, _, _), (slow, _) = model.step(mx.array(current), fast = False)
+            if snapshot is not None: self._replay_prefix(model, context[:-1])
+            (features, states, _), (slow, _) = model.step(mx.array(current), fast = False)
             arrival = self.predict(features, slow)
             probabilities = mx.softmax(arrival)
-            error = probabilities.at[target].add(-1.0)
-            scale = self.config.fast_lr / (1.0 + mx.sum(mx.square(features)))
-            fast = self._fast - scale * error[:, None] * features[None, :]
-            teacher = slow + fast @ features
             loss = mx.logsumexp(arrival) - arrival[target]
-            episode = Episode(context, target, arrival.astype(mx.float16), teacher.astype(mx.float16))
-            stop = probabilities[256:257]
-            mx.eval(fast, loss, stop, arrival, episode.arrival, episode.teacher)
+            surprise = loss.item()
+            validation.finite(surprise, 'wake surprise')
+            write = threshold is None or surprise > threshold
+            if write:
+                # One normalized CE gradient step on the linear associative memory.
+                error = probabilities.at[target].add(-1.0)
+                scale = self.config.fast_lr / (1.0 + mx.sum(mx.square(features)))
+                fast = self._fast - scale * error[:, None] * features[None, :]
+                teacher = slow + fast @ features
+                episode = Episode(context, target, arrival.astype(mx.float16), teacher.astype(mx.float16))
+                for name, tensor in (('fast', fast), ('arrival', episode.arrival), ('teacher', episode.teacher)):
+                    validation.array_finite(tensor, name)
         finally:
-            model.restore(snapshot)
+            if snapshot is not None: model.restore(snapshot)
 
-        self.memory.add(episode)
-        self._fast = fast
-        if metrics is not None: metrics['wake_ce'] = float(loss.item())
-        return loss, (arrival, stop)
+        if threshold is not None:
+            for block, state in zip(model.blocks, states): block.commit(state, {})
+            model.evaluate()
+        if write:
+            self.memory.add(episode)
+            self._fast = fast
+        if metrics is not None:
+            metrics['wake_ce'] = surprise
+            if threshold is not None: metrics['wake_write'] = float(write)
+        return loss, (arrival, probabilities[256:257])
 
-    def format_control(self) -> FormatControl:
-        prior = self.memory.episodes
+    def format_control(self, prior: tuple[Episode, ...] | None = None, *, anchor_only: bool = False) -> FormatControl:
+        if prior is None: prior = self.memory.episodes
         validation.require(prior, 'FormatControl requires prior-stream episodes')
-        return FormatControl(self, prior)
+        return FormatControl(self, prior, anchor_only)
 
     def sleep(self, model: Model, *, control: FormatControl | None = None) -> SleepReport:
         """Train slow weights on a bounded replay schedule and clear the fast residual."""
@@ -174,7 +202,11 @@ class Consolidation:
         if control is not None:
             validation.require(control._owner is self, 'FormatControl belongs to another memory')
         episodes = self.memory.episodes if control is None else control._prior
-        if not episodes: return SleepReport(0, 0.0, 0.0, 0.0)
+        gated = self.config.wake_threshold is not None
+        if not episodes:
+            if gated: self.clear_fast()
+            return SleepReport(0, 0.0, 0.0, 0.0)
+        anchor_only = control is not None and control.anchor_only
 
         snapshot = model.snapshot()
         parameters = model.trainable_parameters()
@@ -187,10 +219,13 @@ class Consolidation:
                 terms: dict[str, float] = {}
                 loss, _ = model.train_step(
                     (episode.context[-1], episode.target, episode.target == 256),
-                    terms, logit_loss = lambda logits: self._distill(logits, episode)
+                    terms, logit_loss = lambda logits: self._distill(logits, episode, anchor_only = anchor_only),
+                    include_base_loss = not (anchor_only or gated),
                 )
-                total_loss += float(loss.item())
-                teacher_kl += terms['teacher_kl'] / self.config.teacher_weight
+                value = loss.item()
+                validation.finite(value, 'sleep loss')
+                total_loss += value
+                teacher_kl += terms.get('teacher_kl', 0.0) / self.config.teacher_weight
                 anchor_kl += terms['anchor_kl'] / self.config.anchor_weight
         except BaseException:
             model.update(parameters)
@@ -201,9 +236,10 @@ class Consolidation:
             model.restore(snapshot)
 
         self.clear_fast()
+        if gated and control is None: self.memory.clear()
         return SleepReport(steps, total_loss / steps, teacher_kl / steps, anchor_kl / steps)
 
-    def _distill(self, logits: mx.array, episode: Episode) -> dict[str, mx.array]:
+    def _distill(self, logits: mx.array, episode: Episode, *, anchor_only: bool = False) -> dict[str, mx.array]:
         student = logits - mx.logsumexp(logits)
 
         def log_probs(logits: mx.array) -> mx.array:
@@ -215,15 +251,14 @@ class Consolidation:
 
         arrival = log_probs(episode.arrival)
         anchor_weight = self.config.anchor_weight
-        if self.config.anchor_mode == 'surprise_gated':
+        if self.config.anchor_mode == 'surprise_gated' and not anchor_only:
             # Surprise uses the pre-adaptation prediction stored with the episode.
             temperature = max(self.config.anchor_temperature, mx.finfo(mx.float32).smallest_normal)
             anchor_weight = anchor_weight * mx.exp(arrival[episode.target] / temperature)
 
-        return {
-            'teacher_kl': self.config.teacher_weight * kl(log_probs(episode.teacher)),
-            'anchor_kl': anchor_weight * kl(arrival),
-        }
+        terms = {'anchor_kl': anchor_weight * kl(arrival)}
+        if not anchor_only: terms['teacher_kl'] = self.config.teacher_weight * kl(log_probs(episode.teacher))
+        return terms
 
     def checkpoint_tensors(self) -> dict[str, mx.array]:
         episodes = self.memory.episodes
@@ -241,7 +276,7 @@ class Consolidation:
             'teacher': mx.stack([ep.teacher for ep in episodes]) if episodes else empty,
         }
 
-    def restore_tensors(self, tensors: Fields) -> None:
+    def validate_runtime(self, tensors: Fields) -> None:
         validation.key_difference(tensors, ('fast', 'seen', 'tokens', 'arrival', 'teacher'), 'consolidation tensors')
         validation.array_match(tensors['fast'], self._fast, 'fast weights')
         validation.array_shape(tensors['seen'], (), mx.uint64, 'reservoir arrival count')
@@ -253,18 +288,25 @@ class Consolidation:
         validation.require(count == min(seen, self.config.capacity), 'inconsistent episode count')
         for name in ('arrival', 'teacher'):
             validation.array_shape(tensors[name], (count, vocab), mx.float16, f'episode {name} logits')
+        for name in ('fast', 'arrival', 'teacher'):
+            validation.array_finite(tensors[name], f'consolidation {name}')
 
+        for length, target, *tokens in tensors['tokens'].tolist():
+            validation.require(0 < length <= width, 'invalid episode context length')
+            validation.require(
+                all(0 <= token < vocab for token in (*tokens[:length], target)), 'episode token outside vocabulary'
+            )
+
+    def restore_tensors(self, tensors: Fields) -> None:
+        self.validate_runtime(tensors)
         episodes = []
         for index, (length, target, *tokens) in enumerate(tensors['tokens'].tolist()):
-            validation.require(0 < length <= width, 'invalid episode context length')
-            context = tuple(tokens[:length])
-            validation.require(all(0 <= token < vocab for token in (*context, target)), 'episode token outside vocabulary')
             # Materialize independent rows so subsequent evictions can release them.
             arrival = tensors['arrival'][index] + mx.array(0, dtype = mx.float16)
             teacher = tensors['teacher'][index] + mx.array(0, dtype = mx.float16)
             mx.eval(arrival, teacher)
-            episodes.append(Episode(context, target, arrival, teacher))
+            episodes.append(Episode(tuple(tokens[:length]), target, arrival, teacher))
 
         self._fast = tensors['fast']
-        self.memory.seen = seen
+        self.memory.seen = tensors['seen'].item()
         self.memory._episodes = episodes

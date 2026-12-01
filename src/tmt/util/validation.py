@@ -137,6 +137,11 @@ def array_match(arr: Any, expected: Any, name: str) -> None:
     array(expected)
     array_shape(arr, expected.shape, expected.dtype, name)
 
+def array_finite(arr: Any, name: str) -> None:
+    import mlx.core as mx
+    if mx.issubdtype(arr.dtype, mx.inexact):
+        require(mx.all(mx.isfinite(arr)).item(), f"array '{name}' must be finite")
+
 def arrays_match(actual: Any, expected: Any, name: str) -> None:
     mapping(actual)
     mapping(expected)

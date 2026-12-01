@@ -54,7 +54,9 @@ class Block(nn.Module):
     def grads(self, output: FwdOutput, grads: GradTree, probegrad: mx.array) -> BwdOutput:
         return grads, {}, {}
 
-    def validate_runtime(self, fields: Fields) -> None: return None
+    def validate_runtime(self, fields: Fields) -> None:
+        for name, value in fields.items():
+            validation.array_finite(value, name)
 
     # field handling
 
@@ -79,6 +81,7 @@ class Block(nn.Module):
 
     def restore(self, fields: Fields) -> None:
         self.validate(self.fields(), fields)
+        self.validate_runtime(fields)
         
         for field, data in fields.items(): setattr(self, field, data)
         self.evaluate()
@@ -237,6 +240,7 @@ class TMT0Block(Block):
         self._pending = None
 
     def validate_runtime(self, fields: Fields) -> None:
+        super().validate_runtime(fields)
         ids, rows = fields['embedids'], fields['embedrows']
         validation.require(ids.shape[0] == rows.shape[0], 'tmt0 embedding trace ids and rows differ in length')
 
@@ -245,9 +249,6 @@ class TMT0Block(Block):
         validation.require(all(0 <= value < self.aux['vocab'] for value in values), 'tmt0 embedding trace id outside vocabulary')
 
     def restore(self, fields: Fields) -> None:
-        self.validate(self.fields(), fields)
-        self.validate_runtime(fields)
-
         super().restore(fields)
 
         self._slots = {value: index for index, value in enumerate(self.embedids.tolist())}

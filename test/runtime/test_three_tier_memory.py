@@ -1,0 +1,203 @@
+from __future__ import annotations
+
+import math
+
+import mlx.core as mx
+import pytest
+
+from tmt.runtime import checkpoint
+from tmt.runtime.consolidation import Episode
+from tmt.util.validation import ValidationError
+
+
+@pytest.fixture
+def gated_model(model_init):
+    def create(*, decoder_bias=1.0, layers=1):
+        model = model_init({
+            'dim': 8, 'layers': layers, 'loss': 'ceonly', 'lr': (1000, 2000, 0.025),
+            'consolidation': {
+                'capacity': 2, 'context_length': 4, 'fast_lr': 16.0, 'wake_threshold': 1.0,
+                'sleep_steps': 16, 'anchor_mode': 'surprise_gated',
+            },
+        })
+        decoder = model.decoder.decode
+        decoder.weight = mx.zeros_like(decoder.weight)
+        decoder.bias = mx.zeros_like(decoder.bias).at[ord('#')].add(decoder_bias)
+        return model
+    return create
+
+
+def memory_state(model):
+    return {name: tensor.tolist() for name, tensor in model.consolidation.checkpoint_tensors().items()}
+
+
+def query(model, context):
+    snapshot = model.snapshot()
+    model.reset()
+    try:
+        for token in context:
+            _, (logits, _) = model.step(mx.array(token), frozen=True)
+        mx.eval(logits)
+        return logits
+    finally:
+        model.restore(snapshot)
+
+
+def wake(model, current, target, prefix=()):
+    metrics = {}
+    _, (arrival, _) = model.consolidation.wake_step(model, (current, target, False), prefix, metrics)
+    return arrival, metrics
+
+
+def test_gated_wake_freezes_slow_weights_and_filters_predictable_chatter(gated_model, model_snapshot):
+    model = gated_model(decoder_bias=9.0)
+    memory_before = memory_state(model)
+    snapshot = model_snapshot(model)
+    _, chatter = wake(model, 1, ord('#'))
+    assert chatter['wake_ce'] < 1.0
+    assert chatter['wake_write'] == 0
+    assert memory_state(model) == memory_before
+    assert model_snapshot(model)['runtime.0.states'] != snapshot['runtime.0.states']
+    expected = query(model, (1, 2))
+
+    arrival, fact = wake(model, 2, 42, (1,))
+    assert mx.array_equal(arrival, expected).item()
+    assert fact['wake_ce'] > 1.0
+    assert fact['wake_write'] == 1
+    episode, = model.consolidation.memory.episodes
+    assert episode.context == (1, 2) and episode.target == 42
+    assert memory_before['fast'] != memory_state(model)['fast']
+    after = model_snapshot(model)
+    assert {k: v for k, v in after.items() if not k.startswith('runtime.')} == {
+        k: v for k, v in snapshot.items() if not k.startswith('runtime.')
+    }
+
+
+def test_live_reset_drop_and_distillation_only_transfer(gated_model, monkeypatch):
+    model = gated_model()
+    memory = model.consolidation
+    context, target = (7, 8), 42
+    model.step(mx.array(context[0]), frozen=True)
+    wake(model, context[-1], target, context[:-1])
+    live = query(model, context)
+    assert mx.argmax(live).item() == target
+
+    saved = memory.checkpoint_tensors()
+    memory.clear_fast()
+    reset = query(model, context)
+    assert mx.argmax(reset).item() == ord('#')
+    assert mx.softmax(live)[target].item() - mx.softmax(reset)[target].item() > 0.75
+    memory.restore_tensors(saved)
+    assert mx.array_equal(query(model, context), live).item()
+
+    train = model.train_step
+    calls = []
+
+    def observe(inputs, terms, **kwargs):
+        assert kwargs['include_base_loss'] is False
+        result = train(inputs, terms, **kwargs)
+        calls.append(set(terms))
+        return result
+
+    monkeypatch.setattr(model, 'train_step', observe)
+    sleep = memory.sleep(model)
+    assert sleep.steps == 16
+    assert calls == [{'teacher_kl', 'anchor_kl'}] * sleep.steps
+    assert memory.memory.seen == 0 and not memory.memory.episodes
+    assert mx.all(memory.checkpoint_tensors()['fast'] == 0).item()
+    assert mx.argmax(query(model, context)).item() == target
+    assert memory.sleep(model).steps == 0
+
+
+def test_format_control_only_uses_prior_arrival_kl(gated_model, monkeypatch):
+    model = gated_model()
+    memory = model.consolidation
+    logits = query(model, (1, 2)).astype(mx.float16)
+    prior = Episode((1, 2), 3, logits, logits + 1)
+    control = memory.format_control((prior,), anchor_only=True)
+    wake(model, 10, 11)
+    train = model.train_step
+    calls = []
+
+    def observe(inputs, terms, **kwargs):
+        assert inputs == (2, 3, False)
+        assert kwargs['include_base_loss'] is False
+        result = train(inputs, terms, **kwargs)
+        calls.append(set(terms))
+        return result
+
+    monkeypatch.setattr(model, 'train_step', observe)
+    report = memory.sleep(model, control=control)
+    assert report.teacher_kl == 0.0
+    assert calls == [{'anchor_kl'}] * report.steps
+
+
+@pytest.mark.parametrize('bad', [math.nan, math.inf, -math.inf])
+@pytest.mark.parametrize('key', [
+    'c.fast', 'c.arrival', 'c.teacher', 'm.blocks.1.states',
+    'm.blocks.1.decaytrace', 'm.blocks.1.embedrows',
+])
+def test_nonfinite_runtime_rejected_before_save_load_or_restore(tmp_path, gated_model, model_snapshot, key, bad):
+    path = tmp_path / 'model.safetensors'
+    corrupt_path = tmp_path / 'corrupt.safetensors'
+    model = gated_model(layers=2)
+    model.train_step((5, 6, False))  # Populate both sets of eligibility traces.
+    wake(model, 7, 8, (5,))
+    checkpoint.save(path, model, model.config, None)
+    original = path.read_bytes()
+    tensors = mx.load(path)
+    corrupt = mx.full(tensors[key].shape, bad, dtype=tensors[key].dtype)
+    tensors[key] = corrupt
+    meta = checkpoint.dump_headers(model.config, None)
+    mx.save_safetensors(corrupt_path, tensors, metadata={'tmt': meta})
+    with pytest.raises(ValidationError, match='finite'):
+        checkpoint.load(corrupt_path)
+
+    initial, memory = model_snapshot(model), memory_state(model)
+    if key.startswith('c.'):
+        name = key[2:]
+        saved = model.consolidation.checkpoint_tensors()
+        candidate = {**saved, 'fast': mx.zeros_like(saved['fast']), name: corrupt}
+        with pytest.raises(ValidationError, match='finite'):
+            model.consolidation.restore_tensors(candidate)
+        assert memory_state(model) == memory
+        assert mx.array_equal(saved[name], model.consolidation.checkpoint_tensors()[name]).item()
+        if name == 'fast':
+            model.consolidation._fast = corrupt
+        else:
+            entry, = model.consolidation.memory.episodes
+            fields = {'arrival': entry.arrival, 'teacher': entry.teacher, name: corrupt[0]}
+            model.consolidation.memory._episodes[0] = Episode(entry.context, entry.target, **fields)
+    else:
+        name = key.split('.')[-1]
+        candidate = model.snapshot()
+        candidate[0]['states'] = mx.zeros_like(candidate[0]['states'])
+        candidate[1][name] = corrupt
+        with pytest.raises(ValidationError, match='finite'):
+            model.restore(candidate)
+        assert model_snapshot(model) == initial
+        setattr(model.blocks[1], name, corrupt)
+    with pytest.raises(ValidationError, match='finite'):
+        checkpoint.save(path, model, model.config, None)
+    assert path.read_bytes() == original
+
+
+def test_gated_checkpoint_resumes_mid_sequence(tmp_path, gated_model, model_snapshot):
+    path = tmp_path / 'model.safetensors'
+    model = gated_model(decoder_bias=7.0)
+    wake(model, 4, 5)
+    wake(model, 5, 6, (4,))
+    checkpoint.save(path, model, model.config, None)
+    resumed, config = checkpoint.load(path)
+    assert config == model.config
+    assert memory_state(resumed) == memory_state(model)
+    assert model_snapshot(resumed) == model_snapshot(model)
+    for current, target, prefix in [(6, 7, (4, 5)), (7, ord('#'), (4, 5, 6)), (8, 9, (4, 5, 6, 7))]:
+        expected, expected_metrics = wake(model, current, target, prefix)
+        actual, metrics = wake(resumed, current, target, prefix)
+        assert mx.array_equal(actual, expected).item()
+        assert metrics == expected_metrics
+    assert memory_state(resumed) == memory_state(model)
+    assert resumed.consolidation.sleep(resumed) == model.consolidation.sleep(model)
+    assert model_snapshot(resumed) == model_snapshot(model)
+    assert memory_state(resumed) == memory_state(model)
