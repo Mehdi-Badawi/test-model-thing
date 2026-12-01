@@ -11,8 +11,11 @@ The decoder predicts with slow logits plus the fast residual `M @ features`. Eac
 | `raw_surprise` (default) | Arrival NLL exceeds `wake_threshold`. |
 | `learnability_gain` | Arrival NLL passes the surprise threshold, the candidate step lowers NLL by at least `wake_min_gain` (0.75 nats), and its post-update NLL is at most `wake_max_post_loss` (2.0 nats). |
 | `recurrence_surprise` | Arrival NLL passes the surprise threshold and the bounded context and target have been observed at least `wake_min_recurrence` times (2), including this arrival. Counts saturate at that threshold. The least recently observed entry is evicted at capacity. |
+| `recurrence_learnability` | Before the recurrence threshold, apply the learnability gate. Once the pattern recurs, apply the surprise threshold to the slow prediction so a prior fast write cannot suppress replay of a pattern the slow model still finds surprising. |
 
 The learnability trial measures in-sample improvement from one step. Its selectivity depends on the fast learning rate and confidence thresholds. Recurrence treats each exact context/target pair as a pattern, so changed wrappers or longer gaps can delay admission.
+
+Set `sleep_distinct_wake` to replay one stored teacher per exact context and target before repeating the schedule. When several teachers match, the lowest teacher NLL for the observed target wins. This changes replay selection and keeps the configured update quota.
 
 Gated sleep replays each episode from zero working state. Wake episodes use teacher KL and arrival KL, with the latter scaled by `p_arrival(target) ** (1 / temperature)` under `anchor_mode='surprise_gated'`. Set `three_tier_sleep_prior_ratio` to a fraction in `(0, 1)` and call `Consolidation.set_sleep_prior(prior)` before wake to register pre-wake anchors. Supply up to `capacity` `Episode` records with bounded contexts and float16 logits. Prior steps use arrival-logit KL with the configured anchor weight and remain within `sleep_steps`. The prior quota rounds to the nearest step, with at least one step per source when both are present. If wake admits zero episodes, the prior gets the full quota. Gated sleep clears `M`, wake episodes and recurrence counts on success. Registered prior anchors survive sleep and checkpoint round trips. For a resumed training run, register the prior anchors in the starting checkpoint.
 
@@ -36,13 +39,16 @@ Run from the repository root with a Python environment containing a compatible M
 ```bash
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=./src python -m pytest -q -p no:cacheprovider
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=./src python -m tmt.runtime.three_tier_benchmark
+PYTHONPATH=./src python -m tmt.runtime.three_tier_validation search-dev
+PYTHONPATH=./src python -m tmt.runtime.three_tier_validation dev
+PYTHONPATH=./src python -m tmt.runtime.three_tier_validation test
 ```
 
-Add `--json` for per-seed counts, scores and sleep step allocations. The benchmark verifies the optimizer-step budget and prints the tables before reporting the outcome checks via its exit status. It removes the temporary warmup checkpoint automatically.
+Add `--json` for per-seed counts, scores and sleep step allocations. The original benchmark verifies the optimizer-step budget and prints the tables before reporting the outcome checks via its exit status. The validation module accepts baseline results from the original revision with `--baseline-json`. Both modules remove their temporary warmup checkpoints automatically.
 
 ## Results
 
-Host R WSL1 passed 128 tests and all benchmark outcome checks. Prior rehearsal raised raw surprise's mean prior retention from 54.17% to 93.75%, including a rise from 12.50% to 87.50% on seed 22. Both new wake gates rejected all 48 rare arrivals across the three seeds and improved fact precision among promotions.
+The original development run passed 128 tests and all benchmark outcome checks. Prior rehearsal raised raw surprise's mean prior retention from 54.17% to 93.75%, including a rise from 12.50% to 87.50% on seed 22. Both filtered wake gates rejected all 48 rare arrivals across the three seeds and improved fact precision among promotions.
 
 The learnability arm matched CE Replay's mean prior retention at 87.50%. CE Replay retained 100% on seed 22, where learnability retained 87.50%. Learnability transferred 41.67 percentage points of wake accuracy after resetting the fast residual, and its final mean wake accuracy was 54.17%, compared with CE Replay's 58.33%. The filtered arms also had higher rare-chatter NLL, consistent with declining to memorize those targets.
 
@@ -179,3 +185,11 @@ Warmup prior 100.00%, wake 12.50%.
 | Seed 22 | -12.50 |
 | Seed 33 | +0.00 |
 | Mean ± sample SD | 0.00 ± 12.50 |
+
+## Development selection and held-out protocol
+
+The frozen comparison uses revision `1f253adf8281cb78f06fb087d21fd1033921e41c`. The three balanced baseline arms keep the original 80 prior and 48 wake sleep steps and original gate settings. The remaining original arms provide matched-budget controls. Development used seeds 11, 22 and 33. The test split reserves seeds 44, 55, 66, 77 and 88 for the original comparison and one evaluation of the selected recovery configuration.
+
+The development search evaluated 90 configurations of the two-stage gate across surprise thresholds, sleep allocations, fast learning rates, teacher weights and distinct wake replay. Selection first required zero rare writes, more than 55% fact writes and at least 85% mean post-sleep prior accuracy. Within that set, it maximized mean wake accuracy, using prior accuracy and fact write rate as tie-breakers. Fourteen configurations qualified. The best reached 68.75% wake accuracy. The highest-wake arm among all rare-free configurations above the write target reached 81.25% wake accuracy with 66.67% prior accuracy.
+
+The selected arm uses `recurrence_learnability`, a 0.5-nat surprise threshold, a fast learning rate of 4.0, wake teacher weight of 0.25, and 94 prior plus 34 wake replay steps. It uses the default 0.75-nat gain, 2.0-nat post-update cap, two observations for recurrence, and ordinary wake replay. Wake sees the bounded input context, the observed next token and model predictions. Category annotations are read for metrics after each wake decision.

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 
 import mlx.core as mx
 import pytest
 
 from tmt.runtime import checkpoint
+from tmt.runtime import three_tier_benchmark as benchmark
 from tmt.runtime.consolidation import ConsolidationConfig, Episode
 from tmt.util.validation import ValidationError
 
@@ -211,6 +213,7 @@ def test_gated_checkpoint_resumes_mid_sequence(tmp_path, gated_model, model_snap
     ({'wake_min_recurrence': 1}, 'wake_min_recurrence'),
     ({'three_tier_sleep_prior_ratio': 1.0}, 'prior_ratio'),
     ({'three_tier_sleep_prior_ratio': 0.5, 'sleep_steps': 1}, 'sleep steps'),
+    ({'sleep_distinct_wake': 'yes'}, 'sleep_distinct_wake'),
 ])
 def test_invalid_gate_or_rehearsal_config(options, pattern):
     with pytest.raises(ValidationError, match=pattern):
@@ -279,6 +282,94 @@ def test_recurrence_still_requires_surprise(gated_model):
         _, metrics = wake(model, 7, ord('#'))
         assert metrics['wake_write'] == metrics['wake_promote'] == 0
     assert model.consolidation.memory.seen == 0
+
+
+def test_two_stage_gate_uses_learnability_on_first_arrival_and_slow_surprise_on_repeat(tmp_path, gated_model):
+    model = gated_model(wake_gate='recurrence_learnability', fast_lr=4.0, wake_threshold=1.5)
+    model.decoder.decode.bias = model.decoder.decode.bias.at[40].add(-30.0).at[41].add(2.0)
+    _, first = wake(model, 2, 40)
+    assert first['wake_post_ce'] > model.consolidation.config.wake_max_post_loss
+    assert first['wake_write'] == first['wake_promote'] == 0
+    model.reset()
+    _, learnable = wake(model, 3, 41)
+    assert learnable['wake_write'] == learnable['wake_promote'] == 1
+    assert learnable['wake_post_ce'] < model.consolidation.config.wake_threshold
+
+    path = tmp_path / 'model.safetensors'
+    checkpoint.save(path, model, model.config, None)
+    resumed, _ = checkpoint.load(path)
+    for candidate in (model, resumed):
+        candidate.reset()
+        _, repeat = wake(candidate, 3, 41)
+        assert repeat['wake_ce'] < candidate.consolidation.config.wake_threshold
+        assert repeat['wake_write'] == repeat['wake_promote'] == 1
+        assert 'wake_post_ce' not in repeat
+    assert memory_state(model) == memory_state(resumed)
+
+
+@pytest.mark.parametrize('bad', [math.nan, math.inf, -math.inf])
+def test_two_stage_gate_rejects_nonfinite_slow_surprise_before_commit(gated_model, monkeypatch, bad):
+    model = gated_model(wake_gate='recurrence_learnability')
+    memory = model.consolidation
+    wake(model, 2, 40)
+    before = memory_state(model)
+    step = model.step
+
+    def corrupted_step(*args, **kwargs):
+        state, (logits, stop) = step(*args, **kwargs)
+        return state, (logits.at[40].add(bad), stop)
+
+    # Keep live surprise finite to exercise the repeated-arrival slow check.
+    monkeypatch.setattr(model, 'step', corrupted_step)
+    monkeypatch.setattr(memory, 'predict', lambda features, logits: mx.zeros_like(logits))
+    with pytest.raises(ValidationError, match='wake slow surprise.*finite'):
+        wake(model, 2, 40)
+    assert memory_state(model) == before
+
+
+def test_two_stage_benchmark_labels_do_not_affect_adaptation_and_budget(tmp_path, monkeypatch):
+    seed = benchmark.SEEDS[0]
+    path = tmp_path / 'warmup.safetensors'
+    options = dict(wake_gate='recurrence_learnability', three_tier_sleep_prior_ratio=0.625, sleep_distinct_wake=True)
+    candidates = {'candidate': options}
+    original = benchmark.run_seed(seed, path, candidates=candidates)['arms']['candidate']
+    arrivals, replay = benchmark.wake_stream(seed)
+    rename = dict(zip(benchmark.KINDS, reversed(benchmark.KINDS), strict=True))
+
+    def relabel(examples):
+        return [replace(example, kind=rename[example.kind]) for example in examples]
+
+    monkeypatch.setattr(benchmark, 'wake_stream', lambda _: (relabel(arrivals), relabel(replay)))
+    renamed = benchmark.run_seed(seed, path, candidates=candidates)['arms']['candidate']
+    assert renamed['counts'] == {rename[kind]: counts for kind, counts in original['counts'].items()}
+    for phase in ('live', 'reset'):
+        assert renamed[phase]['scores'] == original[phase]['scores']
+        assert renamed[phase]['slow_updates'] == original[phase]['slow_updates'] == 0
+    assert renamed['scores'] == original['scores']
+    assert renamed['sleep'] == original['sleep']
+    assert renamed['slow_updates'] == original['slow_updates'] == 128
+    assert (original['sleep']['prior_steps'], original['sleep']['wake_steps']) == (80, 48)
+
+
+def test_distinct_wake_replay_keeps_the_strongest_teacher_per_pattern(gated_model, monkeypatch):
+    model = gated_model(capacity=4, sleep_distinct_wake=True, sleep_steps=6)
+    memory = model.consolidation
+    logits = query(model, (2,)).astype(mx.float16)
+    strong = logits.at[40].add(8.0)
+    memory.memory.add(Episode((2,), 40, logits, strong))
+    memory.memory.add(Episode((2,), 40, logits, logits))
+    memory.memory.add(Episode((2,), 41, logits, logits))
+    distill = memory._distill
+    replayed = []
+
+    def observe(student, episode, **kwargs):
+        replayed.append((episode.target, episode.teacher[episode.target].item()))
+        return distill(student, episode, **kwargs)
+
+    monkeypatch.setattr(memory, '_distill', observe)
+    assert memory.sleep(model).wake_steps == 6
+    assert replayed.count((40, strong[40].item())) == 3
+    assert replayed.count((41, logits[41].item())) == 3
 
 
 def test_balanced_sleep_round_trips_anchors_and_interleaves_exact_quota(tmp_path, gated_model, monkeypatch):

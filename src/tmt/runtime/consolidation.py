@@ -18,6 +18,9 @@ if TYPE_CHECKING:
     from tmt.model.model import Model, ModelInputs
 
 
+RECURRENCE_GATES = ('recurrence_surprise', 'recurrence_learnability')
+
+
 @dataclass(frozen = True)
 class ConsolidationConfig:
     capacity: int = 128
@@ -35,6 +38,7 @@ class ConsolidationConfig:
     wake_max_post_loss: float = 2.0
     wake_min_recurrence: int = 2
     three_tier_sleep_prior_ratio: float = 0.0
+    sleep_distinct_wake: bool = False
 
     def __post_init__(self) -> None:
         for name in ('capacity', 'context_length', 'sleep_steps'):
@@ -50,7 +54,7 @@ class ConsolidationConfig:
             validation.finite(self.wake_threshold, 'wake_threshold')
             validation.positive(self.wake_threshold, 'wake_threshold', strict = False)
         validation.require(
-            self.wake_gate in ('raw_surprise', 'learnability_gain', 'recurrence_surprise'), 'invalid wake_gate'
+            self.wake_gate in ('raw_surprise', 'learnability_gain', *RECURRENCE_GATES), 'invalid wake_gate'
         )
         for name in ('wake_min_gain', 'wake_max_post_loss'):
             value = getattr(self, name)
@@ -65,7 +69,8 @@ class ConsolidationConfig:
         validation.require(0 <= ratio < 1, 'three_tier_sleep_prior_ratio must be in [0, 1)')
         if ratio:
             validation.require(self.sleep_steps >= 2, 'balanced sleep requires at least two sleep steps')
-        if ratio or self.wake_gate != 'raw_surprise':
+        validation.instance(self.sleep_distinct_wake, bool, 'sleep_distinct_wake')
+        if ratio or self.wake_gate != 'raw_surprise' or self.sleep_distinct_wake:
             validation.require(self.wake_threshold is not None, 'three-tier options require wake_threshold')
 
     @classmethod
@@ -142,6 +147,19 @@ def replay_schedule(episodes: tuple[Episode, ...], steps: int, seed: int) -> Ite
         yield episodes[order[offset]]
 
 
+def distinct_wake_episodes(episodes: tuple[Episode, ...]) -> tuple[Episode, ...]:
+    """Keep the most confident teacher for each observed context and target."""
+    best: dict[tuple[tuple[int, ...], int], tuple[float, Episode]] = {}
+    for episode in episodes:
+        pattern = (episode.context, episode.target)
+        teacher = episode.teacher.astype(mx.float32)
+        loss = (mx.logsumexp(teacher) - teacher[episode.target]).item()
+        validation.finite(loss, 'wake replay teacher loss')
+        if pattern not in best or loss < best[pattern][0]:
+            best[pattern] = (loss, episode)
+    return tuple(episode for _, episode in best.values())
+
+
 class Consolidation:
     def __init__(self, config: ConsolidationConfig, vocab: int, dim: int) -> None:
         self.config = config
@@ -189,7 +207,7 @@ class Consolidation:
         gate = self.config.wake_gate
         pattern = (context, target)
         recurrence = None
-        if gate == 'recurrence_surprise':
+        if gate in RECURRENCE_GATES:
             recurrence = min(self._recurrences.get(pattern, 0) + 1, self.config.wake_min_recurrence)
         snapshot = model.snapshot() if threshold is None else None
         try:
@@ -201,15 +219,24 @@ class Consolidation:
             surprise = loss.item()
             validation.finite(surprise, 'wake surprise')
             write = threshold is None or surprise > threshold
-            if recurrence is not None:
+            trial = gate == 'learnability_gain'
+            if gate == 'recurrence_surprise':
                 write = write and recurrence >= self.config.wake_min_recurrence
+            elif gate == 'recurrence_learnability':
+                trial = recurrence < self.config.wake_min_recurrence
+                if not trial:
+                    # A previous fast write can already explain the repeat. Use
+                    # the slow prediction to assess whether it still needs replay.
+                    slow_surprise = (mx.logsumexp(slow) - slow[target]).item()
+                    validation.finite(slow_surprise, 'wake slow surprise')
+                    write = slow_surprise > threshold
             if write:
                 # One normalized CE gradient step on the linear associative memory.
                 error = probabilities.at[target].add(-1.0)
                 scale = self.config.fast_lr / (1.0 + mx.sum(mx.square(features)))
                 fast = self._fast - scale * error[:, None] * features[None, :]
                 teacher = slow + fast @ features
-                if gate == 'learnability_gain':
+                if trial:
                     post_loss = (mx.logsumexp(teacher) - teacher[target]).item()
                     validation.finite(post_loss, 'wake post-update loss')
                     gain = surprise - post_loss
@@ -268,6 +295,8 @@ class Consolidation:
             validation.require(control._owner is self, 'FormatControl belongs to another memory')
         if control is None: self.validate_sleep_prior()
         wake = self.memory.episodes if control is None else ()
+        if self.config.sleep_distinct_wake:
+            wake = distinct_wake_episodes(wake)
         prior = self._prior if control is None else control._prior
         gated = self.config.wake_threshold is not None
         if not (wake or prior):
@@ -351,7 +380,7 @@ class Consolidation:
         }
         if self.config.three_tier_sleep_prior_ratio:
             tensors.update({f'prior_{name}': value for name, value in self._pack_episodes(self._prior).items()})
-        if self.config.wake_gate == 'recurrence_surprise':
+        if self.config.wake_gate in RECURRENCE_GATES:
             width = self.config.context_length
             rows = [
                 (count, len(context), target, *context, *((0,) * (width - len(context))))
@@ -376,7 +405,7 @@ class Consolidation:
     def validate_runtime(self, tensors: Fields) -> None:
         keys = ['fast', 'seen', 'tokens', 'arrival', 'teacher']
         if self.config.three_tier_sleep_prior_ratio: keys.extend(('prior_tokens', 'prior_arrival', 'prior_teacher'))
-        if self.config.wake_gate == 'recurrence_surprise': keys.append('recurrences')
+        if self.config.wake_gate in RECURRENCE_GATES: keys.append('recurrences')
         validation.key_difference(tensors, keys, 'consolidation tensors')
         validation.array_match(tensors['fast'], self._fast, 'fast weights')
         validation.array_finite(tensors['fast'], 'consolidation fast')
@@ -387,7 +416,7 @@ class Consolidation:
             'inconsistent episode count'
         )
         if self.config.three_tier_sleep_prior_ratio: self._validate_episodes(tensors, 'prior_')
-        if self.config.wake_gate == 'recurrence_surprise':
+        if self.config.wake_gate in RECURRENCE_GATES:
             table = tensors['recurrences']
             validation.array_shape(table, (None, self.config.context_length + 3), mx.int32, 'recurrence rows')
             validation.require(table.shape[0] <= self.config.capacity, 'recurrence capacity exceeded')
@@ -436,7 +465,7 @@ class Consolidation:
         self.validate_runtime(tensors)
         episodes = self._unpack_episodes(tensors)
         if self.config.three_tier_sleep_prior_ratio: self._prior = self._unpack_episodes(tensors, 'prior_')
-        if self.config.wake_gate == 'recurrence_surprise':
+        if self.config.wake_gate in RECURRENCE_GATES:
             self._recurrences = OrderedDict(
                 ((tuple(tokens[:length]), target), count)
                 for count, length, target, *tokens in tensors['recurrences'].tolist()

@@ -181,7 +181,7 @@ class Result:
         return self.target_tokens / self.seconds
 
 
-def run_seed(seed, path):
+def run_seed(seed, path, *, candidates=None):
     arrivals, replay_arrivals = wake_stream(seed)
     require(len(arrivals) == 2 * len(replay_arrivals) == BUDGET, 'expected a 128-step matched budget')
     model, prior = warmup(seed, BUDGET)
@@ -208,34 +208,38 @@ def run_seed(seed, path):
         return {**asdict(row), 'tok_s': row.tokens_per_second}
 
     arm_rows = {}
-    online = reload()
-    start = perf_counter()
-    for example in arrivals:
-        train(online, example)
-    arm_rows[ONLINE] = result(online, perf_counter() - start, BUDGET, BUDGET)
+    if candidates is None:
+        online = reload()
+        start = perf_counter()
+        for example in arrivals:
+            train(online, example)
+        arm_rows[ONLINE] = result(online, perf_counter() - start, BUDGET, BUDGET)
 
-    replay = reload()
-    schedule = tuple(replay_schedule(prior, len(replay_arrivals), seed))
-    start = perf_counter()
-    for example, episode in zip(replay_arrivals, schedule, strict=True):
-        train(replay, example)
-        train(replay, Example(episode.context, episode.target, 'prior'))
-    arm_rows[CE] = result(replay, perf_counter() - start, BUDGET, BUDGET)
+        replay = reload()
+        schedule = tuple(replay_schedule(prior, len(replay_arrivals), seed))
+        start = perf_counter()
+        for example, episode in zip(replay_arrivals, schedule, strict=True):
+            train(replay, example)
+            train(replay, Example(episode.context, episode.target, 'prior'))
+        arm_rows[CE] = result(replay, perf_counter() - start, BUDGET, BUDGET)
 
-    control = reload()
-    anchor = control.consolidation.format_control(prior, anchor_only=True)
-    start = perf_counter()
-    control.consolidation.sleep(control, control=anchor)
-    arm_rows[CONTROL] = result(control, perf_counter() - start, BUDGET, BUDGET)
+        control = reload()
+        anchor = control.consolidation.format_control(prior, anchor_only=True)
+        start = perf_counter()
+        control.consolidation.sleep(control, control=anchor)
+        arm_rows[CONTROL] = result(control, perf_counter() - start, BUDGET, BUDGET)
 
-    comparisons = (
-        (RAW, 'raw_surprise', 0.0),
-        (BALANCED, 'raw_surprise', PRIOR_RATIO),
-        (LEARN, 'learnability_gain', PRIOR_RATIO),
-        (RECUR, 'recurrence_surprise', PRIOR_RATIO),
-    )
-    for arm, gate, ratio in comparisons:
-        worker = reload(wake_gate=gate, three_tier_sleep_prior_ratio=ratio)
+        comparisons = {
+            RAW: dict(wake_gate='raw_surprise'),
+            BALANCED: dict(wake_gate='raw_surprise', three_tier_sleep_prior_ratio=PRIOR_RATIO),
+            LEARN: dict(wake_gate='learnability_gain', three_tier_sleep_prior_ratio=PRIOR_RATIO),
+            RECUR: dict(wake_gate='recurrence_surprise', three_tier_sleep_prior_ratio=PRIOR_RATIO),
+        }
+    else:
+        comparisons = candidates
+    for arm, options in comparisons.items():
+        worker = reload(**options)
+        ratio = worker.consolidation.config.three_tier_sleep_prior_ratio
         memory = worker.consolidation
         if ratio:
             memory.set_sleep_prior(prior)
@@ -286,6 +290,9 @@ def run_seed(seed, path):
             'sleep_gain': post['scores']['novel'] - reset['scores']['novel'],
         }
 
+    if candidates is not None:
+        return {'seed': seed, 'warmup': asdict(before), 'arms': arm_rows}
+
     raw, balanced = arm_rows[RAW], arm_rows[BALANCED]
     require(raw['counts'] == balanced['counts'], 'sleep ratio changed wake admissions')
     require(raw['live']['scores'] == balanced['live']['scores'], 'sleep ratio changed live wake scores')
@@ -315,7 +322,7 @@ def retention_deltas(runs):
     return [run['arms'][LEARN]['scores']['prior'] - run['arms'][CE]['scores']['prior'] for run in runs]
 
 
-def markdown(runs):
+def markdown(runs, *, gated_arms=GATED_ARMS):
     def summary(values, scale=1):
         return f'{mean(values) * scale:.2f} ± {stdev(values) * scale:.2f}'
 
@@ -326,7 +333,7 @@ def markdown(runs):
     def phase_rows(run):
         rows = {}
         for arm, row in run['arms'].items():
-            if arm in GATED_ARMS:
+            if arm in gated_arms:
                 rows[f'{arm} live'] = row['live']
                 rows[f'{arm} reset'] = row['reset']
             rows[arm] = row
@@ -371,7 +378,7 @@ def markdown(runs):
         table(rate_headers, (
             (arm, *(summary(list(values), 100) if all(value is not None for value in values) else '—'
                     for values in zip(*(rate_cells(run['arms'][arm]) for run in runs), strict=True)))
-            for arm in GATED_ARMS
+            for arm in gated_arms
         )),
     ]
     for run, phase in zip(runs, phases, strict=True):
@@ -381,7 +388,7 @@ def markdown(runs):
             table(score_headers, ((arm, *score_cells([row])) for arm, row in phase.items())),
             table(rate_headers, (
                 (arm, *(f'{value * 100:.2f}' if value is not None else '—' for value in rate_cells(run['arms'][arm])))
-                for arm in GATED_ARMS
+                for arm in gated_arms
             )),
         ])
     lines.extend([
