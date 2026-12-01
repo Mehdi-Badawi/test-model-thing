@@ -26,6 +26,66 @@ def test_warmup_keys_are_distinct_present_and_excluded_from_enrollment():
         assert all(sum(row.count(key) for row in corpus.base) == 0 for key in untrained[seed])
 
 
+def test_dev_and_heldout_symbol_overlap():
+    trained, untrained = experiment.pools()
+    dev_names = {key for seed in experiment.DEV_SEEDS for key in trained[seed]}
+    heldout_names = {key for seed in experiment.HELDOUT_SEEDS for key in trained[seed]}
+    assert len(dev_names) == 32
+    assert len(heldout_names) == 48
+    assert len(dev_names & heldout_names) == 30
+
+    dev_controls = {key for seed in experiment.DEV_SEEDS for key in untrained[seed]}
+    heldout_controls = {key for seed in experiment.HELDOUT_SEEDS for key in untrained[seed]}
+    assert dev_controls.isdisjoint(heldout_controls)
+
+
+@pytest.mark.parametrize('device', ['cpu'], indirect=True)
+def test_canonical_embed_and_gates_match_for_the_same_key(device, model_init):
+    model = model_init({'block': 'tmt0', 'dim': 16})
+    router = experiment.CanonicalRouter(model, 1, [b'Save code -> A1.'],
+                                        [b'Save code -> B1.'], threshold=.99)
+    queries = [b'Save code -> A1.', b'Read code -> A1.', b'Rave code -> A1',
+               b'Read code -> A2.']
+    vectors = router.embed(queries)
+    assert mx.allclose(mx.linalg.norm(vectors, axis=1), mx.ones(len(queries))).item()
+    assert mx.all(vectors == vectors[0]).item()
+    assert router.gates(queries).tolist() == [[1.]] * len(queries)
+
+
+def test_canonical_rewriter_ignores_prefix(monkeypatch):
+    def record_canonical_rows(self, rows):
+        return rows
+
+    monkeypatch.setattr(ood.OODRouter, 'embed', record_canonical_rows)
+    router = experiment.CanonicalRouter.__new__(experiment.CanonicalRouter)
+    queries = [b'A1', b'unrelated B9 prefix A1.', b'\xff: B2']
+    assert router.embed(queries) == [b'Save code -> A1', b'Save code -> A1', b'Save code -> B2']
+
+
+@pytest.mark.parametrize(('head', 'status', 'accepted'), [
+    ('frozen', '', True),
+    ('different', '', False),
+    ('frozen', ' M tracked-file\n', False),
+    ('frozen', '?? untracked-file\n', False),
+])
+def test_check_freeze_validates_head_and_worktree(monkeypatch, head, status, accepted):
+    outputs = {
+        ('git', 'rev-parse', 'HEAD'): head + '\n',
+        ('git', 'status', '--porcelain', '--untracked-files=all'): status,
+    }
+
+    def git_output(args, *, text):
+        assert text
+        return outputs[tuple(args)]
+
+    monkeypatch.setattr(experiment.previous.subprocess, 'check_output', git_output)
+    if accepted:
+        experiment.previous.check_freeze('frozen')
+    else:
+        with pytest.raises(RuntimeError, match='HEAD == --freeze and a clean working tree'):
+            experiment.previous.check_freeze('frozen')
+
+
 def test_detach_rejects_negative_parameter_drift(device):
     class Model:
         def __init__(self, value): self.value = value
