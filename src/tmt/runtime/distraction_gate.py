@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from math import isfinite
 from random import Random
 from statistics import mean
+from typing import Literal
 
 import mlx.core as mx
 
@@ -39,6 +40,9 @@ class UnifiedSettings(PairRecurrenceSettings):
     pair_minimum: int = 4
     pair_share: float = 0.30
     prefix_transitions: int = 3
+    prefix_mode: Literal['learned', 'first-token', 'off'] = 'learned'
+    recurrence_gate: bool = True
+    replay_mask: bool = True
 
 
 R9_SETTINGS = UnifiedSettings()
@@ -164,11 +168,24 @@ class PrefixCompatibility:
 class UnifiedSleep(SleepConsolidation):
     """Combine prefix compatibility and causal recurrence for wake and sleep."""
 
-    def __init__(self, teacher: FocusTeacher, focus: tuple[Record, ...], seed: int):
+    def __init__(
+        self, teacher: FocusTeacher, focus: tuple[Record, ...], seed: int,
+        settings: UnifiedSettings = R9_SETTINGS,
+    ):
         super().__init__(teacher, focus, seed, gated=False)
-        self.prefix = PrefixCompatibility(teacher, self.focus, R9_SETTINGS.prefix_transitions)
-        self.threshold = self.prefix.threshold
-        self.gate = PairRecurrence(R9_SETTINGS)
+        self.settings = settings
+        if settings.prefix_mode == 'learned':
+            prefix = PrefixCompatibility(teacher, self.focus, settings.prefix_transitions)
+            self.prefix_allows = prefix.allows
+            self.prefix_threshold = prefix.threshold
+        else:
+            focus_first_tokens = {record.prompt[0] for record in self.focus}
+            self.prefix_allows = (
+                (lambda prompt: prompt[0] in focus_first_tokens)
+                if settings.prefix_mode == 'first-token' else (lambda _: True)
+            )
+            self.prefix_threshold = None
+        self.gate = PairRecurrence(settings)
         self.focus_pairs = {(record.prompt, record.answer) for record in self.focus}
         self.focus_prompts = {prompt for prompt, _ in self.focus_pairs}
         self.replacement_rng = Random(f'distraction-replacement:{seed}')
@@ -178,11 +195,14 @@ class UnifiedSleep(SleepConsolidation):
         if len(incoming) != CYCLE_RECORDS:
             raise ValueError(f'sleep requires {CYCLE_RECORDS} incoming records per cycle')
         keys = tuple((record.prompt, record.answer) for record in incoming)
+        # Keep observing pairs when recurrence admission is off so replay expiry still works.
         eligible = tuple(
             index for index, pair in enumerate(keys)
-            if self.gate.observe(pair) and self.prefix.allows(pair[0])
+            if (self.gate.observe(pair) or not self.settings.recurrence_gate) and self.prefix_allows(pair[0])
         )
         plan, _, _ = self.draw_plan(eligible, gate_wake=True)
+        if not self.settings.replay_mask:
+            return plan
         # A conflicting arrival must earn a paid wake slot before muting old replay.
         for index in plan.wake:
             pair = keys[index]
@@ -190,7 +210,7 @@ class UnifiedSleep(SleepConsolidation):
                 self.superseded[pair[0]] = pair
         self.superseded = {
             prompt: pair for prompt, pair in self.superseded.items()
-            if self.gate.pairs[pair] >= R9_SETTINGS.pair_minimum
+            if self.gate.pairs[pair] >= self.settings.pair_minimum
         }
         pool = tuple(record for record in self.focus if record.prompt not in self.superseded)
         if pool and self.superseded:

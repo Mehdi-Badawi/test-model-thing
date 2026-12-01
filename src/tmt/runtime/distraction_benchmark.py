@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from math import exp, inf, isfinite
 from statistics import mean, stdev
 from time import perf_counter
@@ -28,7 +28,18 @@ from tmt.util import validation
 
 ARMS = ('R0', 'FormatControl', 'R1', 'R2', 'R3', *SLEEP_ARMS)
 MATRIX_ARMS = ('R0', 'FormatControl', 'R1', 'R2', 'R5', 'R7', 'R8')
-AVAILABLE_ARMS = (*ARMS, 'R8', 'R9')
+UNIFIED_ARMS = {
+    'R9': R9_SETTINGS,
+    'FirstToken': replace(R9_SETTINGS, prefix_mode='first-token'),
+    'R9-prefix-off': replace(R9_SETTINGS, prefix_mode='off'),
+    'R9-recurrence-off': replace(R9_SETTINGS, recurrence_gate=False),
+    'R9-replay-mask-off': replace(R9_SETTINGS, replay_mask=False),
+    'R9-min3': replace(R9_SETTINGS, pair_minimum=3),
+    'R9-min5': replace(R9_SETTINGS, pair_minimum=5),
+    'R9-window96': replace(R9_SETTINGS, window_arrivals=96),
+    'R9-window288': replace(R9_SETTINGS, window_arrivals=288),
+}
+AVAILABLE_ARMS = (*ARMS, 'R8', *UNIFIED_ARMS)
 DEFAULT_SEEDS = (11, 22, 33)
 DEFAULT_FOCUS_EPOCHS = 12
 DEFAULT_WARMUP_EPOCHS = 6
@@ -303,7 +314,7 @@ def run_seed(
             model = new_model(corpus.tokenizer, seed)
             state.restore(model)
         sleep = None
-        audit = SleepAudit(partitions) if arm in (*SLEEP_ARMS, 'R8', 'R9') else None
+        audit = SleepAudit(partitions) if arm in (*SLEEP_ARMS, 'R8', *UNIFIED_ARMS) else None
         updates = 0
         partition_counts = dict.fromkeys(('neutral', 'replay', *partitions), 0)
         used = dict.fromkeys(partitions, 0)
@@ -333,8 +344,8 @@ def run_seed(
                         focus_teacher = FocusTeacher(teacher)
                         if arm == 'R8':
                             sleep = RecurrenceSleep(focus_teacher, corpus.focus, seed, answer_nll)
-                        elif arm == 'R9':
-                            sleep = UnifiedSleep(focus_teacher, corpus.focus, seed)
+                        elif arm in UNIFIED_ARMS:
+                            sleep = UnifiedSleep(focus_teacher, corpus.focus, seed, UNIFIED_ARMS[arm])
                         else:
                             sleep = SleepConsolidation(
                                 focus_teacher, corpus.focus, seed, gated=arm in ('R5', 'R7'), gate_wake=arm == 'R7',
@@ -388,6 +399,8 @@ def run_seed(
             })
             if audit is not None:
                 rows[-1]['sleep'] = audit.report(sleep.threshold if sleep is not None else None)
+                if arm in UNIFIED_ARMS:
+                    rows[-1]['sleep']['prefix_threshold_nats'] = sleep.prefix_threshold if sleep is not None else None
             previous = end
         progress(f'seed {seed}: {arm} complete, {updates} updates in {train_seconds:.2f}s training')
 
@@ -481,6 +494,7 @@ def run_benchmark(
             'matched_syntax': matched_syntax or adversarial,
             'r8': asdict(R8_SETTINGS) if 'R8' in arms else None,
             'r9': asdict(R9_SETTINGS) if 'R9' in arms else None,
+            'r9_variants': {arm: asdict(UNIFIED_ARMS[arm]) for arm in arms if arm in UNIFIED_ARMS and arm != 'R9'},
             'model': checkpoint.group_config(MODEL_CONFIG),
             'surprise_threshold_nats': SURPRISE_THRESHOLD,
             'probe_templates': list(PROBE_TEMPLATES),

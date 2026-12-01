@@ -1,4 +1,4 @@
-# Unified distraction gate evaluation
+# R9 evaluation on synthetic wrapper and recurrence fixtures
 
 ## Frozen evaluation protocol
 
@@ -8,7 +8,7 @@ Use the same initialization, 6 warmup epochs, 12 focus epochs, and paired seed s
 - **Hard Adversarial** uses the existing matched-syntax stream. Each 24-arrival round contains three revisions, three novel facts, and 18 competing chatter arrivals split between familiar and novel prompts. Chatter can share a prompt with a revision.
 - **Mixed** combines six fixed-answer Standard chatter arrivals with six familiar and six novel Hard chatter arrivals per 24-arrival round. Two revisions and two novel facts appear every round. The other two in each cohort alternate, so a sparse fact at 10x has the same 60 exposures as a dense fact at 5x. All four revisions still face competing chatter. The combined novel-chatter probe panel includes the fixed-answer Standard prompts with unseen alternative answers as controls. The training audit reports the two kinds of novel-prompt chatter separately.
 
-Explore and select the gate only on seeds `11 22 33`. Commit the implementation and protocol before running seeds `44 55 66`. Run held-out once with the frozen implementation. The criteria are Standard chatter rejection at R7's level, better Hard 5x revision recall with Hard 10x retention and filtering near R8's levels, and improved revision and novel-fact recall and chatter rejection against the baselines on Mixed. Report all metrics and regressions across checkpoints, including unchanged-fact retention.
+Explore and select the gate only on seeds `11 22 33`. Commit the implementation and protocol before running seeds `44 55 66`. Run each held-out cell once with its frozen implementation. The original criteria are Standard wrapper-distinguishable chatter rejection at R7's level, better Hard 5x revision recall with Hard 10x retention and filtering near R8's levels, and improved revision recall, novel-fact recall and chatter rejection against the baselines on Mixed. Report regressions across checkpoints, including unchanged-fact retention.
 
 Run each regime from a source checkout with the pre-provisioned WSL1 runtime. Supply `--adversarial` for Hard or `--mixed` for Mixed. Use `44 55 66` in place of the dev seeds only after committing the freeze. Each seed initializes its own model, stream and schedule, so seed runs can be sharded and paired by seed when reporting.
 
@@ -16,6 +16,21 @@ Run each regime from a source checkout with the pre-provisioned WSL1 runtime. Su
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=./src python scripts/run_distraction_benchmark.py \
   --seeds 11 22 33 --arms R7 R8 R9 --budgets 0 5 10 --focus-epochs 12 --warmup-epochs 6
 ```
+
+### Remediation protocol
+
+The Hard 5x dev sensitivity sweep changes one setting at a time around the original four-pair, 192-arrival R9 configuration. Use `--adversarial --arms R9 R9-min3 R9-min5 R9-window96 R9-window288 --budgets 0 5`. Keep pair share at 30% and the learned prefix and replay mask enabled. Use the sweep to measure sensitivity around the original selection.
+
+On Standard, Hard Adversarial and Mixed, run `--arms R9 FirstToken R9-prefix-off R9-recurrence-off R9-replay-mask-off --budgets 0 5 10` once per held-out seed. Pair these runs with the archived R7 and R8 results from the original evaluation. All variants use the same draw policy and optimizer budget as R9.
+
+| Arm | Change from R9 |
+| --- | --- |
+| FirstToken | Replace the learned prefix score with equality to an observed focus first token. Keep pair recurrence and the replay mask so the comparison isolates the admission rule. |
+| R9-prefix-off | Admit any pair that passes recurrence regardless of the prompt prefix. |
+| R9-recurrence-off | Use the learned prefix alone for admission. Still count pairs for replay-mask expiry so the ablation isolates recurrence in admission. |
+| R9-replay-mask-off | Restore the original focus replay draws in both phases. |
+
+The **consistent same-wrapper chatter** stress cell uses Standard with `--matched-syntax --arms R9 FirstToken R9-prefix-off --budgets 0 5 10`. In the stream observed by these arms, only the wrapper on the fixed per-entity chatter records changes to the focus wrapper. Chatter answers, revisions, arrival order, focus and warmup, and probe panels are paired with Standard by seed.
 
 ## Diagnosis from dev
 
@@ -27,13 +42,25 @@ Hard chatter spreads its arrivals over competing answers, so recurrence alone ma
 
 In a Hard 5x dev ablation, restoring the original replay draws to the final R9 gate reduced revised-fact recall from 100.00% to 83.33%. Novel-fact recall stayed at 100.00% and the chatter admission counts were identical. This isolates the effect of replacing replay of superseded answers.
 
+### Hard 5x sensitivity on dev
+
+| Arm | Pair minimum | Window (arrivals) | Unchanged % | Revised % | Novel % | Familiar reject % | Novel reject % | IFR mean ± sample SD |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| R9 | 4 | 192 | 100.00 | 100.00 | 100.00 | 99.81 | 99.94 | 1.0251 ± 0.0146 |
+| R9-min3 | 3 | 192 | 96.67 | 100.00 | 100.00 | 98.46 | 97.72 | 0.8149 ± 0.1991 |
+| R9-min5 | 5 | 192 | 98.33 | 79.17 | 83.33 | 100.00 | 100.00 | 0.8928 ± 0.1366 |
+| R9-window96 | 4 | 96 | 99.17 | 62.50 | 100.00 | 100.00 | 100.00 | 1.0476 ± 0.0846 |
+| R9-window288 | 4 | 288 | 99.17 | 100.00 | 100.00 | 99.69 | 99.57 | 1.0601 ± 0.0596 |
+
+Retain four observations in 192 arrivals for held-out evaluation. Three observations admit more chatter, while five or a shorter window reduce revision recall. The 288-arrival window raises mean IFR while slightly reducing unchanged recall and chatter rejection. The 192-arrival setting preserves the original balance and has the lowest IFR sample SD in this sweep. The sweep covers Hard 5x on three dev seeds and varies one parameter at a time.
+
 ## R9
 
 1. Score the first three token transitions with the frozen focus teacher. Use the mean log odds of all other tokens against each observed token. Calibrate the cutoff to the maximum score on observed focus records. The score gives credit to familiar prefix syntax before the variable part of the prompt.
 2. In the last 192 arrivals, require four identical prompt-answer pairs and a 30% share of arrivals with that prompt. On dev 5x prefixes this change moved Hard recurrence eligibility from 90.93% to 91.85% for revisions and from 0.86% to 0.19% for familiar chatter. Novel chatter eligibility fell from 1.11% to 0.06%. The replay plan draws only from eligible arrivals and uses focus replay for the remaining budget.
 3. When a conflicting pair earns a wake slot, suppress the corresponding old focus prompt in both replay phases while the conflicting pair has four observations in the window. Fill those slots from the remaining focus records. This preserves the wake and sleep step budgets.
 
-The gate sees record tokens and observed focus replay. It compares whole token sequences for equality without looking up or extracting entities. Partition names, the stream regime, evaluation answers and slot metadata stay inside the generator and reporting code. Prefix compatibility does depend on the learned difference between the two observable wrappers. With matched wrappers, consistent novel chatter can be indistinguishable from a novel fact to this gate. Results here cover the three specified fixtures.
+The gate sees record tokens and observed focus replay. It compares whole token sequences for equality without looking up or extracting entities. Partition names, the stream regime, evaluation answers and slot metadata stay inside the generator and reporting code. Prefix compatibility can exploit the learned difference between the observable wrappers. With a shared wrapper, a fixed novel chatter answer can satisfy the same admission conditions as a novel fact.
 
 ## Paired results
 
