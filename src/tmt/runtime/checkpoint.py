@@ -68,6 +68,7 @@ CONFIG_VERSION = 2
 
 def validate_config(config: blocks.Config) -> None:
     validation.instance(config, blocks.Config, 'model config')
+    blocks.window_sizes(config)
 
     for key, value in config.items():
         validation.require(
@@ -160,6 +161,15 @@ def group_config(config: blocks.Config) -> dict[str, Any]:
         'custom': {name: value for name, value in config.items() if name not in DEFAULT_CONFIG}
     }
 
+def window_config(config: blocks.Config, batch_size: int | None, seq_len: int | None) -> blocks.Config:
+    resolved = dict(config)
+    for name, size in (('batch_size', batch_size), ('seq_len', seq_len)):
+        if size is not None: resolved[name] = size
+    blocks.window_sizes(resolved)
+    for name in ('batch_size', 'seq_len'):
+        if resolved.get(name) == 1: resolved.pop(name)
+    return resolved
+
 def ungroup_config(config: dict[str, Any]) -> blocks.Config:
     validation.key_difference(config, ['core', 'hparams'], 'grouped config', strict = False)
 
@@ -222,6 +232,9 @@ def save(path: validation.FilePath, m: model.Model, config: blocks.Config, merge
 
     m.optimizer.opt.init(m.trainable_parameters())
     parameters = flatten(m.parameters(), 'm')
+    for index, block in enumerate(m.blocks):
+        for name, value in block.checkpoint_fields().items():
+            parameters[f'm.blocks.{index}.{name}'] = value
     parameters.update(flatten(m.optimizer.opt.state, 'o'))
     m.optimizer.evaluate(m)
 
@@ -244,11 +257,15 @@ def save(path: validation.FilePath, m: model.Model, config: blocks.Config, merge
     finally:
         temp.unlink(missing_ok = True)
 
-def load(path: validation.FilePath) -> tuple[model.Model, blocks.Config]:
+def load(
+    path: validation.FilePath, *, batch_size: int | None = None, seq_len: int | None = None
+) -> tuple[model.Model, blocks.Config]:
     import mlx.core as mx
 
     config, merges = validate_headers(path)
     validate_config(config)
+    if batch_size is not None or seq_len is not None:
+        config = window_config(config, batch_size, seq_len)
 
     with preserve_seed():
         seed(0)
@@ -282,9 +299,10 @@ def load(path: validation.FilePath) -> tuple[model.Model, blocks.Config]:
         m.update(unflatten(tensors, 'm'))
         m.restore(runtime)
         m.optimizer.opt.state = unflatten(tensors, 'o')
-        m.optimizer.compiled = None
-
         m.optimizer.evaluate(m)
+        # A live optimizer uses its compiled update after the first step.
+        # Resume that path to preserve floating-point rounding on CUDA.
+        if m.optimizer.opt.state['step'].item(): m.optimizer.compile_update()
         return m, config
 
 # jsons

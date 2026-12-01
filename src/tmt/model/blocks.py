@@ -5,6 +5,8 @@ import mlx.nn as nn
 import mlx.utils as util
 
 import math
+from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
 import tmt.util.validation as validation
@@ -25,14 +27,53 @@ type Config = dict[str, ConfigValue]
 
 type BlockSchema = dict[str, tuple[tuple[int | None, ...], mx.Dtype]]
 
+def window_sizes(config: Config) -> tuple[int, int]:
+    sizes = config.get('batch_size', 1), config.get('seq_len', 1)
+    for name, size in zip(('batch_size', 'seq_len'), sizes):
+        validation.require(type(size) is int and size >= 1, f'{name} must be a positive integer')
+    return sizes
+
+def sum_sparse_rows(ids: Sequence[int], rows: mx.array) -> tuple[mx.array, mx.array]:
+    """Group duplicate ids before scattering, in a fixed order on CPU and CUDA."""
+    groups: dict[int, list[int]] = {}
+    for index, key in enumerate(ids):
+        groups.setdefault(key, []).append(index)
+    if len(groups) == len(ids): return mx.array(ids, dtype = mx.int32), rows
+
+    # Bucket by power-of-two length so the padded index table stays O(len(ids)).
+    buckets: dict[int, list[tuple[int, list[int]]]] = {}
+    for key, indices in groups.items():
+        width = 1 << (len(indices) - 1).bit_length()
+        buckets.setdefault(width, []).append((key, indices))
+
+    padded = mx.concatenate([rows, mx.zeros((1, rows.shape[1]), dtype = rows.dtype)])
+    unique, sums = [], []
+    for width, group in buckets.items():
+        indices = mx.array([slots + [len(ids)] * (width - len(slots)) for _, slots in group])
+        unique.extend(key for key, _ in group)
+        sums.append(mx.sum(padded[indices], axis = 1))
+    return mx.array(unique, dtype = mx.int32), mx.concatenate(sums)
+
+@dataclass(frozen = True)
+class Window:
+    # Host tokens omit right padding. Arrays share the (batch, time) layout of inputs.
+    tokens: Sequence[Sequence[int]]
+    reset: Sequence[bool]
+    keep: mx.array  # (B, 1), false on lanes starting a new sequence
+    lengths: mx.array  # (B,)
+    valid: mx.array  # (B, T)
+
 # base classes
 
 class Block(nn.Module):
+    supports_windows = False
+
     def __init__(self, config: Config, aux: Config) -> None:
         super().__init__()
         self.config = config
         self.aux = aux
         self.schema = None
+        self._batch_size = 1
 
     # implementable
 
@@ -45,6 +86,14 @@ class Block(nn.Module):
     @property
     def dynamicfields(self) -> FieldNames: return ()
 
+    @property
+    def batchfields(self) -> FieldNames:
+        """Fixed runtime fields with an extra leading lane axis when B > 1."""
+        return ()
+
+    @property
+    def batch_size(self) -> int: return self._batch_size
+
     def probe(self) -> mx.array: return mx.array(0.0)
 
     def features(self, x: mx.array) -> mx.array: return x
@@ -55,6 +104,21 @@ class Block(nn.Module):
         return grads, {}, {}
 
     def validate_runtime(self, fields: Fields) -> None: return None
+
+    def forward_window(self, inputs: Fields, probe: mx.array, window: Window) -> FwdOutput:
+        """Consume (B, T, dim) features and return matching features and final states.
+
+        Honor reset lanes and right padding. The probe has the scalar shape for B=1
+        and a leading lane axis for B>1, just like the corresponding runtime state.
+        """
+        raise NotImplementedError
+
+    def window_grads(self, output: FwdOutput, grads: GradTree, probegrad: mx.array, window: Window) -> BwdOutput:
+        """Return adjusted gradients, final traces, and encoder corrections.
+
+        Sparse encoder corrections must have one row per unique token id.
+        """
+        return grads, {}, {}
 
     # field handling
 
@@ -67,9 +131,15 @@ class Block(nn.Module):
         if self.schema is None: self.create_schema()
 
         for field in self.fields():
-            shape, dtype = self.schema[field]
-            if field in self.dynamicfields: setattr(self, field, mx.zeros((0, *shape[1:]), dtype = dtype))
-            else: setattr(self, field, mx.zeros_like(getattr(self, field)))
+            shape, dtype = self.field_spec(field, self._batch_size)
+            setattr(self, field, mx.zeros(tuple(0 if size is None else size for size in shape), dtype = dtype))
+
+    def reset_batch(self, batch_size: int) -> None:
+        window_sizes({'batch_size': batch_size})
+        validation.require(batch_size == 1 or self.supports_windows, 'block does not support batched windows')
+        if self.schema is None: self.create_schema()
+        self._batch_size = batch_size
+        self.reset()
 
     def snapshot(self) -> Fields:
         saved: Fields = {field: mx.array(getattr(self, field)) for field in self.fields()}
@@ -78,10 +148,16 @@ class Block(nn.Module):
         return saved
 
     def restore(self, fields: Fields) -> None:
-        self.validate(self.fields(), fields)
-        
+        self._batch_size = self.validate_snapshot(fields)
         for field, data in fields.items(): setattr(self, field, data)
         self.evaluate()
+
+    def checkpoint_fields(self) -> Fields:
+        """Project runtime fields onto the legacy single-lane checkpoint layout."""
+        return {
+            name: getattr(self, name)[0] if self._batch_size > 1 and name in self.batchfields else getattr(self, name)
+            for name in self.fields()
+        }
 
     def commit(self, states: Fields, traces: Fields) -> None:
         self.validate(self.statefields, states)
@@ -95,6 +171,9 @@ class Block(nn.Module):
     # validation
 
     def create_schema(self) -> BlockSchema:
+        # Always keep the scalar schema. Batched field shapes derive from it.
+        if self._batch_size > 1: return self.schema
+
         validation.instance(self.statefields, tuple, 'block state fields')
         validation.instance(self.tracefields, tuple, 'block trace fields')
 
@@ -106,6 +185,8 @@ class Block(nn.Module):
 
         validation.instance(self.dynamicfields, tuple, 'block dynamic fields')
         validation.require(set(self.dynamicfields) <= set(self.tracefields), 'dynamic fields must be trace fields')
+        validation.require(set(self.batchfields) <= set(self.fields()) - set(self.dynamicfields),
+                           'batch fields must be fixed runtime fields')
 
         self.schema = {}
         trainable = dict(util.tree_flatten(self.trainable_parameters()))
@@ -124,14 +205,31 @@ class Block(nn.Module):
 
         return self.schema
 
-    def validate(self, names: FieldNames, fields: Fields, strict: bool = True):
+    def field_spec(self, name: str, batch_size: int) -> tuple[tuple[int | None, ...], mx.Dtype]:
+        shape, dtype = self.schema[name]
+        if batch_size > 1 and name in self.batchfields: shape = (batch_size, *shape)
+        return shape, dtype
+
+    def validate_snapshot(self, fields: Fields) -> int:
+        if self.schema is None: self.create_schema()
+        batch_size = 1
+        if self.batchfields:
+            name = self.batchfields[0]
+            value = fields.get(name)
+            if isinstance(value, mx.array) and value.ndim == len(self.schema[name][0]) + 1:
+                batch_size = value.shape[0]
+                validation.require(batch_size > 1 and self.supports_windows, 'invalid snapshot batch dimension')
+        self.validate(self.fields(), fields, batch_size = batch_size)
+        return batch_size
+
+    def validate(self, names: FieldNames, fields: Fields, strict: bool = True, *, batch_size: int | None = None):
         if not strict and not fields: return
 
         validation.require(set(names) == set(fields), f'block field names do not match block fields. names: {set(names)}, fields: {set(fields)}')
         if self.schema is None: self.create_schema()
 
         for name, value in fields.items():
-            shape, dtype = self.schema[name]
+            shape, dtype = self.field_spec(name, self._batch_size if batch_size is None else batch_size)
             validation.array_shape(value, shape, dtype, f'block field: {name}')
 
     def validate_output(self, x: mx.array, enc: mx.array, states: Fields):
@@ -147,9 +245,15 @@ class Loss:
 
     def loss(self, fields: Fields, metrics: Fields) -> mx.array: return mx.array(0.0)
 
+    def token_losses(self, fields: Fields, metrics: Fields) -> mx.array:
+        """Return per-token losses and metric arrays of shape (B, T)."""
+        raise NotImplementedError
+
 # implementations
 
 class TMT0Block(Block):
+    supports_windows = True
+
     def __init__(self, config: Config, aux: Config) -> None:
         super().__init__(config, aux)
 
@@ -164,8 +268,9 @@ class TMT0Block(Block):
         self.embedids = mx.zeros((0,), dtype = mx.int32)
         self.embedrows = mx.zeros((0, config['dim']))
 
-        self._slots: dict[int, int] = {}
+        self._slots: dict[int | tuple[int, int], int] = {}
         self._pending: int | None = None
+        self._pending_slots: dict[int | tuple[int, int], int] | None = None
 
         self.freezeall()
 
@@ -182,6 +287,13 @@ class TMT0Block(Block):
 
     @property
     def dynamicfields(self) -> FieldNames: return ('embedids', 'embedrows')
+
+    @property
+    def batchfields(self) -> FieldNames: return ('states', 'decaytrace')
+
+    def field_spec(self, name: str, batch_size: int) -> tuple[tuple[int | None, ...], mx.Dtype]:
+        if name == 'embedids' and batch_size > 1: return (None, 2), mx.int32
+        return super().field_spec(name, batch_size)
 
     def probe(self) -> mx.array: return mx.zeros_like(self.states)
 
@@ -219,10 +331,79 @@ class TMT0Block(Block):
             {'encoder_ids': self.embedids, 'encoder_rows': enc_rows}
         )
 
+    def forward_window(self, inputs: Fields, probe: mx.array, window: Window) -> FwdOutput:
+        decay = mx.sigmoid(self.decay)
+        state = mx.where(window.keep, self.states + probe, 0.0)
+        history = [state]
+        for position in range(window.valid.shape[1]):
+            state = decay * state + inputs['enc'][:, position]
+            history.append(state)
+
+        previous = mx.stack(history[:-1], axis = 1)
+        prediction = inputs['x'] + self.silu(self.weights(self.norm(mx.stack(history[1:], axis = 1))))
+        final = mx.take_along_axis(mx.stack(history, axis = 1), window.lengths[:, None, None], axis = 1)[:, 0]
+        if self._batch_size == 1: final = final[0]
+        return prediction, {'states': final}, {'decay': decay, 'previous': previous}
+
+    def window_grads(self, output: FwdOutput, grads: GradTree, probegrad: mx.array, window: Window) -> BwdOutput:
+        # Autodiff handles the window's recurrence. The boundary probe supplies
+        # d(loss)/d(initial state), so only pre-window eligibility needs adding.
+        decay, previous = output[2]['decay'], output[2]['previous']
+        lengths = window.lengths
+        positions = mx.arange(window.valid.shape[1])
+        powers = mx.power(decay, mx.arange(positions.size + 1)[:, None])
+        distance = lengths[:, None] - 1 - positions
+        weights = mx.where(window.valid[..., None], powers[mx.maximum(distance, 0)], 0.0)
+        initial = mx.where(window.keep, self.decaytrace, 0.0)
+        decaytrace = powers[lengths] * initial + decay * (1.0 - decay) * mx.sum(weights * previous, axis = 1)
+        grads['decay'] += mx.sum(probegrad.reshape(initial.shape) * initial, axis = 0)
+
+        # Store only observed (lane, token) pairs. Keys are built from host tokens
+        # so neither lookup nor per-token recurrence needs a device readback.
+        batched = self._batch_size > 1
+        slots = {}
+        old_indices, old_lanes, old_tokens = [], [], []
+        for key, index in self._slots.items():
+            lane, token = key if batched else (0, key)
+            if window.reset[lane]: continue
+            slots[key] = len(slots)
+            old_indices.append(index)
+            old_lanes.append(lane)
+            old_tokens.append(token)
+
+        lanes = mx.array(old_lanes, dtype = mx.int32)
+        old_rows = self.embedrows[mx.array(old_indices, dtype = mx.int32)] if old_indices else self.embedrows[:0]
+        encoder_rows = old_rows * probegrad.reshape(initial.shape)[lanes] if old_lanes else old_rows
+        old_count = len(slots)
+        rows = old_rows * powers[lengths[lanes]] if old_lanes else old_rows
+
+        destinations, distances = [], []
+        for lane, tokens in enumerate(window.tokens):
+            for position, token in enumerate(tokens):
+                key = (lane, token) if batched else token
+                destinations.append(slots.setdefault(key, len(slots)))
+                distances.append(len(tokens) - 1 - position)
+
+        rows = mx.concatenate([rows, mx.zeros((len(slots) - old_count, decay.size), dtype = rows.dtype)])
+        destination_ids, additions = sum_sparse_rows(destinations, powers[mx.array(distances, dtype = mx.int32)])
+        rows = rows.at[destination_ids].add(additions)
+        ids = mx.array(list(slots), dtype = mx.int32)
+        if batched: ids = ids.reshape(-1, 2)
+        else: decaytrace = decaytrace[0]
+
+        self._pending_slots = slots
+        encoder_ids, encoder_rows = sum_sparse_rows(old_tokens, encoder_rows)
+        return (
+            grads, {'decaytrace': decaytrace, 'embedids': ids, 'embedrows': rows},
+            {'encoder_ids': encoder_ids, 'encoder_rows': encoder_rows}
+        )
+
     def commit(self, states: Fields, traces: Fields) -> None:
         super().commit(states, traces)
 
         if traces:
+            if self._pending_slots is not None:
+                self._slots, self._pending_slots = self._pending_slots, None
             token, self._pending = self._pending, None
             if token is not None and token not in self._slots: self._slots[token] = len(self._slots)
 
@@ -235,25 +416,44 @@ class TMT0Block(Block):
         super().reset()
         self._slots = {}
         self._pending = None
+        self._pending_slots = None
 
     def validate_runtime(self, fields: Fields) -> None:
+        batch_size = self.validate_snapshot(fields)
         ids, rows = fields['embedids'], fields['embedrows']
         validation.require(ids.shape[0] == rows.shape[0], 'tmt0 embedding trace ids and rows differ in length')
 
         values = ids.tolist()
+        if batch_size > 1:
+            values = [tuple(pair) for pair in values]
+            validation.require(all(0 <= lane < batch_size for lane, _ in values), 'tmt0 embedding trace lane outside batch')
         validation.require(len(set(values)) == len(values), 'tmt0 embedding trace ids are not unique')
-        validation.require(all(0 <= value < self.aux['vocab'] for value in values), 'tmt0 embedding trace id outside vocabulary')
+        tokens = (token for _, token in values) if batch_size > 1 else values
+        validation.require(all(0 <= token < self.aux['vocab'] for token in tokens), 'tmt0 embedding trace id outside vocabulary')
 
     def restore(self, fields: Fields) -> None:
-        self.validate(self.fields(), fields)
         self.validate_runtime(fields)
 
         super().restore(fields)
 
-        self._slots = {value: index for index, value in enumerate(self.embedids.tolist())}
+        values = self.embedids.tolist()
+        if self._batch_size > 1: values = [tuple(pair) for pair in values]
+        self._slots = {value: index for index, value in enumerate(values)}
         self._pending = None
+        self._pending_slots = None
+
+    def checkpoint_fields(self) -> Fields:
+        fields = super().checkpoint_fields()
+        if self._batch_size > 1:
+            indices = mx.array([index for (lane, _), index in self._slots.items() if lane == 0], dtype = mx.int32)
+            fields['embedids'] = self.embedids[indices, 1]
+            fields['embedrows'] = self.embedrows[indices]
+        return fields
 
     def dense_embedtrace(self) -> mx.array:
+        if self._batch_size > 1:
+            shape = (self._batch_size, self.aux['vocab'], self.embedrows.shape[1])
+            return mx.zeros(shape).at[self.embedids[:, 0], self.embedids[:, 1]].add(self.embedrows)
         return mx.zeros((self.aux['vocab'], self.embedrows.shape[1])).at[self.embedids].add(self.embedrows)
 
 class CEOnlyLoss(Loss):
@@ -267,6 +467,12 @@ class CEOnlyLoss(Loss):
         if target is not None: metrics['ce'] = -output[target] + mx.logsumexp(output)
         else: metrics['ce'] = mx.array(0.0)
 
+        return metrics['ce']
+
+    def token_losses(self, fields: Fields, metrics: Fields) -> mx.array:
+        output, target = fields['output'], fields['target']
+        logits = mx.take_along_axis(output, target[..., None], axis = -1)[..., 0]
+        metrics['ce'] = mx.logsumexp(output, axis = -1) - logits
         return metrics['ce']
 
 class TMT0Loss(Loss):
@@ -286,6 +492,15 @@ class TMT0Loss(Loss):
         loss = loss - output[target] + mx.logsumexp(output) # keep this order - reyvvon
 
         return loss
+
+    def token_losses(self, fields: Fields, metrics: Fields) -> mx.array:
+        x, output, target, target_emb = fields['x'], fields['output'], fields['target'], fields['target_emb']
+        metrics['variance'] = mx.maximum(0.0, 1.0 - mx.sqrt(mx.var(x, axis = -1) + 1e-4))
+        metrics['latentpred'] = mx.mean(mx.square(x - target_emb), axis = -1)
+        logits = mx.take_along_axis(output, target[..., None], axis = -1)[..., 0]
+        normalizer = mx.logsumexp(output, axis = -1)
+        metrics['crossentropy'] = -logits + normalizer
+        return metrics['variance'] + metrics['latentpred'] - logits + normalizer
 
 # register
 

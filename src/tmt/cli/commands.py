@@ -115,7 +115,7 @@ TRAIN_BASE: Arguments = {
     '--updates': {
         'type': int,
         'default': 10000,
-        'help': 'target-token optimizer updates per run; default: 10000'
+        'help': 'optimizer updates per run; default: 10000'
     },
     '--max-bytes': {
         'type': int,
@@ -161,6 +161,14 @@ TRAIN_BASE: Arguments = {
 }
 
 TRAIN: Arguments = {
+    '--batch-size': {
+        'type': int,
+        'help': 'parallel training lanes; default: config or checkpoint value (1 if omitted)'
+    },
+    '--seq-len': {
+        'type': int,
+        'help': 'maximum tokens per lane per update; default: config or checkpoint value (1 if omitted)'
+    },
     'checkpoint': {
         'nargs': '?',
         'help': 'explicit checkpoint path; required with --resume'
