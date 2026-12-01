@@ -18,7 +18,7 @@ All configurations use two layers, dim 128, the existing scaled FFN widths, Adam
 | Decoupled EWC | Current CE followed by a clipped, learning-rate-scaled post-AdamW parameter pull. The diagonal empirical Fisher averages squared per-article T0 answer NLL gradients. |
 | FormatControl | CE on template- and answer-matched unchanged articles |
 
-The two sleep arms record pre-write and post-write FP16 logits during a current-stream pass with a transient fast decoder. They discard the fast decoder before sleep and score the slow model or slow base plus modular adapter. Sleep shuffles the pooled historical and current documents without replacement within each template until the pool wraps. Historical records retain the labels available at their arrival, so replay can reinforce an obsolete value. Both sleep arms can hold one full transient current-stage buffer in addition to historical storage. Historical payload uses one int32 length, int32 token IDs, and both FP16 logit arrays. The hybrid reads just the post-write array and token payload during replay. Teacher and Fisher/weight bytes count weight tensors. These budgets exclude optimizer state, general workspace, and object overhead.
+The two sleep arms record pre-write and post-write FP16 logits during a current-stream pass with a transient fast decoder. They discard the fast decoder before sleep and score the slow model or slow base plus modular adapter. Sleep shuffles the pooled historical and current documents without replacement within each template until the pool wraps. Historical records retain the labels available at their arrival, so replay can reinforce an obsolete value. Both sleep arms can hold one full transient current-stage buffer in addition to historical storage. `Episode.nbytes` conservatively charges one int32 length, int32 token IDs, and both FP16 logit arrays per episode, including the arrival logits that the hybrid stores but never uses in its loss. The hybrid's replay-read count charges only the post-write array and token payload. Teacher and Fisher/weight bytes count weight tensors. These budgets exclude optimizer state, general workspace, and object overhead.
 
 The comparisons pair seeds, the initial model within each configuration, optimizer steps, and total optimized tokens. Sleep trades some fresh optimization for replay and adds a forward-only wake pass. Teacher inference adds work in the LwF arms. The 0%, 10%, and 100% methods also have different objectives. Their differences compare complete methods under the stated budgets.
 
@@ -33,37 +33,95 @@ Development used seeds 11, 22, and 33 across all six configurations. We compared
 | EWC strength 100 | 30.00 | 59.17 | 44.58 |
 | **EWC strength 1,000** | **33.06** | **58.06** | **45.56** |
 
-The setting choices are common across configurations. They were committed before any evaluation on seeds 44, 55, or 66.
+The setting choices are common across configurations. They were committed before any evaluation on seeds 44, 55, or 66. Tuning was asymmetric. Hybrid and EWC each had two candidates, while Online, Plain LwF, Rolling LwF, Full Sleep, and FormatControl used preselected settings. The comparison therefore applies to these settings and budgets.
+
+The [development JSONL](TEMPORAL-WIKI-DIM128-DEV-RESULTS.jsonl) concatenates the original 18 default-protocol rows and 18 alternative-protocol rows from seeds 11, 22, and 33. The `protocol` and `arms` fields identify the candidates. Re-running the development commands from the freeze commit produces the same matrix with new timing measurements.
 
 ## Reproduce
 
-Use the provisioned WSL1 CPU environment with the required compiler and cache settings. Use a Linux Git checkout at the freeze commit with a clean source tree. Set `PYTHON` to the existing environment's Python executable, `FREEZE_SHA` to the frozen commit, and `RESULTS` to a new output filename.
+Run from the repository root in a Linux Git checkout at the exact freeze commit with a clean `src/` tree. Use a provisioned MLX CPU environment. The WSL1 run used Python 3.14.4, MLX and MLX CPU 0.32.5, and a working GCC 15 C++ compiler. Set `PYTHON` to that environment's Python executable, `COMPILER_BIN` to the directory containing the WSL1-compatible `g++` launcher, and `MLX_CPU_CACHE_DIR` and `TMPDIR` to writable Linux-local directories. The compiler directory goes first in `PATH` for MLX CPU compilation.
 
 ```bash
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=./src "$PYTHON" -m tmt.runtime.temporal_wiki dev --output "$DEV_RESULTS"
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=./src "$PYTHON" -m tmt.runtime.temporal_wiki dev --dev-grid --output "$GRID_RESULTS"
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=./src "$PYTHON" -m tmt.runtime.temporal_wiki held-out \
-  --freeze-sha "$FREEZE_SHA" --output "$RESULTS"
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=./src "$PYTHON" scripts/report_temporal_wiki.py "$RESULTS"
+export PATH="${COMPILER_BIN:?Set COMPILER_BIN}:$PATH"
+export MLX_CPU_CACHE_DIR="${MLX_CPU_CACHE_DIR:?Set MLX_CPU_CACHE_DIR}"
+export TMPDIR="${TMPDIR:?Set TMPDIR}"
+export PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=./src
+test -x "${PYTHON:?Set PYTHON}" || exit 1
+FREEZE_SHA=d339dd87db3ae27181709dff85957757002912d1
+test "$(git rev-parse HEAD)" = "$FREEZE_SHA" || exit 1
+test -z "$(git status --porcelain --untracked-files=all -- src)" || exit 1
+OUT_DIR=$(mktemp -d "$TMPDIR/temporal-wiki.XXXXXXXX")
+
+"$PYTHON" -m tmt.runtime.temporal_wiki dev --output "$OUT_DIR/dev-default.jsonl"
+"$PYTHON" -m tmt.runtime.temporal_wiki dev --dev-grid --output "$OUT_DIR/dev-alternative.jsonl"
+cat "$OUT_DIR/dev-default.jsonl" "$OUT_DIR/dev-alternative.jsonl" > "$OUT_DIR/TEMPORAL-WIKI-DIM128-DEV-RESULTS.jsonl"
+
+"$PYTHON" -m tmt.runtime.temporal_wiki held-out \
+  --freeze-sha "$FREEZE_SHA" --output "$OUT_DIR/TEMPORAL-WIKI-DIM128-RESULTS.jsonl"
+"$PYTHON" scripts/report_temporal_wiki.py "$OUT_DIR/TEMPORAL-WIKI-DIM128-RESULTS.jsonl"
 ```
 
-Use unused paths for `DEV_RESULTS` and `GRID_RESULTS`. The CLI selects the seeds by phase and checks the Git revision and source status before opening held-out output. Each JSONL record contains all arms and phase metrics for one seed and configuration. The report script checks the full matrix, parameter matching, and paired replay/optimizer budgets before tabulating results.
+The CLI selects the seeds by phase and requires new output paths. The held-out freeze gate is procedural. It checks `HEAD` and the cleanliness of `src/` only. Use the held-out CLI to load `FROZEN`. Direct calls to `run_configuration` must pass `FROZEN` explicitly because `Protocol()` defaults to the development settings.
+
+### Check the report validators
+
+The report validator smoke check runs separately from pytest. It accepts a valid held-out matrix, then uses temporary copies to exercise the matrix, parameter, optimizer-budget, and replay-budget checks. Run it after the commands above or pass the committed held-out JSONL path in place of the generated one.
+
+```bash
+"$PYTHON" - "$OUT_DIR/TEMPORAL-WIKI-DIM128-RESULTS.jsonl" <<'PY'
+from contextlib import redirect_stdout
+from copy import deepcopy
+from io import StringIO
+import json
+from pathlib import Path
+import sys
+
+from scripts.report_temporal_wiki import report
+from tmt.runtime.temporal_wiki import HYBRID, ONLINE
+
+rows = [json.loads(line) for line in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()]
+with redirect_stdout(StringIO()):
+    report(rows)
+
+checks = (
+    ("expected exactly one row", lambda data: data.pop()),
+    ("parameter spread exceeds", lambda data: data[0].update(parameters=1)),
+    ("paired optimizer budgets differ", lambda data: data[0]["arms"][ONLINE]["T1"].update(updates=0)),
+    ("hybrid historical payload", lambda data: data[0]["arms"][HYBRID]["T1"].update(prior_buffer_bytes=0)),
+)
+for expected, damage in checks:
+    invalid = deepcopy(rows)
+    damage(invalid)
+    try:
+        report(invalid)
+    except ValueError as exc:
+        if expected not in str(exc):
+            raise
+    else:
+        raise AssertionError(f"missing validation: {expected}")
+print("Report smoke check passed")
+PY
+```
 
 ## Held-out results
 
-The final evaluation completed all 126 configuration × arm × seed trials on seeds 44, 55, and 66 from the frozen revision. Tables use the mean ± sample standard deviation across the three seeds. Paired deltas subtract Online within the same seed and configuration. These are descriptive comparisons at three seeds. The [per-seed JSONL](TEMPORAL-WIKI-DIM128-RESULTS.jsonl) includes T0, T1, T2, setup time, and both shifts' runtimes.
+The final evaluation completed all 126 configuration × arm × seed trials on seeds 44, 55, and 66 from the frozen revision. Tables use the mean ± sample standard deviation across the three seeds. Paired deltas subtract Online within the same seed and configuration. With `n=3`, deltas whose magnitude is comparable to or smaller than their seed SD are directional observations. Each cohort uses two correlated probes per entity across ten entities, so per-seed recall moves in 5-point increments. The [per-seed JSONL](TEMPORAL-WIKI-DIM128-RESULTS.jsonl) includes T0, T1, T2, setup time, and both shifts' runtimes.
 
-The six configurations ran in concurrent WSL1 processes. Each process ran its arms serially across the three seeds. Adaptation time includes buffer setup or Fisher estimation where applicable, both shifts, and their wake passes and teacher inference. It excludes warmup and scoring. The recorded times include any concurrent system load.
+T0 prose scores of 15.7–36.3 BPB on the affected configurations indicate overconfidence on this small out-of-distribution probe. A uniform distribution over the 346-token vocabulary gives about 8.4 bits per token, or 6.4 BPB after normalizing by the predicted bytes of the same four sentences. A drop in prose BPB means the model assigns more probability to those sentences. The probe provides limited evidence about general retention.
+
+The six configurations ran in concurrent WSL1 processes. Each process ran its arms serially across the three seeds. Adaptation time includes buffer setup or Fisher estimation where applicable, both shifts, and their wake passes and teacher inference. It excludes warmup and scoring. The recorded times include any concurrent system load. The per-shift wake-token column counts only the current stream of each shift. The sleep arms also process 340 wake tokens at T0 to initialize history, included in setup time.
 
 The full WSL1 regression suite passed **239 tests** using the prescribed environment and pytest flags.
 
 ### Findings
 
-- The Titans-only Plain LwF result from the byte benchmark did not carry over. GDN gained **16.7 percentage points of unchanged recall and 15.0 of revised recall** over Online. Its current-versus-T1 gap rose from 0.42 to 0.89 nats. Titans reached 8.3% revised recall under both Online and Plain LwF, with mean gaps near zero. Its T0 later-revised recall was 78.3% and its T2 revised recall was below the 20% uniform-guess rate in every arm. This limits what the run can say about retention methods on Titans.
-- Plain LwF protected unchanged recall on tmt0, tmt1, CMS, and the modular adapter while reducing revised top-1 recall. The adapter gained 48.3 points of unchanged recall and lost 43.3 points of revised recall. Its current value beat T1 by 3.85 nats on average, while the T0 value still led by 0.89 nats. The two obsolete comparisons distinguish suppression of the latest revision from suppression of older history.
-- Rolling LwF improved both recall measures over Online on GDN and CMS. On tmt0, tmt1, and the modular adapter it recovered some revised recall relative to Plain while retaining fewer unchanged answers. On all non-Titans configurations it had a smaller current-versus-T1 gap than Plain.
-- Full Sleep had the highest unchanged recall among the adaptation arms on five configurations and a negative mean current-versus-T1 gap on all six. At T2, 529 of its 1,020 optimized tokens came from historical articles with obsolete labels. The hybrid used fewer tokens from stale articles and had a positive T2 current-versus-T1 gap on five configurations. After charging the frozen teacher and current buffer, the hybrid had **773,080–788,248 B** of tracked payload at T1 versus **708,120 B** for Full Sleep. By T2 those amounts were **796,684–811,852 B** versus **944,160 B**.
-- EWC matched Online's T2 recall on tmt0, tmt1, and the adapter. It gained 13.3 unchanged and 8.3 revised points on GDN, and 16.7 unchanged points with identical revised recall on CMS. FormatControl's revised recall ranged from 0% to 10%, despite seeing the same templates and target frequencies as the revision stream.
+- The Titans-only Plain LwF result from the byte benchmark did not carry over. On GDN the paired Plain LwF means were **+16.7 ± 16.1 percentage points for unchanged recall and +15.0 ± 20.0 for revised recall**, both directional. Its current-versus-T1 gap rose from 0.42 to 0.89 nats. Titans reached 8.3% revised recall under both Online and Plain LwF, with mean gaps near zero. Its T0 unchanged recall was 70.0% ± 30.0% and later-revised recall was 78.3%. Its T2 revised recall was below the 20% uniform-guess rate in every arm. Warmup competence also varied on GDN and CMS, limiting cross-architecture comparisons of retention.
+- Plain LwF averaged higher unchanged recall and lower revised top-1 recall on tmt0, tmt1, CMS, and the modular adapter. The CMS revised delta of −8.3 ± 37.5 points is directional. The adapter gained 48.3 points of unchanged recall and lost 43.3 points of revised recall. Its current value beat T1 by 3.85 nats on average, while the T0 value still led by 0.89 nats. The two obsolete comparisons distinguish suppression of the latest revision from suppression of older history.
+- Rolling LwF averaged higher recall on both cohorts than Online on GDN and CMS. The CMS revised delta of +6.7 ± 15.3 points is directional. On tmt0, tmt1, and the modular adapter it recovered some revised recall relative to Plain while retaining fewer unchanged answers. On all non-Titans configurations it had a smaller current-versus-T1 gap than Plain.
+- Full Sleep had the highest unchanged recall among the adaptation arms on five configurations. At T2 it reached near-parity with T1 (gap ≈ 0) on tmt0, tmt1, gdn, and cms, and clearly favored T1 on the adapter (−0.80 nats). All Titans arms had negative mean current-versus-T1 gaps. At T2, 529 of Full Sleep's 1,020 optimized tokens came from historical articles with obsolete labels. The hybrid used fewer tokens from stale articles and had a positive T2 current-versus-T1 gap on five configurations. Charging the frozen teacher and current buffer, the hybrid's T1 footprint was **773,080–779,272 B** on the five full-model configurations, above **708,120 B** for Full Sleep.[^adapter-accounting] At T2 the measured hybrid footprint across all six configurations was **796,684–811,852 B**, below Full Sleep's **944,160 B**.
+- EWC was effectively inert at the tested strengths (100/1,000) on T0-converged models with tiny gradients. Held-out recall was unchanged from Online on tmt0, tmt1, and the adapter. The GDN deltas of +13.3 unchanged and +8.3 revised points were smaller than their seed SDs. CMS showed +16.7 unchanged points and a mean revised delta of zero. FormatControl's revised recall ranged from 0% to 10%, despite seeing the same templates and target frequencies as the revision stream.
+
+[^adapter-accounting]: The frozen `Anchor` implementation deep-copies the base and adapter, charging **505,000 B** and putting the measured adapter hybrid at **788,248 B** at T1. Sharing the frozen base would leave a minimal adapter-only teacher delta of **15,168 B**, equal to EWC's **15,168 B** adapter reference. EWC also stores a separate **15,168 B** Fisher. Charging the minimal teacher plus the same history and current buffers puts the adapter hybrid at **298,416 B** (about **298 KB**) at T1. The T1 hybrid footprint remains at least as large as Full Sleep's on all five full-model configurations.
 
 ## Detailed tables
 
