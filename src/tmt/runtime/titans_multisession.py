@@ -62,6 +62,38 @@ def _batches(session: bench.Session, wrappers) -> tuple[consolidation.ReplayBatc
     return tuple(bench.presentations(session, pairs)[0] for pairs in wrappers)
 
 
+def _wake_cache(
+    model: Model, records: bench.Session, wrappers, noise_seed: int,
+) -> tuple[consolidation.ReplayBatch, ...]:
+    if not wrappers:
+        return ()
+
+    # A presentation repeats a context for every fact in its group. Advance
+    # each independent context once, then expand its state for the queries.
+    starts, group_ids = [], []
+    for index, group in enumerate(records.groups):
+        starts.append(len(group_ids))
+        group_ids.extend([index] * len(group))
+
+    contexts, queries, context_rows, boundaries = [], [], [], []
+    context_offset = 0
+    for index, pairs in enumerate(wrappers):
+        replay, context = bench.presentations(records, pairs, noise_seed = noise_seed + index)
+        context_indices = []
+        for start in range(0, len(pairs), len(group_ids)):
+            context_indices.extend(start + row for row in starts)
+            context_rows.extend(context_offset + group_id for group_id in group_ids)
+            context_offset += len(starts)
+        contexts.append(context[mx.array(context_indices)])
+        queries.append(replay.query)
+        boundaries.append(len(context_rows))
+
+    scores = consolidation.wake_live(model, mx.concatenate(contexts), mx.concatenate(queries), mx.array(context_rows))
+    return tuple(consolidation.ReplayBatch(query, logits) for query, logits in zip(
+        queries, mx.split(scores, boundaries[:-1]), strict = True,
+    ))
+
+
 def _wake_metrics(replay, current: bench.Session, prior: tuple[bench.Session, ...]) -> dict:
     facts = current.facts
     logits = mx.stack([batch.targets for batch in replay])
@@ -106,7 +138,7 @@ def _train(
     control: bench.Session, wrappers, noise_seed: int,
 ) -> dict | None:
     if arm == 'wake_reset':
-        return _wake_metrics(bench._wake_cache(model, current, wrappers, noise_seed), current, prior)
+        return _wake_metrics(_wake_cache(model, current, wrappers, noise_seed), current, prior)
 
     if arm == 'online':
         for first, second in bench.replay_schedule(SLEEP_STEPS):
@@ -124,7 +156,7 @@ def _train(
         primary = _batches(current, wrappers)
         history = tuple(_batches(records, wrappers) for records in prior)
     else:
-        primary = bench._wake_cache(model, current, wrappers, noise_seed)
+        primary = _wake_cache(model, current, wrappers, noise_seed)
         wake_metrics = _wake_metrics(primary, current, prior)
         if arm == 'sleep_kl_anchor':
             history = tuple(

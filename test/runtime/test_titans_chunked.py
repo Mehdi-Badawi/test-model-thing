@@ -3,6 +3,7 @@ import mlx.nn as nn
 from mlx.utils import tree_flatten, tree_map
 import pytest
 
+from tmt.model import blocks
 from tmt.runtime import episodic
 
 
@@ -83,6 +84,35 @@ def test_empty_episode_preserves_incoming_state(model_init):
     assert_parity(final, state)
 
 
+def test_fixed_buckets_reuse_graphs_with_live_inputs(model_init, monkeypatch):
+    calls, traces = [], []
+
+    def body(state, projected, *options):
+        traces.append(projected[0].shape[0])
+        return blocks._titans_bucket(state, projected, *options)
+
+    compiled = mx.compile(body)
+
+    def dispatch(state, projected, *options):
+        calls.append(projected[0].shape[0])
+        return compiled(state, projected, *options)
+
+    monkeypatch.setattr(blocks, '_titans_bucket_compiled', dispatch)
+    for seed, length in enumerate((8, 9, 15, 63, 64, 65, 63), start = 11):
+        model = model_init({**LEARNED, 'dim': 16}, model_seed = seed)
+        state = episodic.initial_state(model, 3)
+        tokens = ((mx.arange(3 * length) * 53 + seed) % 256).reshape(3, length)
+        current = episodic.rollout(model, tokens, state)
+        with monkeypatch.context() as patch:
+            patch.setattr(blocks, '_titans_advance_compiled', blocks._titans_advance)
+            expected = episodic.rollout(model, tokens, state, trace = [])
+        assert_parity(current, expected)
+
+    # Different models and ragged lengths reuse the four fixed traces.
+    assert calls == [8, 8, 8, 32, 16, 8, 64, 64, 32, 16, 8]
+    assert traces == [8, 32, 16, 64]
+
+
 @pytest.mark.parametrize('fast', [False, True])
 def test_hybrid_chunked_rollout_matches_uncompiled_with_working_memory(model_init, fast):
     model = model_init({**LEARNED, 'layers': 2, 'titans_working_memory': True})
@@ -100,6 +130,35 @@ def test_hybrid_chunked_rollout_matches_uncompiled_with_working_memory(model_ini
     if not fast:
         for before, after in zip(state[:-1], actual[1][:-1], strict = True):
             assert mx.array_equal(before['M'], after['M']).item()
+
+
+@pytest.mark.parametrize('fast,detach', [(False, False), (True, False), (True, True)])
+def test_batched_working_projection_preserves_gradients(model_init, monkeypatch, fast, detach):
+    model = model_init({**LEARNED, 'dim': 32, 'titans_working_memory': True})
+    working = model.blocks[-1]
+    working.weights.weight = mx.ones_like(working.weights.weight) * 0.05
+    length = 65 if fast else 17
+    tokens = ((mx.arange(3 * length) * 53 + 17) % 256).reshape(3, length)
+    state = episodic.initial_state(model, 3)
+    params = model.trainable_parameters()
+
+    def objective(parameters, trace):
+        model.update(parameters)
+        outputs, after = episodic.rollout(model, tokens, state, fast = fast, detach = detach, trace = trace)
+        logits = model.decoder.decode(outputs[:, -1])
+        loss = nn.losses.cross_entropy(logits, tokens[:, -1], reduction = 'mean')
+        return loss, (logits, after)
+
+    def evaluate(trace):
+        try:
+            return mx.value_and_grad(objective)(params, trace)
+        finally:
+            model.update(params)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(blocks, '_titans_advance_compiled', blocks._titans_advance)
+        expected = evaluate([])
+    assert_parity(evaluate(None), expected)
 
 
 @pytest.mark.parametrize('loss_name', ['ceonly', 'tmt0'])

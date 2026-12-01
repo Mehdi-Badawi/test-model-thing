@@ -41,6 +41,26 @@ def wake(model: Model, context: mx.array, query: mx.array) -> dict[str, mx.array
     return {name: mx.stop_gradient(logits) for name, logits in scores.items()}
 
 
+def wake_live(model: Model, context: mx.array, query: mx.array, context_rows: mx.array) -> mx.array:
+    """Score queries from shared, immutable context states, one state per context row."""
+    require(model.config['block'] == 'titans', 'Wake requires a Titans model')
+    _tokens(model, context)
+    _tokens(model, query)
+    require(
+        context_rows.shape == (query.shape[0],) and context_rows.dtype == mx.int32
+        and mx.all((context_rows >= 0) & (context_rows < context.shape[0])).item(),
+        'expected a valid context row per Wake query',
+    )
+    _, state = episodic.rollout(model, context, episodic.initial_state(model, context.shape[0]))
+    episodic.validate_state(model, state)
+    incoming = tree_map(lambda field: field[context_rows], state)
+    outputs, after = episodic.rollout(model, query, incoming)
+    episodic.validate_state(model, after)
+    logits = model.decoder.decode(outputs[:, -1])
+    _finite((logits,), 'non-finite Wake logits')
+    return mx.stop_gradient(logits)
+
+
 def _slow_logits(model: Model, query: mx.array) -> mx.array:
     outputs, _ = episodic.rollout(
         model, query, episodic.initial_state(model, query.shape[0]), fast = False,

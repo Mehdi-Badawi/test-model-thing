@@ -6,6 +6,7 @@ from mlx.utils import tree_flatten
 import pytest
 
 from tmt.cli.cli import main
+from tmt.model import blocks
 from tmt.runtime import checkpoint, consolidation, episodic, titans_pretraining
 from tmt.runtime import three_tier_benchmark as bench
 from tmt.runtime import titans_multisession as multi
@@ -34,6 +35,30 @@ def test_shared_curriculum_revises_exactly_eight_values():
         assert len(probe.latest) == 56
 
 
+def test_batched_wake_replay_matches_independent_uncompiled_presentations(model_init, monkeypatch):
+    model = model_init({
+        'block': 'titans', 'loss': 'ceonly', 'dim': 32, 'titans_surprise_threshold': 0.65,
+        'titans_learned_memory': True, 'titans_working_memory': True,
+    })
+    working = model.blocks[-1]
+    working.weights.weight = mx.ones_like(working.weights.weight) * 0.05
+    session = multi.sessions(11)['shared'][2]
+    wrappers = bench.training_wrappers(11)
+    wrappers = (*wrappers[:-1], wrappers[-1] * 2)
+    actual = multi._wake_cache(model, session, wrappers, 11)
+    rollout = episodic.rollout
+
+    def uncompiled(model, tokens, state, **options):
+        return rollout(model, tokens, state, trace = [], **options)
+
+    monkeypatch.setattr(episodic, 'rollout', uncompiled)
+    monkeypatch.setattr(blocks, '_titans_advance_compiled', blocks._titans_advance)
+    expected = bench._wake_cache(model, session, wrappers, 11)
+    for candidate, reference in zip(actual, expected, strict = True):
+        assert mx.array_equal(candidate.query, reference.query).item()
+        assert mx.max(mx.abs(candidate.targets - reference.targets)).item() <= 1e-6
+
+
 def test_multisession_keeps_heldout_wrappers_in_fresh_morning_probes(monkeypatch):
     monkeypatch.setattr(multi, 'SLEEP_STEPS', 2)
     heldout = {token for pair in bench.MORNING_WRAPPERS for token in pair}
@@ -57,6 +82,8 @@ def test_multisession_keeps_heldout_wrappers_in_fresh_morning_probes(monkeypatch
             return outputs, end
         if tokens.shape[1] == 12 + bench.DISTRACTORS:
             calls['wake'] += 1
+            assert len(tokens) == bench.PRESENTATIONS * len(first.groups)
+            assert all(heldout.isdisjoint(row) for row in rows)
         return rollout(model, tokens, state, **options)
 
     def check_pretrain(model, data, **options):
@@ -90,7 +117,7 @@ def test_multisession_keeps_heldout_wrappers_in_fresh_morning_probes(monkeypatch
     monkeypatch.setattr(consolidation, 'sleep_step', check_sleep)
     monkeypatch.setattr(consolidation, 'morning', check_morning)
     report = multi.run((11,), pretrain_steps = 2, batch_size = 2)
-    assert calls == {'pretrain': 2, 'probe': 128, 'sleep': 112, 'wake': 320, 'rolling_anchor': 8}
+    assert calls == {'pretrain': 2, 'probe': 128, 'sleep': 112, 'wake': 40, 'rolling_anchor': 8}
     for scenario in multi.SCENARIOS:
         arms = report['seeds']['11'][scenario]
         assert {arm: [row['updates'] for row in rows] for arm, rows in arms.items()} == {

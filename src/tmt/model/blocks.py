@@ -200,6 +200,22 @@ class TMT0Block(Block):
 
         return pred, {'states': state}, {'decay': decay}
 
+    def sequence(
+        self, x: mx.array, state: mx.array, enc: mx.array, *, detach: bool = False,
+    ) -> tuple[mx.array, Fields]:
+        """Preserve causal decay and project the resulting states in one batch."""
+        if enc.shape[-2] == 0:
+            return x, {'states': state}
+        decay = mx.sigmoid(self.decay)
+        states = []
+        for index in range(enc.shape[-2]):
+            state = decay * state + enc[..., index, :]
+            states.append(state)
+            if detach:
+                state = mx.stop_gradient(state)
+        reads = self.silu(self.weights(self.norm(mx.stack(states, axis = -2))))
+        return x + reads, {'states': state}
+
     def grads(self, output: FwdOutput, grads: GradTree, probegrad: mx.array) -> BwdOutput:
         token = int(output[0].item())   # output[0] is the input token array built from a Python int: no GPU wait
         decay = output[2]['decay']
@@ -301,21 +317,23 @@ def _titans_advance(state, projected, threshold_sq, learned_gate, memory_bound):
 
 
 _titans_advance_compiled = mx.compile(_titans_advance)
-_TITANS_CHUNK_SIZE = 8
+TITANS_CHUNK_BUCKETS = (8, 16, 32, 64)
 
 
-@mx.compile
-def _titans_chunk(state, projected, threshold_sq, learned_gate, memory_bound, detach):
-    # The full chunk and each exact remainder are fixed at trace time.
-    # Carry state across them without padding tokens or truncating meta gradients.
+def _titans_bucket(state, projected, threshold_sq, learned_gate, memory_bound, detach):
     reads = []
-    for index in range(projected[0].shape[-2]):
-        step = tuple(part[..., index, :] for part in projected)
+    for step in zip(*(mx.split(part, part.shape[0], axis = 0) for part in projected), strict = True):
+        step = tuple(part.squeeze(axis = 0) for part in step)
         read, state, _ = _titans_advance(state, step, threshold_sq, learned_gate, memory_bound)
         if detach:
             state = tuple(mx.stop_gradient(value) for value in state)
         reads.append(read)
     return mx.stack(reads, axis = -2), state
+
+
+# MLX keys this process-local function by stream, input shapes, dtypes and
+# options. Model weights and recurrent state always arrive as live inputs.
+_titans_bucket_compiled = mx.compile(_titans_bucket)
 
 
 class TitansBlock(Block):
@@ -421,11 +439,18 @@ class TitansBlock(Block):
         options = self._gate_options(ungated)
         recurrent = tuple(state[name] for name in self.statefields)
         reads = []
-        for start in range(0, x.shape[-2], _TITANS_CHUNK_SIZE):
-            stop = start + _TITANS_CHUNK_SIZE
-            chunk = tuple(part[..., start:stop, :] for part in projected)
-            read, recurrent = _titans_chunk(recurrent, chunk, *options, detach)
+        start, length = 0, x.shape[-2]
+        while start < length:
+            remaining = length - start
+            size = next((size for size in reversed(TITANS_CHUNK_BUCKETS) if size <= remaining), remaining)
+            stop = start + size
+            # A time-major contiguous layout makes each recurrent step's
+            # batch contiguous. Short tails use the same recurrence eagerly.
+            chunk = tuple(mx.contiguous(mx.moveaxis(part[..., start:stop, :], -2, 0)) for part in projected)
+            advance = _titans_bucket_compiled if size in TITANS_CHUNK_BUCKETS else _titans_bucket
+            read, recurrent = advance(recurrent, chunk, *options, detach)
             reads.append(read)
+            start = stop
         return x + mx.concatenate(reads, axis = -2).astype(x.dtype), dict(zip(self.statefields, recurrent))
 
 class CEOnlyLoss(Loss):
