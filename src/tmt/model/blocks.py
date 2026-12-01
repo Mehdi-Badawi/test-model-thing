@@ -150,6 +150,8 @@ class Loss:
 # implementations
 
 class _DiagonalTraceBlock(Block):
+    _block_name: str
+
     def __init__(self, config: Config, aux: Config) -> None:
         super().__init__(config, aux)
 
@@ -188,6 +190,8 @@ class _DiagonalTraceBlock(Block):
     def _embedding_grads(
         self, token: int, retention: mx.array, enc_derivative: mx.array, probegrad: mx.array
     ) -> tuple[Fields, Fields]:
+        # Updating the sparse rows and emitting their gradients costs O(U * d)
+        # per step, where U is the number of unique tokens seen in the sequence.
         decayed = self.embedrows * retention
         # Autodiff already includes the current token's contribution.
         enc_rows = probegrad * decayed
@@ -215,7 +219,7 @@ class _DiagonalTraceBlock(Block):
 
             validation.require(
                 len(self._slots) == self.embedids.shape[0] == self.embedrows.shape[0],
-                'embedding trace rows and token slots are out of sync'
+                f'{self._block_name} embedding trace rows and token slots are out of sync'
             )
 
     def reset(self) -> None:
@@ -224,12 +228,22 @@ class _DiagonalTraceBlock(Block):
         self._pending = None
 
     def validate_runtime(self, fields: Fields) -> None:
+        finite = {name: mx.isfinite(value).all() for name, value in fields.items()}
+        mx.eval(*finite.values())
+        for name, valid in finite.items():
+            validation.require(valid.item(), f'{self._block_name} runtime field {name!r} must be finite')
+
         ids, rows = fields['embedids'], fields['embedrows']
-        validation.require(ids.shape[0] == rows.shape[0], 'embedding trace ids and rows differ in length')
+        validation.require(
+            ids.shape[0] == rows.shape[0], f'{self._block_name} embedding trace ids and rows differ in length'
+        )
 
         values = ids.tolist()
-        validation.require(len(set(values)) == len(values), 'embedding trace ids are not unique')
-        validation.require(all(0 <= value < self.aux['vocab'] for value in values), 'embedding trace id outside vocabulary')
+        validation.require(len(set(values)) == len(values), f'{self._block_name} embedding trace ids are not unique')
+        validation.require(
+            all(0 <= value < self.aux['vocab'] for value in values),
+            f'{self._block_name} embedding trace id outside vocabulary'
+        )
 
     def restore(self, fields: Fields) -> None:
         self.validate(self.fields(), fields)
@@ -241,6 +255,8 @@ class _DiagonalTraceBlock(Block):
         self._pending = None
 
 class TMT0Block(_DiagonalTraceBlock):
+    _block_name = 'tmt0'
+
     def __init__(self, config: Config, aux: Config) -> None:
         super().__init__(config, aux)
         self.freezeall()
@@ -267,6 +283,8 @@ class TMT0Block(_DiagonalTraceBlock):
         return mx.zeros((self.aux['vocab'], self.embedrows.shape[1])).at[self.embedids].add(self.embedrows)
 
 class TMT1Block(_DiagonalTraceBlock):
+    _block_name = 'tmt1'
+
     # Each gate parameter has one eligibility value per state coordinate.
     _gate_params = ('decay', 'retention_weight', 'write_bias', 'write_weight')
     _gate_traces = ('decaytrace', 'retention_weight_trace', 'write_bias_trace', 'write_weight_trace')

@@ -19,14 +19,14 @@ GATES = ('decay', 'retention_weight', 'write_bias', 'write_weight')
 TRACES = ('decaytrace', 'retention_weight_trace', 'write_bias_trace', 'write_weight_trace')
 
 
-def unrolled_loss(params, tokens):
+def unrolled_logits(params, tokens):
     embedding = params['encoder']['embed']['weight']
     layers = params['blocks']
     states = [mx.zeros_like(layer['decay']) for layer in layers]
     decoder = params['decoder']['decode']
 
-    # Keep every recurrent state in the graph through the final next-token loss.
-    for token in tokens[:-1]:
+    # Keep every recurrent state in the graph through the final prediction.
+    for token in tokens:
         x = enc = embedding[token]
         for index, layer in enumerate(layers):
             retention = mx.sigmoid(layer['decay'] + layer['retention_weight'] * enc)
@@ -36,8 +36,21 @@ def unrolled_loss(params, tokens):
             normalized = mx.fast.layer_norm(state, norm['weight'], norm['bias'], 1e-5)
             x = x + nn.silu(layer['weights']['weight'] @ normalized)
 
-    logits = decoder['weight'] @ x + decoder['bias']
+    return decoder['weight'] @ x + decoder['bias']
+
+
+def unrolled_loss(params, tokens):
+    logits = unrolled_logits(params, tokens[:-1])
     return mx.logsumexp(logits) - logits[tokens[-1]]
+
+
+def numerical_loss(params, tokens):
+    # Accumulate the scalar loss in Python double precision. Subtracting two
+    # float32 losses at nearby parameter values loses precision.
+    logits = unrolled_logits(params, tokens[:-1]).tolist()
+    pivot = max(logits)
+    log_partition = math.log(math.fsum(math.exp(logit - pivot) for logit in logits))
+    return log_partition + (pivot - logits[tokens[-1]])
 
 
 def test_gated_trace_matches_unrolled_bptt_and_finite_differences(monkeypatch, model_init):
@@ -79,23 +92,23 @@ def test_gated_trace_matches_unrolled_bptt_and_finite_differences(monkeypatch, m
     dim = model.config['dim']
     selected = {name: [(index,) for index in range(dim)] for name in gate_names}
     selected[embedding_name] = list(product(sorted(set(tokens)), range(dim)))
-    epsilon = 0.005
+    epsilon = 0.002
     finite_difference_error = bptt_finite_difference_error = 0.0
     for name, indices in selected.items():
         for index in indices:
             plus = {**flat, name: flat[name].at[index].add(epsilon)}
             minus = {**flat, name: flat[name].at[index].add(-epsilon)}
-            high = unrolled_loss(tree_unflatten(plus.items()), tokens)
-            low = unrolled_loss(tree_unflatten(minus.items()), tokens)
-            numerical = ((high - low) / (2.0 * epsilon)).item()
+            high = numerical_loss(tree_unflatten(plus.items()), tokens)
+            low = numerical_loss(tree_unflatten(minus.items()), tokens)
+            numerical = (high - low) / (2.0 * epsilon)
             finite_difference_error = max(finite_difference_error, abs(captured[name][index].item() - numerical))
             bptt_finite_difference_error = max(bptt_finite_difference_error, abs(reference[name][index].item() - numerical))
 
     print(f'online vs BPTT max absolute gradient error: {bptt_error:.8g}')
     print(f'online vs central finite difference max absolute gradient error: {finite_difference_error:.8g}')
     print(f'BPTT vs central finite difference max absolute gradient error: {bptt_finite_difference_error:.8g}')
-    assert finite_difference_error < 3e-4
-    assert bptt_finite_difference_error < 3e-4
+    assert finite_difference_error < 5e-5
+    assert bptt_finite_difference_error < 5e-5
 
 
 def test_gated_trace_schema_and_runtime(model_init, model_snapshot):
@@ -179,6 +192,32 @@ def test_gated_trace_checkpoint_eval_and_determinism(tmp_path, model_init, model
         assert model_snapshot(loaded) == model_snapshot(model)
 
 
+@pytest.mark.parametrize('block', ['tmt0', 'tmt1'])
+@pytest.mark.parametrize('nonfinite', [math.nan, math.inf, -math.inf], ids = ['nan', 'inf', 'neg-inf'])
+def test_nonfinite_trace_runtime_rejected(block, nonfinite, tmp_path, model_init, model_snapshot):
+    model = model_init({'block': block, 'loss': 'ceonly'})
+    model.train_step((65, 66, False))
+    saved, = model.snapshot()
+    before = model_snapshot(model)
+
+    path = tmp_path / 'runtime.safetensors'
+    save(path, model, model.config, model.tokenizer.mergelist())
+    tensors, metadata = mx.load(path, return_metadata = True)
+
+    for field, value in saved.items():
+        if field == 'embedids':
+            continue  # IDs are int32 and validated separately.
+        corrupt = value.at[(0,) * value.ndim].add(nonfinite)
+        message = f'{block} runtime field {field!r} must be finite'
+        with pytest.raises(ValidationError, match = message):
+            model.restore([{**saved, field: corrupt}])
+        assert model_snapshot(model) == before
+
+        mx.save_safetensors(path, {**tensors, f'm.blocks.0.{field}': corrupt}, metadata = metadata)
+        with pytest.raises(ValidationError, match = message):
+            load(path)
+
+
 RECALL_DISTANCES = (2, 12)
 
 
@@ -214,7 +253,7 @@ def recall_accuracy(model, episodes):
 
 
 @pytest.mark.parametrize('seed', [11, 22, 33])
-def test_gated_trace_mini_comparison(seed, model_init):
+def test_gated_trace_three_seed_smoke_comparison(seed, model_init):
     train, held_out = recall_data()
     documents = [episode for episodes in held_out.values() for episode in episodes]
     for block in ('tmt0', 'tmt1'):
