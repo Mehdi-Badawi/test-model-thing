@@ -417,6 +417,23 @@ def test_modern_runtime_restore_and_load(block, fault, tmp_path, model_init, mod
     _rewrite_checkpoint(path, broken, f'm.blocks.0.{key}', bad)
     with pytest.raises(ValidationError): load(broken)
 
+@pytest.mark.parametrize('block', MODERN)
+@pytest.mark.parametrize('value', [float('nan'), float('inf'), float('-inf')], ids = ['nan', 'posinf', 'neginf'])
+def test_modern_direct_block_restore_rejects_nonfinite(block, value, model_init):
+    model: Model = model_init({'block': block, 'layers': 1})
+    model.train_step((65, 66, False))
+    target = model.blocks[0]
+    saved = target.snapshot()
+
+    for field in target.fields():
+        bad = {**saved, field: mx.full(saved[field].shape, value, dtype = saved[field].dtype)}
+        with pytest.raises(ValidationError, match = 'finite'): target.restore(bad)
+
+        for name in target.fields():
+            assert mx.array_equal(getattr(target, name), saved[name]).item(), (field, name)
+
+    target.restore(saved)
+
 def test_modern_blocks_import_in_fresh_interpreter():
     src = Path(__file__).resolve().parents[2] / 'src'
     env = os.environ.copy()

@@ -79,7 +79,8 @@ class Block(nn.Module):
 
     def restore(self, fields: Fields) -> None:
         self.validate(self.fields(), fields)
-        
+        self.validate_runtime(fields)
+
         for field, data in fields.items(): setattr(self, field, data)
         self.evaluate()
 
