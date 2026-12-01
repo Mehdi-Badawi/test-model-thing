@@ -374,7 +374,7 @@ Scores are mean ± sample standard deviation across seeds. Byte and update colum
 
 ## Raw JSON and reproduction
 
-The files below are gitignored. The combined file uses the same per-seed records and recomputes its summaries from the five shards. SHA-256 includes timing fields from Host R. Fresh runs have different timing fields and file hashes.
+The files below are gitignored. The hash for `runs/cl-suite-v3.json` identifies a locally merged summary produced after all five seed shards completed. Freeze `00519e5` provides the shard CLI and summary functions. The merge itself ran in a local publishing script outside the tracked CLI. Fresh runs vary in shard and batch timing fields, which changes the hashes.
 
 | Local artifact | SHA-256 |
 | --- | --- |
@@ -385,13 +385,78 @@ The files below are gitignored. The combined file uses the same per-seed records
 | `runs/cl-suite-v3-seed-143.json` | `3c6cee89bfaa8dc6003bbc43cffec1b82c633f59ecdace52ea479e2d2d65505d` |
 | `runs/cl-suite-v3.json` | `c8f72f549b87ce4580cab29dc20c062a31a7ada6cd5ed22b1ee08e23b5a0a1c9` |
 
-```sh
+Run from the repository root in the benchmark environment. The original shard batch ran concurrently, and its elapsed wall time was measured across the whole batch.
+
+```bash
+set -e
 mkdir -p runs
+start=$SECONDS
+pids=()
 for seed in 99 110 121 132 143; do
   PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=./src python -m tmt cl-suite-v3 \
     --seeds "$seed" --json "runs/cl-suite-v3-seed-$seed.json" \
-    --markdown "runs/cl-suite-v3-seed-$seed.md"
+    --markdown "runs/cl-suite-v3-seed-$seed.md" &
+  pids+=("$!")
 done
+status=0
+for pid in "${pids[@]}"; do
+  wait "$pid" || status=1
+done
+test "$status" -eq 0
+export SHARD_WALL_SECONDS=$((SECONDS - start))
 ```
 
-To generate a single report across all seeds without sharding, run `PYTHONPATH=./src python -m tmt cl-suite-v3 --markdown runs/cl-suite-v3.md`.
+After the shard loop, load the five JSON files in seed order. Keep the first shard's `schema_version`, `benchmark`, `horizons`, `protocol`, and `verification`. Replace `seeds` with the full list, concatenate the `runs` arrays in shard order, and recompute `summary` from those rows for horizons 4 and 8. Set `wall_seconds` to the elapsed seconds for the concurrent batch (3,560 for the archived run). Add `freeze_commit` and `source_sha256`, a mapping from shard basenames to SHA-256 hashes of their raw bytes. This reproduces the merge after successful shard runs.
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=./src python - <<'PY'
+import hashlib
+import json
+import os
+from pathlib import Path
+
+from tmt.cli.handlers import atomic_report
+from tmt.runtime import cl_suite, cl_suite_v3
+
+folder = Path("runs")
+shards = []
+hashes = {}
+for seed in cl_suite_v3.SEEDS:
+    path = folder / f"cl-suite-v3-seed-{seed}.json"
+    raw = path.read_bytes()
+    shard = json.loads(raw)
+    assert shard["seeds"] == [seed] and shard["horizons"] == [4, 8]
+    shards.append(shard)
+    hashes[path.name] = hashlib.sha256(raw).hexdigest()
+
+for shard in shards:
+    for key in ("schema_version", "benchmark", "protocol", "verification"):
+        assert shard[key] == shards[0][key]
+
+rows = [row for shard in shards for row in shard["runs"]]
+report = {
+    **shards[0],
+    "seeds": cl_suite_v3.SEEDS,
+    "runs": rows,
+    "summary": cl_suite_v3.summarize(rows, cl_suite_v3.HORIZONS),
+    "wall_seconds": int(os.environ["SHARD_WALL_SECONDS"]),
+    "freeze_commit": "00519e51a2e32b96d342acfaee913e2560d27da4",
+    "source_sha256": hashes,
+}
+atomic_report(folder / "cl-suite-v3.json", cl_suite.json_report(report))
+PY
+```
+
+**Overwrite warning.** A single unsharded run using the default `--json` target overwrites any locally merged summary at `runs/cl-suite-v3.json`. Always pass an explicit `--json` path for standalone or shard runs. For a standalone report across all seeds, use `PYTHONPATH=./src python -m tmt cl-suite-v3 --json runs/cl-suite-v3-standalone.json --markdown runs/cl-suite-v3-standalone.md`.
+
+### Report writes and verification
+
+On Host R WSL, `atomic_report` stages a mode `0600` temporary file, so the replacement inherits those permissions instead of the usual umask-derived creation mode. The function fsyncs the file and leaves the parent directory unsynced. JSON and Markdown are replaced independently, so a failure between the two replacements can leave reports from different runs. The unit test exercises failure cleanup and preservation of the existing destination. Suite execution covers successful report replacement.
+
+The raw JSON `verification` block contains boolean and zero attestation literals rather than per-night logged measurements. Runtime `RuntimeError` guards enforce the corresponding invariants during the benchmark. In particular, each adapter night's guard checks exact detach logits, frozen base parameters, and the base optimizer step. The `520/520` result rests on those guards passing across 13 distinct adapter trajectories per seed × 5 seeds × 8 nights. The per-night record includes the maximum detach logit delta, but the full invariant count cannot be recalculated from the top-level attestations.
+
+### Audit provenance
+
+Claude Sonnet 5.5 completed `R-AUDIT-CLAUDE-UNIFIED-CL-V3` at `9a9ac9f` with **APPROVED WITH RESERVATIONS** (0 Critical, 0 High, 1 Medium and 4 Low). The audit reported `260 passed in 151.87s (0:02:31)` on Host R WSL1 CPU.
+
+The pre-wave ancestors `7613659feb7bd903a642a5afc167edccac3137b4` and `ccc6c331b69cfd27a3ec9bb2a920d30ebbb3d257` carry `Co-authored-by: Cursor` trailers. These tool attributions are non-PII metadata inherited from earlier branch history.
