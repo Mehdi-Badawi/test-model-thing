@@ -236,9 +236,46 @@ class Model(nn.Module):
         self.optimizer.apply(self, grads)
         return loss, (output, stop)
 
+    def _forward_window(self, enc: mx.array, probes: list[mx.array], window: blocks.Window):
+        x = enc
+        states, auxiliary = [], []
+        for block, probe in zip(self.blocks, probes):
+            x, state, aux = block.forward_window({'enc': enc, 'x': x}, probe, window)
+            block.validate_output(x, enc, state)
+            states.append(state)
+            auxiliary.append(aux)
+        return x, states, auxiliary
+
+    def rollout_window(
+        self, current: Sequence[Sequence[int]], *, reset: bool = False, fast: bool = True,
+    ) -> tuple[mx.array, mx.array]:
+        """Roll out independent, right-padded lanes and return (features, logits).
+
+        Frozen rollout commits recurrent state without advancing training traces.
+        By default it continues the current lanes, resetting if the batch size changes.
+        """
+        batch, width = len(current), max(map(len, current), default = 0)
+        validation.require(width > 0, 'inference window must contain at least one token')
+        validation.require(all(type(token) is int and 0 <= token < self.aux['vocab']
+                               for lane in current for token in lane), 'inference window token outside vocabulary')
+        validation.require(all(block.supports_windows for block in self.blocks), 'block does not support batched windows')
+        if reset or any(block.batch_size != batch for block in self.blocks): self.reset(batch_size = batch)
+        tokens = mx.array([list(lane) + [0] * (width - len(lane)) for lane in current])
+        lengths = mx.array([len(lane) for lane in current])
+        window = blocks.Window(current, (False,) * batch, mx.ones((batch, 1), dtype = mx.bool_),
+                               lengths, mx.arange(width) < lengths[:, None])
+        x, states, _ = self._forward_window(self.encoder(tokens), [block.probe() for block in self.blocks], window)
+        logits, _ = self.decoder(x)
+        if fast and self.consolidation is not None: logits = self.consolidation.predict(x, logits)
+        for block, state in zip(self.blocks, states): block.commit(state, {})
+        mx.eval(x, logits)
+        self.evaluate()
+        return x, logits
+
     def train_window(
         self, current: Sequence[Sequence[int]], target: Sequence[Sequence[int]],
         metrics: WindowMetrics | None = None, *, reset: Sequence[bool] | None = None,
+        logit_loss: Callable[[mx.array], dict[str, mx.array]] | None = None,
     ) -> tuple[mx.array, tuple[mx.array, mx.array]]:
         """Train on B lanes with up to seq_len tokens each, right-padding short lanes.
 
@@ -263,7 +300,10 @@ class Model(nn.Module):
             if reset[0] or any(block.batch_size > 1 for block in self.blocks): self.reset()
             end = target[0][0] == 256
             loss, (output, stop) = self.train_step(
-                (current[0][0], target[0][0], end), None if metrics is None else metrics.components
+                (current[0][0], target[0][0], end), None if metrics is None else metrics.components,
+                logit_loss = None if logit_loss is None else lambda output: {
+                    name: term.reshape(()) for name, term in logit_loss(output[None, None]).items()
+                }
             )
             if metrics is not None: metrics.nll_sum = 0.0 if end else metrics.components.get(self.loss.nll, 0.0)
             return loss, (output[None, None], stop[None, None])
@@ -286,20 +326,19 @@ class Model(nn.Module):
 
         def fwd(params, probes, enc):
             self.update(params)
-            x = enc
-            states, auxiliary = [], []
-            for block, probe in zip(self.blocks, probes):
-                x, state, aux = block.forward_window({'enc': enc, 'x': x}, probe, window)
-                block.validate_output(x, enc, state)
-                states.append(state)
-                auxiliary.append(aux)
-
+            x, states, auxiliary = self._forward_window(enc, probes, window)
             output, stop = self.decoder(x)
             terms = {}
             losses = self.loss.token_losses({
                 'x': x, 'output': output,
                 'target': dest, 'target_emb': target_emb
             }, terms)
+            if logit_loss is not None:
+                extra = logit_loss(output)
+                for term in extra.values():
+                    validation.require(term.shape == dest.shape, 'window logit loss must have shape (B, T)')
+                losses = losses + sum(extra.values())
+                terms.update(extra)
             loss = mx.sum(mx.where(window.valid, losses, 0.0)) / count
             return loss, (states, auxiliary, output, stop, terms)
 

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import mlx.core as mx
 import mlx.nn as nn
-import mlx.utils as util
 
 import math
 from typing import Any
@@ -11,7 +10,7 @@ import tmt.util.validation as validation
 
 from tmt.model.block_base import (
     Block, BlockSchema, BwdOutput, Config, ConfigValue, FieldNames, Fields,
-    FwdOutput, GradTree, GradValue, Window, sum_sparse_rows, window_sizes,
+    FwdOutput, GradTree, GradValue, Window, ffn_width, sum_sparse_rows, window_sizes,
 )
 from tmt.model.modern_blocks import ContinuumMemoryBlock, GatedDeltaNetBlock
 
@@ -53,7 +52,9 @@ class _DiagonalTraceBlock(Block):
 
         # modules
         self.norm = nn.LayerNorm(config['dim'])
-        self.weights = nn.Linear(config['dim'], config['dim'], bias = False)
+        dim, width = config['dim'], ffn_width(config)
+        self.weights = nn.Linear(dim, width, bias = False)
+        if width != dim: self.ffn_out = nn.Linear(width, dim, bias = False)
         self.silu = nn.SiLU()
     
     @property
@@ -97,8 +98,12 @@ class _DiagonalTraceBlock(Block):
             {'encoder_ids': self.embedids, 'encoder_rows': enc_rows}
         )
 
+    def _read(self, state: mx.array) -> mx.array:
+        features = self.silu(self.weights(self.norm(state)))
+        return self.ffn_out(features) if 'ffn_out' in self else features
+
     def _window_prediction(self, x: mx.array, history: mx.array, window: Window) -> tuple[mx.array, Fields]:
-        prediction = x + self.silu(self.weights(self.norm(history[:, 1:])))
+        prediction = x + self._read(history[:, 1:])
         final = mx.take_along_axis(history, window.lengths[:, None, None], axis = 1)[:, 0]
         return prediction, {'states': final if self._batch_size > 1 else final[0]}
 
@@ -214,7 +219,7 @@ class TMT0Block(_DiagonalTraceBlock):
     def __call__(self, inputs: Fields, probe: mx.array) -> FwdOutput:
         decay = mx.sigmoid(self.decay)
         state = (decay * self.states) + inputs['enc'] + probe
-        pred = inputs['x'] + self.silu(self.weights(self.norm(state)))
+        pred = inputs['x'] + self._read(state)
         return pred, {'states': state}, {'decay': decay}
 
     def grads(self, output: FwdOutput, grads: GradTree, probegrad: mx.array) -> BwdOutput:
@@ -280,7 +285,7 @@ class TMT1Block(_DiagonalTraceBlock):
         enc = inputs['enc']
         retention, write = self._gates(enc)
         state = retention * self.states + write * enc + probe
-        pred = inputs['x'] + self.silu(self.weights(self.norm(state)))
+        pred = inputs['x'] + self._read(state)
 
         return pred, {'states': state}, {'enc': enc, 'retention': retention, 'write': write}
 
@@ -340,13 +345,18 @@ class TMT1Block(_DiagonalTraceBlock):
 class TitansBlock(Block):
     """A causal fast-weight matrix trained online on consecutive key-value pairs."""
 
+    supports_windows = True
+
     @staticmethod
     def validate_config(config: Config) -> None:
+        Block.validate_config(config)
         threshold = config.get('titans_surprise_threshold', 0.05)
         validation.require(
             type(threshold) in (int, float) and 0.0 <= threshold <= 1.0,
             'titans_surprise_threshold must be a number in [0, 1]'
         )
+        validation.require(type(config.get('titans_reset_memory', False)) is bool,
+                           'titans_reset_memory must be a boolean')
 
     def __init__(self, config: Config, aux: Config) -> None:
         super().__init__(config, aux)
@@ -355,6 +365,7 @@ class TitansBlock(Block):
         threshold = config.get('titans_surprise_threshold', 0.05)
         self._threshold_sq = max(threshold ** 2, 1e-12) if threshold else 0.0
         self._memory_bound = math.sqrt(dim)
+        self._reset_memory = config.get('titans_reset_memory', False)
         self.M = mx.zeros((dim, dim), dtype = mx.float32)
         self.S = mx.zeros_like(self.M)
         self.prevkey = mx.zeros((dim,), dtype = mx.float32)
@@ -362,50 +373,94 @@ class TitansBlock(Block):
 
         self.key = nn.Linear(dim, dim, bias = False)
         self.gates = nn.Linear(dim, 3)
+        if 'ffn_dim' in config:
+            width = ffn_width(config)
+            self.ffn_norm = nn.LayerNorm(dim)
+            self.ffn = nn.Linear(dim, width, bias = False)
+            self.ffn_out = nn.Linear(width, dim, bias = False)
 
     @property
     def statefields(self) -> FieldNames: return ('M', 'S', 'prevkey')
 
+    @property
+    def batchfields(self) -> FieldNames: return self.statefields
+
     def validate_runtime(self, fields: Fields) -> None:
+        batch = self.validate_snapshot(fields)
         for name, bound in (('M', self._memory_bound), ('S', 1.0), ('prevkey', 1.0)):
-            norm_sq = mx.sum(mx.square(fields[name])).item()
-            validation.require(
-                norm_sq <= (bound * 1.00001) ** 2,
-                f'titans {name} is non-finite or exceeds its norm bound'
-            )
+            values = fields[name].reshape((batch, -1))
+            valid = mx.all(mx.sum(mx.square(values), axis = -1) <= (bound * 1.00001) ** 2)
+            validation.require(valid.item(), f'titans {name} is non-finite or exceeds its norm bound')
 
     @staticmethod
     def _unit(vector: mx.array) -> mx.array:
-        return vector * mx.rsqrt(mx.sum(mx.square(vector)) + 1e-6)
+        return vector * mx.rsqrt(mx.sum(mx.square(vector), axis = -1, keepdims = True) + 1e-6)
 
     @staticmethod
     def _bound(matrix: mx.array, limit: float) -> mx.array:
         # A Frobenius cap also bounds the spectral norm, without an SVD per token.
-        return matrix * mx.rsqrt(mx.maximum(1.0, mx.sum(mx.square(matrix)) / (limit ** 2)))
+        norm_sq = mx.sum(mx.square(matrix), axis = (-2, -1), keepdims = True)
+        return matrix * mx.rsqrt(mx.maximum(1.0, norm_sq / (limit ** 2)))
+
+    @staticmethod
+    def _matvec(matrix: mx.array, vector: mx.array) -> mx.array:
+        return mx.matmul(matrix, vector[..., None]).squeeze(-1)
+
+    def _advance(self, memory, momentum, prevkey, key, value, gates):
+        if self._reset_memory:
+            return mx.zeros_like(memory), mx.zeros_like(momentum), mx.zeros_like(prevkey)
+
+        # Observe v_t after k_(t-1). Use the current key for the read and
+        # save it for the next token.
+        residual = self._matvec(memory, prevkey) - value
+        gradient = residual[..., :, None] * prevkey[..., None, :]
+        gate = 1.0
+        if self._threshold_sq:
+            surprise_sq = mx.sum(mx.square(gradient), axis = (-2, -1), keepdims = True)
+            gate = surprise_sq / (surprise_sq + self._threshold_sq)
+
+        alpha, eta, theta = (value[..., None] for value in mx.split(gates, 3, axis = -1))
+        alpha = 1e-6 + 0.002 * alpha * gate
+        momentum = self._bound(gate * (0.5 * theta * momentum - 0.5 * eta * gradient), 1.0)
+        memory = self._bound((1.0 - alpha) * memory + momentum, self._memory_bound)
+        return memory, momentum, key
+
+    def _project(self, x: mx.array) -> tuple[mx.array, ...]:
+        x32 = x.astype(mx.float32)
+        return self._unit(self.key(x32)), self._unit(x32), mx.sigmoid(self.gates(x32))
+
+    def _predict(self, x: mx.array, read: mx.array) -> mx.array:
+        pred = x + read.astype(x.dtype)
+        if 'ffn' in self: pred = pred + self.ffn_out(nn.silu(self.ffn(self.ffn_norm(pred))))
+        return pred
 
     def __call__(self, inputs: Fields, probe: mx.array) -> FwdOutput:
         x = inputs['x']
-        x32 = x.astype(mx.float32)
-        key = self._unit(self.key(x32))
-        value = self._unit(x32)
-        alpha, eta, theta = mx.sigmoid(self.gates(x32))
+        projected = self._project(x)
+        states = self._advance(self.M, self.S, self.prevkey, *projected)
+        return self._predict(x, self._matvec(states[0], projected[0])), dict(zip(self.statefields, states)), {}
 
-        # Observe v_t after k_(t-1). The current key is used to read and is
-        # saved for the next token. Committed state truncates gradients at each step.
-        residual = self.M @ self.prevkey - value
-        gradient = residual[:, None] * self.prevkey[None, :]
-        gate = 1.0
-        if self._threshold_sq:
-            surprise_sq = mx.sum(mx.square(gradient))
-            gate = surprise_sq / (surprise_sq + self._threshold_sq)
+    def forward_window(self, inputs: Fields, probe: mx.array, window: Window) -> FwdOutput:
+        x = inputs['x']
+        batch = self.batch_size
+        states = tuple(window.start(getattr(self, name), batch) for name in self.statefields)
+        if self._reset_memory:
+            states = {name: window.finish(mx.zeros_like(value), batch)
+                      for name, value in zip(self.statefields, states)}
+            return self._predict(x, mx.zeros_like(x)), states, {}
 
-        # Alpha is the forget rate, eta the surprise step size, and theta the
-        # fraction of old momentum retained. Familiar inputs suppress the update.
-        alpha = 1e-6 + 0.002 * alpha * gate
-        momentum = self._bound(gate * (0.5 * theta * self.S - 0.5 * eta * gradient), 1.0)
-        memory = self._bound((1.0 - alpha) * self.M + momentum, self._memory_bound)
-        read = memory @ key
-        return x + read.astype(x.dtype), {'M': memory, 'S': momentum, 'prevkey': key}, {}
+        keys, values, gates = self._project(x)
+        reads = []
+        for pos in range(window.valid.shape[1]):
+            key = keys[:, pos]
+            updated = self._advance(*states, key, values[:, pos], gates[:, pos])
+            reads.append(self._matvec(updated[0], key))
+            # Keep Titans' original per-token fast-weight gradient truncation.
+            states = tuple(mx.stop_gradient(window.select(window.valid[:, pos], new, old))
+                           for new, old in zip(updated, states))
+        final = {name: window.finish(state, batch) for name, state in zip(self.statefields, states)}
+        return self._predict(x, mx.stack(reads, axis = 1)), final, {}
+
 
 class CEOnlyLoss(Loss):
     nll = 'ce'

@@ -6,7 +6,7 @@ import mlx.core as mx
 import mlx.nn as nn
 
 import tmt.util.validation as validation
-from tmt.model.block_base import Block, BwdOutput, Config, FieldNames, Fields, FwdOutput, GradTree
+from tmt.model.block_base import Block, BwdOutput, Config, FieldNames, Fields, FwdOutput, GradTree, Window, ffn_width
 
 # levels are ordered fast -> slow (increasing half-life)
 LEVELS = ('fast', 'medium', 'slow')
@@ -57,11 +57,8 @@ def _sigmoid_slope(decay: mx.array) -> mx.array:
 
 def _validate_runtime(block: Block, fields: Fields, label: str) -> None:
     block.validate_snapshot(fields)
-    for name, value in fields.items():
-        validation.require(
-            bool(mx.all(mx.isfinite(value)).item()),
-            f'{label} field {name} must be finite'
-        )
+    finite = mx.stack([mx.all(mx.isfinite(value)) for value in fields.values()])
+    validation.require(bool(mx.all(finite).item()), f'{label} runtime fields must be finite')
 
 def gated_delta(
     memory: mx.array, decay: mx.array, beta: mx.array, key: mx.array, value: mx.array
@@ -71,11 +68,11 @@ def gated_delta(
     M_t = decay * M_{t-1} @ (I - beta k k^T) + beta v k^T
     """
 
-    scale = beta[:, None, None]
-    outer = key[:, :, None] * key[:, None, :]
+    scale = beta[..., None, None]
+    outer = key[..., :, None] * key[..., None, :]
     erase = mx.eye(key.shape[-1]) - scale * outer
-    write = scale * (value[:, :, None] * key[:, None, :])
-    updated = decay[:, None, None] * mx.matmul(memory, erase) + write
+    write = scale * (value[..., :, None] * key[..., None, :])
+    updated = decay[..., None, None] * mx.matmul(memory, erase) + write
     return updated, erase
 
 def continuum_targets(features: mx.array, states: mx.array) -> mx.array:
@@ -84,28 +81,87 @@ def continuum_targets(features: mx.array, states: mx.array) -> mx.array:
     Slower states are stopped so a fast write cannot train them away.
     """
 
-    slow, medium = states[2], states[1]
+    medium, slow = states[..., 1, :], states[..., 2, :]
     return mx.stack([
         features - mx.stop_gradient(slow + medium),
         features - mx.stop_gradient(slow),
         features,
-    ])
+    ], axis = -2)
 
 def continuum_update(
     states: mx.array, decay: mx.array, beta: mx.array, values: mx.array
 ) -> tuple[mx.array, mx.array]:
     """s_t = decay * s_{t-1} + (1 - decay) * beta * values."""
 
-    write = beta[:, None] * values
-    updated = decay[:, None] * states + (1.0 - decay[:, None]) * write
+    write = beta[..., None] * values
+    updated = decay[..., None] * states + (1.0 - decay[..., None]) * write
     return updated, write
 
-class GatedDeltaNetBlock(Block):
+class _DecayTraceBlock(Block):
+    supports_windows = True
+    _state: str
+    _trace_axes: tuple[int, ...]
+
+    @property
+    def batchfields(self) -> FieldNames: return self.fields()
+
+    def _setup_ffn(self, dim: int) -> None:
+        width = ffn_width(self.config)
+        self.ffn_norm = nn.LayerNorm(dim)
+        self.ffn = nn.Linear(dim, width, bias = False)
+        self.silu = nn.SiLU()
+        if width != dim: self.ffn_out = nn.Linear(width, dim, bias = False)
+
+    def _predict(self, x: mx.array, readout: mx.array) -> mx.array:
+        pred = x + readout
+        hidden = self.silu(self.ffn(self.ffn_norm(pred)))
+        return pred + (self.ffn_out(hidden) if 'ffn_out' in self else hidden)
+
+    def forward_window(self, inputs: Fields, probe: mx.array, window: Window) -> FwdOutput:
+        batch = self.batch_size
+        projected = self._project(inputs['enc'])
+        decay = mx.sigmoid(self.decay_logit)
+        state = window.start(getattr(self, self._state) + probe, batch)
+        trace = window.start(self.decaytrace, batch)
+        history = []
+        for pos in range(window.valid.shape[1]):
+            valid = window.valid[:, pos]
+            step = tuple(value[:, pos] for value in projected)
+            updated, aux = self._advance(state, decay, *step)
+            new_trace = self._trace(state, trace, decay, aux)
+            trace = window.select(valid, new_trace, trace)
+            state = window.select(valid, updated, state)
+            history.append(state)
+
+        readouts = self._read(mx.stack(history, axis = 1), projected)
+        last = readouts[mx.arange(window.lengths.size), mx.maximum(window.lengths - 1, 0)]
+        last = window.select(window.lengths > 0, last, window.start(self.readout, batch))
+        states = {self._state: window.finish(state, batch), 'readout': window.finish(last, batch)}
+        return self._predict(inputs['x'], readouts), states, {'decaytrace': window.finish(trace, batch)}
+
+    def window_grads(self, output: FwdOutput, grads: GradTree, probegrad: mx.array, window: Window) -> BwdOutput:
+        # Autodiff handles the interior. The probe measures the gradient of the
+        # initial state, whose dependence on the decay logit is in the trace.
+        initial = window.start(self.decaytrace, self.batch_size)
+        grads['decay_logit'] += mx.sum(probegrad.reshape(initial.shape) * initial, axis = (0, *self._trace_axes))
+        return grads, output[2], {}
+
+    def grads(self, output: FwdOutput, grads: GradTree, probegrad: mx.array) -> BwdOutput:
+        aux = output[2]
+        trace = self._trace(getattr(self, self._state), self.decaytrace, aux['decay'], aux)
+        grads['decay_logit'] = mx.sum(probegrad * trace, axis = self._trace_axes)
+        return grads, {'decaytrace': trace}, {}
+
+
+class GatedDeltaNetBlock(_DecayTraceBlock):
     """Low-rank gated delta memory plus a residual FFN.
 
     One head of width `rank` (default 4, or 1 when dim < 8) keeps the block
     near tmt0's parameter count. State is the fixed matrix M, not a cache.
     """
+
+    _state = 'memory'
+    _trace_axes = (-2, -1)
 
     def __init__(self, config: Config, aux: Config) -> None:
         super().__init__(config, aux)
@@ -114,6 +170,7 @@ class GatedDeltaNetBlock(Block):
         heads = _option(config, 'heads', 1)
         rank = _option(config, 'rank', 1 if dim < 8 else 4)
         inner = heads * rank
+        self._heads, self._rank = heads, rank
 
         self.decay_logit = _retention_logit(_halflives(float(config['spread']), heads))
         self.memory = mx.zeros((heads, rank, rank))
@@ -128,9 +185,7 @@ class GatedDeltaNetBlock(Block):
         self.beta_proj = nn.Linear(dim, heads)
         self.out_proj = nn.Linear(inner, dim, bias = False)
 
-        self.ffn_norm = nn.LayerNorm(dim)
-        self.ffn = nn.Linear(dim, dim, bias = False)
-        self.silu = nn.SiLU()
+        self._setup_ffn(dim)
 
     @property
     def statefields(self) -> FieldNames: return ('memory', 'readout')
@@ -145,44 +200,38 @@ class GatedDeltaNetBlock(Block):
     def validate_runtime(self, fields: Fields) -> None:
         _validate_runtime(self, fields, 'gdn')
 
+    def _project(self, enc: mx.array) -> tuple[mx.array, ...]:
+        hidden = self.norm(enc)
+        shape = (*enc.shape[:-1], self._heads, self._rank)
+        query = _unit(self.q_proj(hidden).reshape(shape))
+        key = _unit(self.k_proj(hidden).reshape(shape))
+        value = self.v_proj(hidden).reshape(shape)
+        return query, key, value, mx.sigmoid(self.beta_proj(hidden))
+
+    def _advance(self, previous, decay, query, key, value, beta):
+        memory, erase = gated_delta(previous, decay, beta, key, value)
+        return memory, {'decay': decay, 'beta': beta, 'erase': erase, 'key': key, 'value': value}
+
+    def _read(self, memory, projected):
+        query = projected[0]
+        read = mx.matmul(memory, query[..., None]).reshape((*query.shape[:-2], -1))
+        return self.out_proj(read)
+
     def __call__(self, inputs: Fields, probe: mx.array) -> FwdOutput:
-        heads, rank, _ = self.memory.shape
-        hidden = self.norm(inputs['enc'])
-
-        query = _unit(self.q_proj(hidden).reshape((heads, rank)))
-        key = _unit(self.k_proj(hidden).reshape((heads, rank)))
-        value = self.v_proj(hidden).reshape((heads, rank))
-        beta = mx.sigmoid(self.beta_proj(hidden))
-        decay = mx.sigmoid(self.decay_logit)
-
-        memory, erase = gated_delta(self.memory, decay, beta, key, value)
+        projected = self._project(inputs['enc'])
+        memory, aux = self._advance(self.memory, mx.sigmoid(self.decay_logit), *projected)
         memory = memory + probe
+        readout = self._read(memory, projected)
+        return self._predict(inputs['x'], readout), {'memory': memory, 'readout': readout}, aux
 
-        read = mx.matmul(memory, query[:, :, None]).reshape((heads * rank,))
-        readout = self.out_proj(read)
-        pred = inputs['x'] + readout
-        pred = pred + self.silu(self.ffn(self.ffn_norm(pred)))
-
-        return pred, {'memory': memory, 'readout': readout}, {
-            'decay': decay, 'beta': beta, 'erase': erase, 'key': key, 'value': value,
-        }
-
-    def grads(self, output: FwdOutput, grads: GradTree, probegrad: mx.array) -> BwdOutput:
-        decay = mx.stop_gradient(output[2]['decay'])
-        erase = mx.stop_gradient(output[2]['erase'])
-        memory = mx.stop_gradient(self.memory)
-        previous = mx.stop_gradient(self.decaytrace)
-        slope = mx.stop_gradient(_sigmoid_slope(decay))
-
-        # Logit-space eligibility. Fold this step's σ' into the instant term;
-        # carrying a decay-space trace and scaling by the latest σ' is wrong
-        # once the logit has moved.
+    def _trace(self, memory, previous, decay, aux):
+        # Carry the logit-space eligibility through the erase transform.
+        decay, erase, memory, previous = map(mx.stop_gradient, (decay, aux['erase'], memory, previous))
         instant = mx.matmul(memory, erase)
-        decaytrace = slope[:, None, None] * instant + decay[:, None, None] * mx.matmul(previous, erase)
-        grads['decay_logit'] = mx.sum(probegrad * decaytrace, axis = (-2, -1))
-        return grads, {'decaytrace': decaytrace}, {}
+        return (_sigmoid_slope(decay)[..., None, None] * instant
+                + decay[..., None, None] * mx.matmul(previous, erase))
 
-class ContinuumMemoryBlock(Block):
+class ContinuumMemoryBlock(_DecayTraceBlock):
     """Three FFN memories (fast, medium, slow) on log-spaced half-lives.
 
     Each path is an EMA of the features slower paths do not already store,
@@ -190,6 +239,9 @@ class ContinuumMemoryBlock(Block):
     replace the features already in the slow state. A shared residual FFN
     mixes the sum of the three reads back into the residual stream.
     """
+
+    _state = 'states'
+    _trace_axes = (-1,)
 
     def __init__(self, config: Config, aux: Config) -> None:
         super().__init__(config, aux)
@@ -209,9 +261,7 @@ class ContinuumMemoryBlock(Block):
             setattr(self, f'up_{name}', nn.Linear(dim, rank, bias = False))
             setattr(self, f'down_{name}', nn.Linear(rank, dim, bias = False))
 
-        self.ffn_norm = nn.LayerNorm(dim)
-        self.ffn = nn.Linear(dim, dim, bias = False)
-        self.silu = nn.SiLU()
+        self._setup_ffn(dim)
 
     @property
     def statefields(self) -> FieldNames: return ('states', 'readout')
@@ -226,31 +276,28 @@ class ContinuumMemoryBlock(Block):
     def validate_runtime(self, fields: Fields) -> None:
         _validate_runtime(self, fields, 'cms')
 
-    def __call__(self, inputs: Fields, probe: mx.array) -> FwdOutput:
-        features = self.norm(inputs['enc'])
-        decay = mx.sigmoid(self.decay_logit)
-        beta = mx.sigmoid(self.beta_proj(features))
-        values = continuum_targets(features, self.states)
-        states, write = continuum_update(self.states, decay, beta, values)
-        states = states + probe
+    def _project(self, enc: mx.array) -> tuple[mx.array, ...]:
+        features = self.norm(enc)
+        return features, mx.sigmoid(self.beta_proj(features))
 
-        readout = mx.zeros_like(inputs['x'])
+    def _advance(self, previous, decay, features, beta):
+        states, write = continuum_update(previous, decay, beta, continuum_targets(features, previous))
+        return states, {'decay': decay, 'u': write}
+
+    def _read(self, states, projected):
+        readout = mx.zeros_like(projected[0])
         for index, name in enumerate(LEVELS):
-            lifted = self.silu(getattr(self, f'up_{name}')(states[index]))
+            lifted = self.silu(getattr(self, f'up_{name}')(states[..., index, :]))
             readout = readout + getattr(self, f'down_{name}')(lifted)
+        return readout
 
-        pred = inputs['x'] + readout
-        pred = pred + self.silu(self.ffn(self.ffn_norm(pred)))
-        return pred, {'states': states, 'readout': readout}, {'decay': decay, 'u': write}
+    def __call__(self, inputs: Fields, probe: mx.array) -> FwdOutput:
+        projected = self._project(inputs['enc'])
+        states, aux = self._advance(self.states, mx.sigmoid(self.decay_logit), *projected)
+        states = states + probe
+        readout = self._read(states, projected)
+        return self._predict(inputs['x'], readout), {'states': states, 'readout': readout}, aux
 
-    def grads(self, output: FwdOutput, grads: GradTree, probegrad: mx.array) -> BwdOutput:
-        decay = mx.stop_gradient(output[2]['decay'])
-        write = mx.stop_gradient(output[2]['u'])
-        states = mx.stop_gradient(self.states)
-        previous = mx.stop_gradient(self.decaytrace)
-        slope = mx.stop_gradient(_sigmoid_slope(decay))
-
-        # s_t = ρ s + (1-ρ) u, so ∂s/∂z = σ'(z) (s - u) + ρ ∂s_prev/∂z.
-        decaytrace = (states - write) * slope[:, None] + decay[:, None] * previous
-        grads['decay_logit'] = mx.sum(probegrad * decaytrace, axis = -1)
-        return grads, {'decaytrace': decaytrace}, {}
+    def _trace(self, states, previous, decay, aux):
+        decay, write, states, previous = map(mx.stop_gradient, (decay, aux['u'], states, previous))
+        return (states - write) * _sigmoid_slope(decay)[..., None] + decay[..., None] * previous

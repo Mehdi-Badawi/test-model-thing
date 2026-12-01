@@ -61,6 +61,22 @@ class Window:
     lengths: mx.array  # (B,)
     valid: mx.array  # (B, T)
 
+    def select(self, condition: mx.array, value: mx.array, otherwise: mx.array | float = 0.0) -> mx.array:
+        mask = condition.reshape((*condition.shape, *((1,) * (value.ndim - condition.ndim))))
+        return mx.where(mask, value, otherwise)
+
+    def start(self, state: mx.array, batch_size: int) -> mx.array:
+        if batch_size == 1: state = state[None]
+        return self.select(self.keep[:, 0], state)
+
+    def finish(self, state: mx.array, batch_size: int) -> mx.array:
+        return state[0] if batch_size == 1 else state
+
+def ffn_width(config: Config) -> int:
+    width = config.get('ffn_dim', config['dim'])
+    validation.require(type(width) is int and width > 0, 'ffn_dim must be a positive integer')
+    return width
+
 # base classes
 
 class Block(nn.Module):
@@ -76,7 +92,7 @@ class Block(nn.Module):
     # implementable
 
     @staticmethod
-    def validate_config(config: Config) -> None: return None
+    def validate_config(config: Config) -> None: ffn_width(config)
 
     @property
     def statefields(self) -> FieldNames: return ()
@@ -238,4 +254,3 @@ class Block(nn.Module):
     def validate_output(self, x: mx.array, enc: mx.array, states: Fields):
         validation.array_match(x, enc, 'model block output x')
         self.validate(self.statefields, states)
-

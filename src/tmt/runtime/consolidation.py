@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import random
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, fields
 from typing import TYPE_CHECKING
 
@@ -111,7 +111,8 @@ class Consolidation:
         self._fast = mx.zeros((vocab, dim))
 
     def predict(self, features: mx.array, logits: mx.array) -> mx.array:
-        return logits + self._fast @ features
+        if features.ndim == 1: return logits + self._fast @ features
+        return logits + features @ self._fast.T
 
     def clear_fast(self) -> None:
         self._fast = mx.zeros_like(self._fast)
@@ -142,31 +143,59 @@ class Consolidation:
         try:
             self._replay_prefix(model, context[:-1])
             (features, _, _), (slow, _) = model.step(mx.array(current), fast = False)
-            arrival = self.predict(features, slow)
-            probabilities = mx.softmax(arrival)
-            error = probabilities.at[target].add(-1.0)
-            scale = self.config.fast_lr / (1.0 + mx.sum(mx.square(features)))
-            fast = self._fast - scale * error[:, None] * features[None, :]
-            teacher = slow + fast @ features
-            loss = mx.logsumexp(arrival) - arrival[target]
-            episode = Episode(context, target, arrival.astype(mx.float16), teacher.astype(mx.float16))
-            stop = probabilities[256:257]
-            mx.eval(fast, loss, stop, arrival, episode.arrival, episode.teacher)
+            loss, predictions, fast, episode = self._wake_observation(features, slow, context, target)
         finally:
             model.restore(snapshot)
 
         self.memory.add(episode)
         self._fast = fast
         if metrics is not None: metrics['wake_ce'] = float(loss.item())
-        return loss, (arrival, stop)
+        return loss, predictions
+
+    def _wake_observation(self, features, slow, context, target):
+        arrival = self.predict(features, slow)
+        probabilities = mx.softmax(arrival)
+        error = probabilities.at[target].add(-1.0)
+        scale = self.config.fast_lr / (1.0 + mx.sum(mx.square(features)))
+        fast = self._fast - scale * error[:, None] * features[None, :]
+        teacher = slow + fast @ features
+        loss = mx.logsumexp(arrival) - arrival[target]
+        episode = Episode(context, target, arrival.astype(mx.float16), teacher.astype(mx.float16))
+        stop = probabilities[256:257]
+        mx.eval(fast, loss, stop, arrival, episode.arrival, episode.teacher)
+        return loss, (arrival, stop), fast, episode
+
+    def wake_documents(self, model: Model, documents: Sequence[bytes]) -> int:
+        """Batch slow prefills for short documents and adapt the fast decoder in arrival order."""
+        validation.require(model.consolidation is self, 'memory belongs to another model')
+        tokens = [tuple(model.tokenizer.encode(doc)) for doc in documents]
+        validation.require(all(0 < len(doc) <= self.config.context_length for doc in tokens),
+                           'wake documents must fit the context length and be nonempty')
+        snapshot = model.snapshot()
+        try:
+            for offset in range(0, len(tokens), model.batch_size):
+                batch = tokens[offset:offset + model.batch_size]
+                features, logits = model.rollout_window(batch, reset=True, fast=False)
+                for lane, doc in enumerate(batch):
+                    for pos, target in enumerate((*doc[1:], 256)):
+                        _, _, fast, episode = self._wake_observation(
+                            features[lane, pos], logits[lane, pos], doc[:pos + 1], target,
+                        )
+                        self.memory.add(episode)
+                        self._fast = fast
+        finally:
+            model.restore(snapshot)
+        return sum(map(len, tokens))
 
     def format_control(self) -> FormatControl:
         prior = self.memory.episodes
         validation.require(prior, 'FormatControl requires prior-stream episodes')
         return FormatControl(self, prior)
 
-    def sleep(self, model: Model, *, control: FormatControl | None = None) -> SleepReport:
-        """Train slow weights on a bounded replay schedule and clear the fast residual."""
+    def sleep(
+        self, model: Model, *, control: FormatControl | None = None, batched: bool = False,
+    ) -> SleepReport:
+        """Train slow weights and clear the fast residual. Batched replay draws B episodes per step."""
         validation.require(model.consolidation is self, 'memory belongs to another model')
         if control is not None:
             validation.require(control._owner is self, 'FormatControl belongs to another memory')
@@ -179,13 +208,19 @@ class Consolidation:
         total_loss = teacher_kl = anchor_kl = 0.0
         steps = self.config.sleep_steps
         try:
-            for episode in replay_schedule(episodes, steps, self.config.seed):
-                self._replay_prefix(model, episode.context[:-1])
-                terms: dict[str, float] = {}
-                loss, _ = model.train_step(
-                    (episode.context[-1], episode.target, episode.target == 256),
-                    terms, logit_loss = lambda logits: self._distill(logits, episode)
-                )
+            batch = model.batch_size if batched else 1
+            schedule = replay_schedule(episodes, steps * batch, self.config.seed)
+            for _ in range(steps):
+                if batch == 1:
+                    episode = next(schedule)
+                    self._replay_prefix(model, episode.context[:-1])
+                    terms: dict[str, float] = {}
+                    loss, _ = model.train_step(
+                        (episode.context[-1], episode.target, episode.target == 256),
+                        terms, logit_loss = lambda logits: self._distill(logits, episode)
+                    )
+                else:
+                    loss, terms = self._sleep_window(model, [next(schedule) for _ in range(batch)])
                 total_loss += float(loss.item())
                 teacher_kl += terms['teacher_kl'] / self.config.teacher_weight
                 anchor_kl += terms['anchor_kl'] / self.config.anchor_weight
@@ -200,17 +235,38 @@ class Consolidation:
         self.clear_fast()
         return SleepReport(steps, total_loss / steps, teacher_kl / steps, anchor_kl / steps)
 
+    def _sleep_window(self, model: Model, episodes: list[Episode]):
+        from tmt.model.model import WindowMetrics
+
+        # Match scalar sleep: prefills reconstruct recurrent state without
+        # sending gradients through the context or using the fast decoder.
+        prefixes = [episode.context[:-1] for episode in episodes]
+        model.reset(batch_size = len(episodes))
+        if any(prefixes): model.rollout_window(prefixes, fast = False)
+        arrival = mx.stack([episode.arrival for episode in episodes])[:, None]
+        teacher = mx.stack([episode.teacher for episode in episodes])[:, None]
+        metrics = WindowMetrics()
+        loss, _ = model.train_window(
+            [[episode.context[-1]] for episode in episodes],
+            [[episode.target] for episode in episodes], metrics,
+            logit_loss = lambda logits: self._distill_logits(logits, teacher, arrival),
+        )
+        return loss, metrics.components
+
     def _distill(self, logits: mx.array, episode: Episode) -> dict[str, mx.array]:
-        student = logits - mx.logsumexp(logits)
+        return self._distill_logits(logits, episode.teacher, episode.arrival)
+
+    def _distill_logits(self, logits: mx.array, teacher: mx.array, arrival: mx.array) -> dict[str, mx.array]:
+        student = logits - mx.logsumexp(logits, axis = -1, keepdims = True)
 
         def kl(logits: mx.array) -> mx.array:
             logits = logits.astype(mx.float32)
-            teacher = logits - mx.logsumexp(logits)
-            return mx.sum(mx.exp(teacher) * (teacher - student))
+            target = logits - mx.logsumexp(logits, axis = -1, keepdims = True)
+            return mx.sum(mx.exp(target) * (target - student), axis = -1)
 
         return {
-            'teacher_kl': self.config.teacher_weight * kl(episode.teacher),
-            'anchor_kl': self.config.anchor_weight * kl(episode.arrival),
+            'teacher_kl': self.config.teacher_weight * kl(teacher),
+            'anchor_kl': self.config.anchor_weight * kl(arrival),
         }
 
     def checkpoint_tensors(self) -> dict[str, mx.array]:
