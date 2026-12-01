@@ -14,7 +14,7 @@ Memory fields are separate: `logical_retained_payload_bytes` counts the teacher 
 
 The default architecture list in `metal_eight_night.py` excludes `titans` because eight-night wall-clock and memory scaling for Titans is covered separately on `feat/mlx-metal-titans-multisession`. The runner still accepts `titans` for an optional diagnostic.
 
-Oracle vs Routed is an exact-key correctness control. Fuzzy learned routing is deferred to `feat/mlx-metal-dim512-router-bpe`. For adapter arms, `optimized_tokens` is fixed by the configured budget, `n_docs * active_tokens_per_doc` (`updates * BATCH * WIDTH`, counting all processed documents and all CE target positions per document). `adapter_active_targets` counts only the CE targets on rows routed to a slot. Mean CE includes the zero-gated off-key rows. Those rows contribute zero adapter gradient but still enter the mean's denominator. Averaging across all rows scales the effective adapter gradient by the active-slot fraction relative to a mean over active rows. See [target accounting](../src/tmt/runtime/metal_router.py#L145) and [adapter loss](../src/tmt/runtime/metal_router.py#L68).
+Oracle vs Routed is an exact-key correctness control. Fuzzy learned routing is deferred to `feat/mlx-metal-dim512-router-bpe`. For adapter arms, `optimized_tokens` is fixed by the configured budget, `n_docs * active_tokens_per_doc` (`updates * BATCH * WIDTH`, counting all processed documents and all CE target positions per document). `adapter_active_targets` counts only the CE targets on rows routed to a slot. Mean CE includes the zero-gated off-key rows. Those rows contribute zero adapter gradient but still enter the mean's denominator. Averaging across all rows scales the effective adapter gradient by the active-slot fraction relative to a mean over active rows. See [target accounting](../src/tmt/runtime/metal_router.py#L142-L145) and [adapter loss](../src/tmt/runtime/metal_router.py#L68).
 
 Use fresh paths outside the repository. JSONL is append-only. Pilot seed 11 is separate from the requested evaluation seeds.
 
@@ -83,4 +83,6 @@ A known separate Titans Metal benchmark process was present in 824 of 831 proces
 
 The JSONLs for the `875.29 s` matrix and `91.72 s` router runs are untracked Apple Silicon runner artifacts. Host R CPU tests validate the experiment code and test logic only.
 
-The full requested pytest command completed with `254 passed in 89.94s (0:01:29)`; `git diff --check` also passed.
+For the original evaluation, pytest reported `254 passed in 89.94s (0:01:29)` and `git diff --check` passed.
+
+The audit remediation's Host R WSL1 CPU suite completed with `263 passed in 530.34s (0:08:50)`, with zero failures and zero skips.
