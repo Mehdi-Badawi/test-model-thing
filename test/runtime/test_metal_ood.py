@@ -3,7 +3,7 @@ import pytest
 
 from tmt.runtime import metal_ood as ood
 from tmt.runtime import metal_frontier as frontier, scaled_archs as scaled
-from tmt.runtime import metal_adapter_recall as recall, metal_matrix as matrix
+from tmt.runtime import checkpoint, metal_adapter_recall as recall, metal_matrix as matrix
 from tmt.model.model import Model
 
 
@@ -92,7 +92,8 @@ def test_disjoint_development_and_heldout_byte_names(device):
     assert dev_keys.isdisjoint(heldout_keys)
 
 
-def test_detach_rejects_parameter_and_logit_drift(device):
+@pytest.mark.parametrize('direction', [1, -1])
+def test_detach_rejects_parameter_and_logit_drift(device, direction):
     class Model:
         def __init__(self):
             self.weight = mx.array([1.])
@@ -107,11 +108,11 @@ def test_detach_rejects_parameter_and_logit_drift(device):
     model, reference = Model(), Model()
     rows = [[1]]
     assert ood.assert_detached(model, reference, rows) == 0.0
-    model.weight = mx.array([2.])
+    model.weight = reference.weight + direction
     with pytest.raises(RuntimeError, match='parameters'):
         ood.assert_detached(model, reference, rows)
     model.weight = reference.weight
-    model.logit_offset = 0.01
+    model.logit_offset = direction * 0.01
     with pytest.raises(RuntimeError, match='logits'):
         ood.assert_detached(model, reference, rows)
     model.logit_offset = float('nan')
@@ -148,3 +149,85 @@ def test_contrast_adapter_training_smoke(device):
     assert training['optimized_tokens'] == 256
     assert training['detach_max_abs_logit_difference'] == 0.0
     assert result['stress']['never_seen']['total'] >= 12
+
+
+@pytest.mark.parametrize('seed', recall.DEV_SEEDS + recall.HELDOUT_SEEDS)
+def test_stress_byte_ranges_are_absent_from_training_corpus(seed):
+    corpus = scaled.make_corpus(seed)
+    documents = corpus.base + corpus.shift + corpus.control
+    training_bytes = {byte for row in documents for byte in row}
+    assert training_bytes
+    assert training_bytes.isdisjoint(range(128, 144))
+    assert training_bytes.isdisjoint(range(144, 160))
+    assert max(training_bytes) < 128
+
+
+def test_router_threshold_and_nonorthogonal_background():
+    with mx.stream(mx.cpu):
+        router = ood.OODRouter.__new__(ood.OODRouter)
+        router.slots = 1
+        router.threshold = 0.96
+        router.prototypes = mx.array([[1., 0., 0.]])
+        router.assignments = mx.array([0])
+        router.negatives = mx.array([[.96, .28, 0.]])
+        vectors = mx.array([
+            [.96, -.28, 0.],      # Exactly at threshold, weaker background.
+            [.959, -.2834, 0.],   # Below threshold, weaker background.
+            [.96, .28, 0.],       # At threshold, stronger background.
+        ])
+        router.embed = lambda rows: vectors
+        assert router.gates(range(len(vectors))).tolist() == [[1.], [0.], [0.]]
+
+        # Both normalized references have exactly the same score for this query.
+        router.prototypes = mx.array([[.96, .28, 0.]])
+        router.negatives = mx.array([[.96, 0., .28]])
+        vectors = mx.array([[1., 0., 0.]])
+        assert router.gates([0]).tolist() == [[0.]]
+
+
+@pytest.mark.parametrize('active', [True, False])
+def test_contrast_training_normalizes_fact_weight(monkeypatch, active):
+    class Router:
+        slots = 1
+
+        def gates(self, rows):
+            return mx.full((len(rows), self.slots), float(active))
+
+    with mx.stream(mx.cpu), checkpoint.preserve_seed():
+        checkpoint.seed(11)
+        model = Model(matrix.config('tmt0', 256))
+        router = Router()
+        adapter = recall.Adapter(model, router, 2, 11, 'readout', .003, 0, 'zero',
+                                 fact_weight=32, contrast=True)
+        rows = [list(b'Rave code -> A1.')]
+        targets = [rows[0][1:] + [256]]
+        gates = router.gates(rows)
+        features, base = model.rollout_window(rows, reset=True, fast=False)
+        neutral = [list(b'Rave code -> ?1.')]
+        background, _ = model.rollout_window(neutral, reset=True, fast=False)
+        adapter.readout.up = mx.ones_like(adapter.readout.up) * .01
+        logits = base + adapter.readout(features - background, gates)
+        actual = adapter.forward(rows, gates)
+        assert mx.array_equal(actual, logits).item()
+        if active:
+            assert not mx.array_equal(actual, base + adapter.readout(features, gates)).item()
+        else:
+            assert mx.array_equal(actual, base).item()
+
+        dest = mx.array(targets)[..., None]
+        ce = mx.logsumexp(logits, axis=-1) - mx.take_along_axis(logits, dest, axis=-1)[..., 0]
+        weights = mx.array([1.] * 13 + [32., 1., 1.])
+        expected = ce * weights * (16 / 47)
+        observed = []
+        active_slot_loss = ood.active_slot_loss
+
+        def capture_loss(losses, loss_gates):
+            loss = active_slot_loss(losses, loss_gates)
+            observed.append((losses, loss))
+            return loss
+
+        monkeypatch.setattr(ood, 'active_slot_loss', capture_loss)
+        adapter.train_window(model, rows, targets)
+        [(weighted, scalar)] = observed
+        assert mx.allclose(weighted, expected).item()
+        assert scalar.item() == pytest.approx(mx.mean(expected).item() if active else 0.)
