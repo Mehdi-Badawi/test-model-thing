@@ -1,0 +1,59 @@
+# Upstream TMT GitHub Discussions & Partner Ideas Log (`jrz97619761/test-model-thing`)
+
+> **Last Checked:** `2026-12-01T23:18Z` (`2026-12-01 17:18 CST`) via read-only GitHub GraphQL query on `jrz97619761/test-model-thing`.
+> **Policy:** **Strictly Read-Only Monitoring.** Never post comments, open discussions, open PRs, or push to `upstream` (`jrz97619761/test-model-thing`) without explicit owner approval. All continual-learning and architecture work we developed is unrestricted TMT work and is actively directed to test and advance our partners' ideas across the swarm.
+
+---
+
+## Active Partner-Idea -> Wave 23 Swarm Experiment Mapping
+
+| Upstream Thread | Partner(s) | Core Question / Hypothesis | Swarm Thread & Branch | Environment / Status |
+|---|---|---|---|---|
+| **D#51** | `koda-dernet`, `jrz97619761`, `reyvvon` | Does `SakanaAI/DiffusionBlocks` (`arXiv:2506.14202`) + DiLoCo work on **non-transformer** architectures without inter-block backprop? | `VPS-W23-CODEX-DIFFUSION-BLOCKS-NON-TRANSFORMER` (`feat/diffusion-blocks-recurrent-tmt`) | VPS CPU (`gpt-6.2-sol`, `ultrafast`, `full-access`), **RUNNING** |
+| **D#49** | `Goshujinsama`, `jrz97619761` | Does strong local recurrence (`gdn`/Mamba-like) **starve Titans core memory**, and do **CMS-FFN** & **Self-Modifying Titans (SMT)** mitigate it? | `VPS-W23-CODEX-RECURRENCE-STARVATION-SMT-CMS` (`feat/recurrence-starvation-smt-cms`) | VPS CPU (`gpt-6.2-sol`, `ultrafast`, `full-access`), **RUNNING** |
+| **D#52** | `jnh08xx`, `reyvvon`, `jrz97619761` | Multi-seed **made-up function definition recall** over long distractor spans: base model alone vs raw-text index vs hierarchical summary tree vs **internal "Robin" module** at matched retrieval budget. | `MAC-W23-CODEX-MLX-ROBIN-FUNCTION-RECALL` (`feat/mlx-robin-function-recall`) | MacBook Air Metal GPU (`gpt-6.1-terra`, `full-access`), **RUNNING** |
+| **D#41** (+ `D#49`) | `reyvvon`, `jrz97619761`, `Goshujinsama` | Vectorized sparse **"MoE for traces"** (`B=1/16/64` scaling), **output grammar/coherence**, **synthetic code writing/AST validity**, and `CMS-FFN`. | `MAC-W23-CODEX-MLX-MOE-TRACES-COHERENCE` (`feat/mlx-moe-traces-coherence`) | MacBook Air Metal GPU (`gpt-6.1-terra`, `full-access`), **RUNNING** |
+
+---
+
+## All Upstream Discussions Snapshot (`8` Total)
+
+1. **`D#51` [Ideas] (`koda-dernet`, updated `2026-12-01T23:11:23Z`, 3 comments) — *Diffusion Blocks as a training paradigm for decentralized compute.***
+   - `koda-dernet` proposed combining **DiLoCo** (low-communication inner/outer sync, refs: `2311.08105`, `2501.18512`, `2502.12996`, `2407.07852`, `2606.22768`) with **DiffusionBlocks** (`SakanaAI/DiffusionBlocks`, `arXiv:2506.14202v1`, ICLR 2026 — splitting noise ranges across decoupled blocks so there is zero inter-block backprop and lower per-node VRAM).
+   - **`jrz97619761` (`23:11Z`) directly asked:** *"whether DiffusionBlocks would work well with non-transformer-based architectures given it was built on transformers in the original paper. If we don't know the answer to that yet we gotta test it."*
+   - **Action:** Launched `VPS-W23-CODEX-DIFFUSION-BLOCKS-NON-TRANSFORMER` (`feat/diffusion-blocks-recurrent-tmt`) across `tmt0`/`tmt1`/`gdn`/`cms` (`K=2,3` `stop_gradient`, E2E vs DiffusionBlocks vs Greedy Local-CE + 2-peer `int8` DiLoCo) on fresh seeds `(1001..1045)`.
+
+2. **`D#52` [Ideas] (`jnh08xx`, updated `2026-12-01T23:15:04Z`, 2 comments) — *RNN/Model Memory Support.***
+   - `jnh08xx` proposed a dual-model **"Batman & Robin"** hierarchical summary tree external memory.
+   - `reyvvon` (`21:23Z`) referenced RAPTOR / Engram / TMT Issue #3 and proposed an exact multi-seed benchmark: recall made-up function definitions after increasingly long distractor spans, comparing **model alone**, **simple raw-text index**, and **hierarchical summary tree** at the **same retrieval budget**.
+   - **`jrz97619761` (`23:15Z`) replied:** preferred an **internal "Robin" module inside the Batman model** rather than two separate models.
+   - **Action:** Launched `MAC-W23-CODEX-MLX-ROBIN-FUNCTION-RECALL` (`feat/mlx-robin-function-recall`) implementing `reyvvon`'s exact function-recall benchmark comparing all 4 families at matched byte/compute budgets on seeds `(1101..1145)`.
+
+3. **`D#41` [General] (`jrz97619761`, updated `2026-12-01T23:16:54Z`, 1 top thread / 10 replies) — *Model output megathread.***
+   - `reyvvon` scaled a `17.3M` (`dim=1024, 8L, spread=32, BPE=4353`) `tmt0`, reported **`38x` batching speedup at `B=64`**, proposed **`"MoE for traces"`** (dispatch/scatter/all-gather across traces), and observed grammar/coherence limits even on deduped Kaggle text.
+   - **`jrz97619761` (`13:32Z`, `13:56Z`, `23:16Z`) stated:** *"MoE for traces sounds great! Would be cool to test it for myself"*, *"we need to work on output coherence then"*, and *"it would be fun to try getting the model to write code"*.
+   - **Action:** Launched `MAC-W23-CODEX-MLX-MOE-TRACES-COHERENCE` (`feat/mlx-moe-traces-coherence`) evaluating sparse `MoETraceBlock` (`B=1,16,64`, iso-active & iso-total param baselines) + `CMS-FFN` on throughput, coherence metrics, and deterministic Python code-completion AST validity across seeds `(1201..1223)`.
+
+4. **`D#49` [Ideas] (`Goshujinsama`, updated `2026-12-01T07:41:44Z`, 1 comment) — *Lessons Learned.***
+   - `Goshujinsama` (linking `toward-a-cognitive-core`) warned that strong short/medium-range local recurrence (Mamba2 / H-Net) can **starve a Titans core memory system** on NIAH, and recommended investigating **Continuum Memory System (CMS)** as MLP/FFN augmentation and **Self-Modifying Titans (SMT)** (`jrz97619761` replied `07:41Z`).
+   - **Action:** Launched `VPS-W23-CODEX-RECURRENCE-STARVATION-SMT-CMS` (`feat/recurrence-starvation-smt-cms`) measuring `live M - reset M` starvation across `tmt0`/`tmt1`/`gdn`/`cms + Titans` and testing `SMT` + `CMS-FFN` on seeds `(1056..1100)`.
+
+5. **`D#50` [Ideas] (`reyvvon`, updated `2026-12-01T09:30:23Z`, 1 comment) — *Implement CI/CD checks to run.***
+   - Proposed `.github/workflows/ci.yml` covering Python `3.13/3.14` `pytest -q` and wheel packaging smoke test (`tmt --version`, `tmt help`), queued behind `PR#44` (`test-cleanup -> experiments`).
+   - **Next-Wave Alignment:** Keep our tests CPU-safe (with guarded Metal tests) and ensure `commands.md` / CLI packaging remains intact when staging PR drafts.
+
+6. **`D#47` [Ideas] (`doctor112-1`, updated `2026-12-01T07:42:21Z`, 3 comments) — *Decentralized Training.***
+   - `doctor112-1`, `7Sovaren`, and `jrz97619761` discussed heterogeneous layer chaining (4090 vs 4060), inter-node activation compression without precision loss, ZK/PoW spam prevention, and hardware kernel non-determinism vs malicious nodes.
+   - **Existing Work & Backlog:** Complements our `APPROVED` Byzantine DiLoCo `feat/diloco-p2p-proto` (PR Draft `#6`, `3.98x` int8 compression, `0` blowup under corrupt peer via `trimmed_mean` / `coordinate_median`) and opens a future wave for **heterogeneous activation-compressed layer chaining + nondeterminism tolerance**.
+
+7. **`D#45` [Ideas] (`Mehdi-Badawi`, updated `2026-11-30T00:22:03Z`, 1 comment) — *Offering compute and continual-learning evaluation for TMT.***
+   - Collaboration kickoff between `Mehdi-Badawi` and `jrz97619761`.
+
+8. **`D#40` [Announcements] (`jrz97619761`, updated `2026-11-19T11:39:12Z`, 0 comments) — *I'm adding discussions!***
+   - Launch announcement for repository Discussions.
+
+---
+
+## Upstream Open PRs & Relevant Issues Context (`2026-12-01T23:18Z`)
+- **Open PRs:** `PR#44` (`reyvvon`: *Test cleanup*, `test-cleanup -> experiments`, `2026-12-01`), `PR#39` (`jrz97619761`: *Code cleanup before final merge*, `experiments -> main`, `2026-11-30`).
+- **Highlighted Open Issues Alignment:** `I#53` (*Reach out for GPUs*), `I#48` (*Consider prioritizing hybrid recurrent-attention architectures*), `I#15` (*Knowledge graph without overcrowding weights*), `I#10` (*structured eligibility traces, multi-timescale complex recurrence, and bounded associative memory*), `I#9` (*Parallel training processes* — addressed in PR Draft `#3`), `I#8` (*Collaborative p2p training* — PR Draft `#6`), `I#7` (*Attention integration*).
