@@ -1,88 +1,95 @@
-# TMT Swarm Orchestrator Handoff State
+# TMT Swarm Handoff (Wake #17 — `2026-12-01T18:45:00Z`)
 
-- **Updated:** 2026-12-01T18:30:00Z
-- **Wake Count:** 16 *(Consider clean context rotation at ~Wake 20)*
-- **GitHub Fork (`origin`):** `https://github.com/Mehdi-Badawi/test-model-thing.git`
-- **GitHub Upstream (`upstream`, read-only, DO NOT push/PR):** `https://github.com/jrz97619761/test-model-thing.git`
-- **Watchdog Schedule:** `scheduled-task:1a87a24d-dbb9-4719-8699-a7184298a6f7` (`TMT Swarm Continuous Iteration & Codex Sprint Loop`, keep at **15 min** during Codex Sprint; raise to 45–60 min after **`2026-12-01 16:00 PST / 19:00 EST / 18:00 CST`**)
-- **Codex Quota Sprint Deadline:** `2026-12-01 16:00 PST / 19:00 EST / 18:00 CST` (~5h 30m remaining)
+## 1. Repository & Operational Rules
+- **Ops Repo:** `C:\Users\15126\test-model-thing-ops` (`origin` branch `swarm/ops`)
+- **Code Repo:** `C:\Users\15126\test-model-thing` (`origin`: `Mehdi-Badawi/test-model-thing`)
+- **HARD SAFETY RULE:** **NEVER** push, open PRs, or comment on `upstream` (`jrz97619761/test-model-thing`). Push ONLY to fork `origin` (`Mehdi-Badawi/test-model-thing`). All PR drafts in `swarm/pr-drafts/` stay local for owner review.
+- **Watchdog Cron (`scheduled-task:1a87a24d-dbb9-4719-8699-a7184298a6f7`):** Leave untouched at `15 min` until after `2026-12-01 16:00 PST / 19:00 EST / 18:00 CST`.
+- **Host Safety & Provider Options:**
+  - Host L headroom check: `powershell -NoProfile -File C:\Users\15126\test-model-thing-ops\swarm\check_headroom.ps1 -ActiveWorkers <L_active> -MaxWorkers 3` (keep `0` heavy workers on Host L unless needed; currently `4.08 GB` free, `0/3` active).
+  - Host L PowerShell 5.1: ALWAYS use `;` (never `&&`), never bare `python`, never `wsl -e`, and read/write `SWARM-BOARD.jsonl` exclusively with .NET `UTF8` / `UTF8Encoding($false)` (never `Set-Content` or `Out-File`).
+  - Host R WSL1 recipe: `export PATH=/var/tmp/tmt-gated-gxx-74c392b3/bin:$PATH; export MLX_CPU_CACHE_DIR=/var/tmp/tmt-mlx-cache; export TMPDIR=/var/tmp; PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=./src ~/tmt-venv-cpu/bin/pytest -q -p no:cacheprovider` (never `pip install`).
+  - VPS recipe: `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=./src /home/clresearch/tmt-venv-cpu/bin/pytest -q -p no:cacheprovider` (never `python -I`, never `pip install`, never `git push`).
+  - `modelSelection.options`: `codex/gpt-6.2-sol` -> `{"reasoningEffort":"xhigh"|"high"}`; `claudeAgent/claude-sonnet-5-5` -> `{"effort":"high"|"medium"}`; `antigravity/gemini-4-hydrogen` -> `{"thought_level":"medium"}`; `cursor/grok-4.7` -> `{"reasoning_effort":"medium"}`. (`opencode-go` circuit-broken.)
 
-## Key Wake #16 Breakthroughs, Audit Verdicts & Launches
-1. **ONE New `APPROVE` -> 34 Total Staged PR Drafts!**
-   - `feat/three-tier-pareto-recovery` (`fdfdf6c`, freeze `26c5560`): **`APPROVED`** (`VPS-AUDIT-CLAUDE-3TIER-PARETO`, **0 Crit/High**, 2 Med dedup/prior-source confound & `n=7` `0.89 pp` noise on `72/56`, 2 Low seed overlap `44..88` / 3-seed dev variance while fresh seeds `99, 111` confirm identical tradeoff, `148 passed in 55.08s`, rotated-label invariance, `128` updates × `60` runs, bit-equal teachers, `0` table cell mismatches) -> PR Draft `#34`.
-2. **One Final Single-Low Docstring Polish on `feat/scaled-arch-cl-bench` (`0c21adc`):**
-   - `VPS-REAUDIT2-CODEX-SCALED-ARCH` (`217 passed in 168.66s`, **0 Crit / 0 High / 0 Med / 1 Low**, AST identical, `0` control bytes, `0` hygiene hits) flagged only the `sleep_arm` docstring (`src/tmt/runtime/scaled_archs.py:163`) -> `R-W12-FIX-SCALED-ARCH-DOCSTRING` fixing now.
-3. **SIX Wave 10/11 Engineering Results Collected -> ALL Six Dispatched for Cross-Family Audit:**
-   - **Jack Sleep Remediation (`feat/jack-distraction-sleep-eval` @ `0050d2c`, `89 passed in 1000.86s`):** Adversarial stress (`R5` admitted `6,071/6,071` familiar chatter & `0/409` novel fact; novel hit `6/6` via `217` wake exposures) + `R5-Matched` exposure control (`521/525/547` rev records: unchanged `87.50->95.83%`, rev `52.08->37.50%`) -> `VPS-REAUDIT-CLAUDE-JACK-SLEEP`.
-   - **8-Night Rolling LwF Stress (`feat/rolling-lwf-8night-stress` @ `9a2334a`, `153 passed in 863.55s`):** Held-out `(44..88)`: `Rolling Plain LwF` broke at `N5–N6` under revisions (`55.25%` overall vs `91.04%` disjoint; `N8` `65.71%` / `S3–S4` `32.5–37.5%` vs `91.56%` disjoint, `90.00%` latest); `Dual-Anchor Plain LwF` hit `73.75%` vs `Online` `77.86%`; `Full CE/KL` reverted `61.25%` -> `VPS-AUDIT-CLAUDE-ROLLING-8NIGHT` + Wave 12 `R-W12-CODEX-SELECTIVE-LWF-8NIGHT` (conflict-masked selective LwF).
-   - **Compiled Chunked Titans + 4-Night Multi-Session (`feat/titans-compiled-3tier-multisession` @ `a8ed2f3`, `182 passed in 311.76s`):** Honest negative findings (`4.7684e-7` parity, `N2 --resume` `816/816` finite `M=0`, `0.0` untouched prior drift `60/60`, yet compiled CPU `0.66–0.69x` slower on 4-night loop and `Scoped + Rolling-LwF` `45.00%` vs `Scoped KL` `55.00%`) -> `R-AUDIT-GROK-TITANS-CHUNK-MULTI`.
-   - **Scaled `dim=128` TBPTT + Modular Adapter (`feat/modular-tbptt-cl-matrix` @ `70fe692`, `233 passed in 131.90s`):** 5-seed `(11..55)`: `Titans` `23.5%` vs `TMT0` `14.2%` on 16b recall (`4/5` seeds), `TMT0` `52.7%` 6b, `TBPTT(K=8)` `50.6%` 2-item (`+1.41 pp`), `Adapter` detach exact `0.0` forgetting across all 5 seeds (`56.25%` attached updated) -> `R-AUDIT-GEMINI-MODULAR-TBPTT`.
-   - **Scaled `dim=128` 5-Arch LwF Matrix (`feat/scaled-lwf-arch-matrix` @ `f324053`, VPS local, `223 passed in 294.18s`):** Wave 9 LwF/Hybrid generalized **ONLY to `Titans`** at `dim=128`; outside `Titans`, Plain LwF unchanged recall trailed `CE Replay` by `17.50–30.00 pp`, and anchor weights take `~400 kB` vs `1,024 B` raw CE docs -> `VPS-AUDIT-CLAUDE-SCALED-LWF` (`existing_worktree`).
-   - **Mini-TemporalWiki (`T0->T1->T2`) BPE Benchmark (`feat/temporal-wiki-bpe-bench` @ `3279c83`, freeze `2969700`, VPS local, `130 passed in 99.32s`):** Real `BPETokenizer` benchmark (`15,516/680/680` steps, `148,240 B` 10% cap): held-out `T2` `Full Sleep KL` `65.00%/15.00%`, `CE` `62.50%/12.50%`, `Plain LwF` `52.50%/23.75%`, `Online` `48.75%/32.50%` (`49.38%` current > obsolete) -> `VPS-AUDIT-CLAUDE-TEMPORAL-WIKI` (`existing_worktree`).
+## 2. Linked Environments (`t3_environment_links`)
+- **Host L:** `f15dd948-e46f-4ee0-9913-2ea337974780` | project `mcp:f05ca3ce-542f-4774-ba10-6ae362852b6e` | `0/3` active (`4.08 GB` free RAM)
+- **Host R:** `b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7` | project `mcp:cc82f554-d95b-4219-80af-a4d340f520d4` | `6/6` active
+- **VPS:** `f0a6662e-c1c4-40e0-a011-9cfe95483785` | project `mcp:d560c410-d7f7-4fad-905f-d4d00ade3fb5` | `6/6` active
+- **MacBook:** Still not listed in `t3_environment_links` (never re-call `t3_environment_link`).
 
-## Linked Environments, Provider Circuit-Breakers & Runtime Notes
-| Host | Environment ID | Project ID | Root Path | Status |
-|---|---|---|---|---|
-| **Host L (`DESKTOP-L0RSDJV`)** | `f15dd948-e46f-4ee0-9913-2ea337974780` | `mcp:f05ca3ce-542f-4774-ba10-6ae362852b6e` | `C:\Users\15126\test-model-thing` (`swarm/ops` in `C:\Users\15126\test-model-thing-ops`) | `4.33 GB` free (`GATE: OK`, `0/3` heavy active; keep clear of `wsl -e` and bare `python` on Host L) |
-| **Host R (`DESKTOP-RQ4U46R`)** | `b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7` | `mcp:cc82f554-d95b-4219-80af-a4d340f520d4` | `D:\cl-work\test-model-thing` | `opencode-go` **CIRCUIT-BROKEN**; `6/6` active; WSL1 uses `~/tmt-venv-cpu` + `/var/tmp/tmt-gated-gxx-74c392b3/bin` (`g++`) + `/var/tmp/tmt-mlx-cache`; NEVER `pip install` inside WSL1 |
-| **VPS (`srv1910071`)** | `f0a6662e-c1c4-40e0-a011-9cfe95483785` | `mcp:d560c410-d7f7-4fad-905f-d4d00ade3fb5` | `/home/clresearch/test-model-thing` | `6/6` active; `codex` & `claudeAgent`; `/home/clresearch/tmt-venv-cpu` with `PYTHONPATH=./src`; local branches audited via `existing_worktree` or branched with `startFromOrigin: false` |
-| **MacBook** | Pending owner approval card (NOT yet in `t3_environment_links`; do NOT re-call `t3_environment_link`) | TBD upon link | TBD | Native Apple Silicon MLX target when linked |
+## 3. What Changed in Wake #17
+- **2 New Approved PR Drafts Staged (`#35` & `#36`):**
+  - **[PR Draft #35](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/35-scaled-lwf-arch-matrix.md)** (`feat/scaled-lwf-arch-matrix` @ `f3240537eeaf27be435511833585cc40a00f3dbd`, VPS local pending push/sync): **`APPROVE`** via `VPS-AUDIT-CLAUDE-SCALED-LWF` (`223 passed in 263.89s`, `0` Crit/High, `2` Med `M1`/`M2` + `5` Low). Includes explicit disclosures that Titans `Plain LwF` (`66.25%`) trailed `Titans Online` (`72.50%`, `100%` unchanged) and that `56,100 B` Hybrid (`9.9609%` of Sleep KL payload) is `~55x` raw `CE Replay` (`1,024 B`, `~450x` with `398–405 kB` anchor weights).
+  - **[PR Draft #36](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/36-jack-distraction-sleep-eval.md)** (`origin/feat/jack-distraction-sleep-eval` @ `0050d2c4ac9c440080891998e0ef59f02a502bbc`): **`APPROVE`** via `VPS-REAUDIT-CLAUDE-JACK-SLEEP` (`89 passed in 312.22s`, **`0` Crit / `0` High / `0` Med** / `5` Low). Closed `H1` familiar-prompt scope + stress (`6,071/6,071` familiar chatter, `0/409` novel fact), `M2` cross-build variance, `M3` `R5-Matched` (`521/525/547` rev records, `+8.33 / -14.58 pp`), and `L5` CLI docs.
+- **2 Remediations Pushed & Queued for Re-Audit:**
+  - `R-W12-FIX-SCALED-ARCH-DOCSTRING` pushed **`06b71d1`** to `origin/feat/scaled-arch-cl-bench` (`217 passed in 117.39s`, `0` control bytes, AST identical outside `sleep_arm` docstring) -> `R-REAUDIT3-CODEX-SCALED-ARCH` running on Host R.
+  - `R-W11-FIX-JACK-WAKE-GATE` pushed **`b7a36ea`** to `origin/feat/jack-distraction-wake-gate` (`95 passed in 397.45s`, `0` forbidden strings, `R7_ungated_backfill` `25,920` steps & `1,386/1,494` counts closing `H1`, `H2`, `M3–M5`) -> `VPS-REAUDIT-CLAUDE-JACK-WAKE-GATE` running on VPS.
+- **3 Completed Sprints Audited in Wake #17:**
+  - `R-W10-CODEX-JACK-HARD-GATE` pushed **`14bfdaa`** (freeze `466f89f`, `98 passed`): Hard held-out `10x` `(44, 55, 66)` **`R8` `96.67%` unch / `66.67%` fam rev / `100.00%` novel fact / `98.98%` fam chatter rej / `98.58%` novel chatter rej / `0.9689` IFR** vs `R7` `64.17 / 54.17 / 0.00 / 0.00 / 100.00 / 0.7271`; honest regressions on Standard Held-Out `10x` (`41.60%` chatter rej vs `R7` `100%`), Hard Held-Out `5x` fam rev (`29.17%`), and Hard Dev `10x` novel (`91.67%`). Audited by `VPS-AUDIT-CLAUDE-JACK-HARD-GATE` while `R-W12-CODEX-R9-UNIFIED-GATE` builds unified `R9`.
+  - `VPS-W11-CODEX-SELF-LOCALIZED-SLEEP` (`47083fa`, freeze `a635646`, `126 passed`, VPS local): all `3` label-free arms hit `100%` localization prec/rec & `0.0` drift across `120` held-out records `(44..88)`, matching oracle (`80.31 / 73.21%` N4, `S3` rev `5 -> 42.5%`). Audited by `VPS-AUDIT-CLAUDE-SELF-LOCALIZED`.
+  - `VPS-W11-CODEX-3TIER-JOINT-LWF` (`c4ace72`, freeze `6a16674`, `168 passed`, VPS local): honest 1-night 7-seed negative (`Joint zero 57.14/85.71`, `hybrid 41.96/92.86`, `staged 41.07/91.07`) + 2-night held-out `(44..66)` win (`Joint hybrid 0/48` Night-2 rare writes & `4.17 -> 100%` rev vs `8/48`). Audited by `VPS-AUDIT-CLAUDE-3TIER-JOINT`.
+- **1 Resumed Audit & 2 Wave 12 Sprints Launched:**
+  - Resumed `R-AUDIT-GEMINI-MODULAR-TBPTT` (`70fe692`) on Host R.
+  - Launched `R-W12-CODEX-R9-UNIFIED-GATE` (`feat/jack-r9-unified-gate`) and `R-W12-CODEX-TEMPORAL-WIKI-ARCH-128` (`feat/temporal-wiki-arch-dim128`) on Host R.
 
-## Approved Upstream PR Drafts Staged (34 Staged — DO NOT Open Upstream Without Owner Approval)
-1. [swarm/pr-drafts/01-batched-training.md](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/01-batched-training.md) — `feat/batched-training` (`da6a211`) — **`APPROVE`** (`claude-sonnet-5-5`, 97 CPU / 63 GPU).
-2. [swarm/pr-drafts/02-sleep-consolidation.md](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/02-sleep-consolidation.md) — `feat/sleep-consolidation` (`53e7c53`) — **`APPROVE`** (`gemini-4-hydrogen`, 82/82).
-3. [swarm/pr-drafts/03-parallel-sweep-runtime.md](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/03-parallel-sweep-runtime.md) — `feat/parallel-sweep-runtime` (`add8f3b`, Issue `#9`) — **`APPROVE`** (`gemini-4-hydrogen`, 0 findings, 80/80).
-4. [swarm/pr-drafts/04-cl-forgetting-benchmark.md](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/04-cl-forgetting-benchmark.md) — `feat/cl-forgetting-benchmark` (`a16a474`) — **`APPROVE`** (`claude-sonnet-5-5`, 94 CPU + 6 GPU).
-5. [swarm/pr-drafts/05-tbptt-and-recall-probes.md](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/05-tbptt-and-recall-probes.md) — `feat/tbptt-and-recall-probes` (`3f8ada6`, local commit) — **`APPROVE`** (`claude-sonnet-5-5`, 85/85).
-6. [swarm/pr-drafts/06-diloco-p2p-proto.md](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/06-diloco-p2p-proto.md) — `feat/diloco-p2p-proto` (`ead8e60`, local commit) — **`APPROVE`** (`claude-sonnet-5-5`, 0 findings, 106/106).
-7. [swarm/pr-drafts/07-modular-adapter-cl.md](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/07-modular-adapter-cl.md) — `feat/modular-adapter-cl` (`ee9a6f5`, local commit) — **`APPROVE`** (`claude-sonnet-5-5`, 0 findings, 84/84).
-8. [swarm/pr-drafts/08-bpe-merge-perf.md](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/08-bpe-merge-perf.md) — `feat/bpe-merge-perf` (`795b2d2`, local commit; superseded by #24) — **`APPROVE`** (`claude-sonnet-5-5`, 86/86).
-9. [swarm/pr-drafts/09-gated-trace-block.md](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/09-gated-trace-block.md) — `feat/gated-trace-block` (`b2ec8ad`) — **`APPROVE`** (`claude-sonnet-5-5`, 0 Crit/High/Med, 84/84).
-10. [swarm/pr-drafts/10-sleep-consolidation-v2.md](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/10-sleep-consolidation-v2.md) — `feat/sleep-consolidation-v2` (`02bc35c`, supersedes #2) — **`APPROVE`** (`gemini-4-hydrogen`, 0 findings, 93/93).
-11. [swarm/pr-drafts/11-linux-cuda-install.md](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/11-linux-cuda-install.md) — `feat/linux-cuda-install` (`b6daf29`) — **`APPROVE`** (`cursor/grok-4.7`, 0 findings, 95/95).
-12. [swarm/pr-drafts/12-titans-ttt-block.md](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/12-titans-ttt-block.md) — `feat/titans-ttt-block` (`290d3fb`) — **`APPROVE`** (`claude-sonnet-5-5`, 0 Crit/High/Med, 87/87).
-13. [swarm/pr-drafts/13-streaming-bytefiles.md](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/13-streaming-bytefiles.md) — `feat/streaming-bytefiles` (`eba00bf`, local commit) — **`APPROVE`** (`claude-sonnet-5-5`, 97/97).
-14. [swarm/pr-drafts/14-cl-integrated-matrix.md](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/14-cl-integrated-matrix.md) — `feat/cl-integrated-matrix` (`fb04d6b`) — **`APPROVE`** (`claude-sonnet-5-5`, 146/146).
-15. [swarm/pr-drafts/15-multisession-sleep-cl.md](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/15-multisession-sleep-cl.md) — `feat/multisession-sleep-cl` (`ab5e16b`) — **`APPROVE`** (`gemini-4-hydrogen`, 106/106).
-16. [swarm/pr-drafts/16-three-tier-memory-bridge.md](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/16-three-tier-memory-bridge.md) — `feat/three-tier-memory-bridge` (`bf0060e`) — **`APPROVE`** (`claude-sonnet-5-5`, 115/115).
-17. [swarm/pr-drafts/17-batched-vectorized-trace.md](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/17-batched-vectorized-trace.md) — `feat/batched-vectorized-trace` (`5ab99a2`, local commit stacked on `da6a211`) — **`APPROVE`** (`claude-sonnet-5-5`, 119/119, 32/32 bit-exact).
-18. [swarm/pr-drafts/18-jack-distraction-benchmark.md](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/18-jack-distraction-benchmark.md) — `feat/jack-distraction-benchmark` (`5930b57`) — **`APPROVE`** (`claude-sonnet-5-5`, 84/84).
-19. [swarm/pr-drafts/19-sleep-dreaming-diverse.md](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/19-sleep-dreaming-diverse.md) — `feat/sleep-dreaming-diverse` (`fb91c27`, local commit) — **`APPROVE`** (`claude-sonnet-5-5`, 0 Crit/High/Med, 114/114).
-20. [swarm/pr-drafts/20-streaming-portable-sig.md](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/20-streaming-portable-sig.md) — `feat/streaming-portable-sig` (`bb2ebb5`, local commit) — **`APPROVE`** (`claude-sonnet-5-5`, 0 Crit/High/Med, 113/113).
-21. [swarm/pr-drafts/21-gdn-cms-block.md](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/21-gdn-cms-block.md) — `feat/gdn-cms-block` (`62e0a46`) — **`APPROVE`** (`codex/gpt-6.2-sol`, **0 Crit/High/Med/Low**, 107/107).
-22. [swarm/pr-drafts/22-titans-episodic-meta.md](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/22-titans-episodic-meta.md) — `feat/titans-episodic-meta` (`9ca1ced`) — **`APPROVE`** (`claude-sonnet-5-5`, 106/106, `77.41%` / `+53.71 pp` 32-tok recall).
-23. [swarm/pr-drafts/23-three-tier-learnability-gate.md](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/23-three-tier-learnability-gate.md) — `feat/three-tier-learnability-gate` (`1f253ad`, extends #16) — **`APPROVE`** (`claude-sonnet-5-5`, 128/128, 6-seed held-out confirmed).
-24. [swarm/pr-drafts/24-bpe-largevocab-opt.md](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/24-bpe-largevocab-opt.md) — `feat/bpe-largevocab-opt` (`16363cd`, local commit; supersedes #8) — **`APPROVE`** (`claude-sonnet-5-5`, 0 Crit/High, 1 Med M1, 94/94).
-25. [swarm/pr-drafts/25-multisession-recency-balanced.md](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/25-multisession-recency-balanced.md) — `feat/multisession-recency-balanced` (`98217f2`, stacked on `ecd470b`) — **`APPROVE`** (`claude-sonnet-5-5`, 0 Crit/High/Med, 127/127, 1,044 resume tensors exact).
-26. [swarm/pr-drafts/26-titans-chunked-compiled.md](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/26-titans-chunked-compiled.md) — `feat/titans-chunked-compiled` (`5453297`, stacked on `9ca1ced`) — **`APPROVE`** (`claude-sonnet-5-5`, 0 Crit/High/Med, 163/163, `<=9.54e-7` parity).
-27. [swarm/pr-drafts/27-buffer-free-lwf-ewc-sleep.md](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/27-buffer-free-lwf-ewc-sleep.md) — `feat/buffer-free-lwf-ewc-sleep` (`ff012d9`, stacked on `02bc35c`) — **`APPROVE`** (`claude-sonnet-5-5`, 0 Crit/High, 2 Med, 115/115, exact 5-seed reproduction).
-28. [swarm/pr-drafts/28-checkpoint-finite-all.md](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/28-checkpoint-finite-all.md) — `feat/checkpoint-finite-all` (`c0e8404`, local commit stacked on `9ca1ced`) — **`APPROVE`** (`claude-sonnet-5-5`, 0 Crit/High/Med, 214/214, `774/774` poison probes atomic).
-29. [swarm/pr-drafts/29-meta-titans-3tier-sleep.md](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/29-meta-titans-3tier-sleep.md) — `feat/meta-titans-3tier-sleep` (`a21212e`, stacked on `9ca1ced`, squash before PR open) — **`APPROVE`** (`claude-sonnet-5-5`, 0 Crit/High, 4 Med, 115/115).
-30. [swarm/pr-drafts/30-three-tier-heldout-validation.md](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/30-three-tier-heldout-validation.md) — `feat/three-tier-heldout-validation` (`091ac29`, stacked on `1f253ad`) — **`APPROVE`** (`gemini-4-hydrogen`, 0 Crit/High/Med, 135/135).
-31. [swarm/pr-drafts/31-lwf-sleep-pareto.md](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/31-lwf-sleep-pareto.md) — `feat/lwf-sleep-pareto` (`1371a3d`, stacked on `ff012d9`) — **`APPROVE`** (`claude-sonnet-5-5`, 0 Crit/High, 3 Med doc/repro/backend notes, 126/126).
-32. [swarm/pr-drafts/32-cl-regularization-baselines.md](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/32-cl-regularization-baselines.md) — `feat/cl-regularization-baselines` (`1d9cf76`, local commit) — **`APPROVE`** (`claude-sonnet-5-5`, 0 Crit/High, 1 Med minor `commands.md:73`, 162/162).
-33. [swarm/pr-drafts/33-meta-titans-multisession.md](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/33-meta-titans-multisession.md) — `feat/meta-titans-multisession` (`9ed8bc6`, stacked on `a21212e`) — **`APPROVE`** (`claude-sonnet-5-5`, 0 Crit/High, 1 Med M1 platform float, 4 Low `L1` oracle scope, 119/119).
-34. [swarm/pr-drafts/34-three-tier-pareto-recovery.md](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/34-three-tier-pareto-recovery.md) — `feat/three-tier-pareto-recovery` (`fdfdf6c`, freeze `26c5560`, stacked on `091ac29`) — **`APPROVE`** (`claude-sonnet-5-5`, 0 Crit/High, 2 Med confound/n=7 noise, 2 Low, 148/148).
+## 4. Staged PR Drafts (`36` Total — DO NOT Open on `upstream` Without Owner Approval)
+1. `01-batched-training.md` (`feat/batched-training`)
+2. `02-sleep-consolidation.md` (`feat/sleep-consolidation`)
+3. `03-parallel-sweep-runtime.md` (`feat/parallel-sweep-runtime`)
+4. `04-cl-forgetting-benchmark.md` (`feat/cl-forgetting-benchmark`)
+5. `05-tbptt-and-recall-probes.md` (`feat/tbptt-and-recall-probes`, local commit pending push/sync)
+6. `06-diloco-p2p-proto.md` (`feat/diloco-p2p-proto`, local commit pending push/sync)
+7. `07-modular-adapter-cl.md` (`feat/modular-adapter-cl`, local commit pending push/sync)
+8. `08-bpe-merge-perf.md` (`feat/bpe-merge-perf`, local commit pending push/sync)
+9. `09-gated-trace-block.md` (`feat/gated-trace-block`)
+10. `10-sleep-consolidation-v2.md` (`feat/sleep-consolidation-v2`)
+11. `11-linux-cuda-install.md` (`feat/linux-cuda-install`)
+12. `12-titans-ttt-block.md` (`feat/titans-ttt-block`)
+13. `13-streaming-bytefiles.md` (`feat/streaming-bytefiles`, local commit pending push/sync)
+14. `14-cl-integrated-matrix.md` (`feat/cl-integrated-matrix`)
+15. `15-multisession-sleep-cl.md` (`feat/multisession-sleep-cl`)
+16. `16-three-tier-memory-bridge.md` (`feat/three-tier-memory-bridge`)
+17. `17-batched-vectorized-trace.md` (`feat/batched-vectorized-trace`, local commit pending push/sync)
+18. `18-jack-distraction-benchmark.md` (`feat/jack-distraction-benchmark`)
+19. `19-sleep-dreaming-diverse.md` (`feat/sleep-dreaming-diverse`, local commit pending push/sync)
+20. `20-streaming-portable-sig.md` (`feat/streaming-portable-sig`, local commit pending push/sync)
+21. `21-gdn-cms-block.md` (`feat/gdn-cms-block`)
+22. `22-titans-episodic-meta.md` (`feat/titans-episodic-meta`)
+23. `23-three-tier-learnability-gate.md` (`feat/three-tier-learnability-gate`)
+24. `24-bpe-largevocab-opt.md` (`feat/bpe-largevocab-opt`, local commit pending push/sync)
+25. `25-multisession-recency-balanced.md` (`feat/multisession-recency-balanced`)
+26. `26-titans-chunked-compiled.md` (`feat/titans-chunked-compiled`)
+27. `27-buffer-free-lwf-ewc-sleep.md` (`feat/buffer-free-lwf-ewc-sleep`)
+28. `28-checkpoint-finite-all.md` (`feat/checkpoint-finite-all`, local commit pending push/sync)
+29. `29-meta-titans-3tier-sleep.md` (`feat/meta-titans-3tier-sleep`)
+30. `30-three-tier-heldout-validation.md` (`feat/three-tier-heldout-validation`)
+31. `31-lwf-sleep-pareto.md` (`feat/lwf-sleep-pareto`)
+32. `32-cl-regularization-baselines.md` (`feat/cl-regularization-baselines`, local commit pending push/sync)
+33. `33-meta-titans-multisession.md` (`feat/meta-titans-multisession`)
+34. `34-three-tier-pareto-recovery.md` (`feat/three-tier-pareto-recovery`)
+35. [`35-scaled-lwf-arch-matrix.md`](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/35-scaled-lwf-arch-matrix.md) (`feat/scaled-lwf-arch-matrix` @ `f324053`, VPS local pending push/sync)
+36. [`36-jack-distraction-sleep-eval.md`](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/36-jack-distraction-sleep-eval.md) (`feat/jack-distraction-sleep-eval` @ `0050d2c`)
 
-## Live Parallel Workers & Audits (12 Active Across Host R + VPS; 0 Heavy on Host L)
-### Host R (`6/6` Active)
-- [R-W10-CODEX-JACK-HARD-GATE: Adversarial Familiar-Entity Chatter & Novel-Entity Fact Gating (Recurrence + Learnability vs Surprisal)](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:7779d302-0066-48b1-b453-028329d08848) (`feat/jack-adversarial-importance-gate`, `codex/gpt-6.2-sol xhigh`)
-- [R-W11-FIX-JACK-WAKE-GATE: Remediate Claude Audit Findings (H1, H2 Exposure Control, M3–M5) on feat/jack-distraction-wake-gate](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:cdec6f58-4da9-4a6a-89cf-5e6b7c039a8c) (`fix/jack-wake-gate-audit` -> `origin/feat/jack-distraction-wake-gate`, `codex/gpt-6.2-sol high`)
-- [R-AUDIT-GEMINI-MODULAR-TBPTT: Cross-Family Audit of origin/feat/modular-tbptt-cl-matrix (70fe692)](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:0860f558-d99a-4541-98dd-bcbce6f35162) (`antigravity/gemini-4-hydrogen medium`)
-- [R-AUDIT-GROK-TITANS-CHUNK-MULTI: Cross-Family Audit of origin/feat/titans-compiled-3tier-multisession (a8ed2f3)](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:82526d3a-eb76-4a57-99c1-4ca59cfb3de1) (`cursor/grok-4.7 medium`)
-- [R-W12-FIX-SCALED-ARCH-DOCSTRING: Fix Single Remaining Low Docstring Finding on feat/scaled-arch-cl-bench (0c21adc)](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:f504d8a5-9baf-4570-bc5b-9ac388af6cce) (`fix/scaled-arch-docstring` -> `origin/feat/scaled-arch-cl-bench`, `claude-sonnet-5-5 medium`)
-- [R-W12-CODEX-SELECTIVE-LWF-8NIGHT: Conflict-Masked Selective Buffer-Free LwF to Fix N5-N6 Revision Collapse Over 8 Nights](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:65d6ba16-54b8-432b-bafd-c9b8caa8c57b) (`feat/selective-lwf-8night-revisions`, `codex/gpt-6.2-sol xhigh`)
+## 5. Active 12/12 Cluster Roster
+### Host R (`6/6` slots)
+1. [R-AUDIT-GEMINI-MODULAR-TBPTT: Cross-Family Audit of origin/feat/modular-tbptt-cl-matrix (70fe692)](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:0860f558-d99a-4541-98dd-bcbce6f35162) *(resumed)*
+2. [R-AUDIT-GROK-TITANS-CHUNK-MULTI: Cross-Family Audit of origin/feat/titans-compiled-3tier-multisession (a8ed2f3)](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:82526d3a-eb76-4a57-99c1-4ca59cfb3de1)
+3. [R-W12-CODEX-SELECTIVE-LWF-8NIGHT: Conflict-Masked Selective Buffer-Free LwF to Fix N5-N6 Revision Collapse Over 8 Nights](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:65d6ba16-54b8-432b-bafd-c9b8caa8c57b)
+4. [R-REAUDIT3-CODEX-SCALED-ARCH: Final Re-Audit of origin/feat/scaled-arch-cl-bench (06b71d1)](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:401614d1-533e-452b-8ad5-5323f174ef78)
+5. [R-W12-CODEX-R9-UNIFIED-GATE: Label-Free R9 Gate Unifying Standard, Hard Adversarial & Mixed Regimes](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:468a94d9-287b-4a92-98de-856f34c7cd11)
+6. [R-W12-CODEX-TEMPORAL-WIKI-ARCH-128: Natural-Language BPE Mini-TemporalWiki 5-Arch + Modular Adapter Comparison](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:ecc3a5da-5282-45e4-b504-65921c0eff5e)
 
-### VPS (`6/6` Active)
-- [VPS-W11-CODEX-3TIER-JOINT-LWF: Joint-Step LwF & 10%-Buffer Hybrid Tier-3 Sleep Against the 3-Tier Pareto Wall (7 Held-Out Seeds + 2-Night Stress)](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:6113c0aa-fba9-4fba-b547-e35cc9912b31) (`feat/three-tier-joint-lwf-pareto`, `codex/gpt-6.2-sol xhigh`)
-- [VPS-W11-CODEX-SELF-LOCALIZED-SLEEP: Label-Free Self-Localized Tier-2->3 Meta-Titans Sleep Plasticity (Closing Oracle-Scope L1 Across 4 Nights & Held-Out Seeds)](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:c8a1227a-f096-469c-89eb-c967179b4c82) (`feat/self-localized-titans-sleep`, `codex/gpt-6.2-sol xhigh`)
-- [VPS-AUDIT-CLAUDE-SCALED-LWF: Cross-Family Audit of feat/scaled-lwf-arch-matrix (f324053)](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:158a03b4-998a-4b56-8005-11441690ae33) (`claude-sonnet-5-5 high`, `existing_worktree`)
-- [VPS-AUDIT-CLAUDE-TEMPORAL-WIKI: Cross-Family Audit of feat/temporal-wiki-bpe-bench (3279c83)](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:5918a5a4-1bf6-48b9-b0b7-8a7891f1757b) (`claude-sonnet-5-5 high`, `existing_worktree`)
-- [VPS-REAUDIT-CLAUDE-JACK-SLEEP: Non-Author Re-Audit of origin/feat/jack-distraction-sleep-eval (0050d2c)](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:78044288-3460-4eb0-822e-97dc1d742eb4) (`claude-sonnet-5-5 high`)
-- [VPS-AUDIT-CLAUDE-ROLLING-8NIGHT: Cross-Family Audit of origin/feat/rolling-lwf-8night-stress (9a2334a)](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:fdf8a1cf-1e61-4e6a-84ff-1517ce655d1b) (`claude-sonnet-5-5 high`)
+### VPS (`6/6` slots)
+1. [VPS-AUDIT-CLAUDE-TEMPORAL-WIKI: Cross-Family Audit of feat/temporal-wiki-bpe-bench (3279c83)](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:5918a5a4-1bf6-48b9-b0b7-8a7891f1757b)
+2. [VPS-AUDIT-CLAUDE-ROLLING-8NIGHT: Cross-Family Audit of origin/feat/rolling-lwf-8night-stress (9a2334a)](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:fdf8a1cf-1e61-4e6a-84ff-1517ce655d1b)
+3. [VPS-AUDIT-CLAUDE-SELF-LOCALIZED: Cross-Family Audit of feat/self-localized-titans-sleep (47083fa)](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:b2573c31-55bb-402d-b9d6-69e11abd1342)
+4. [VPS-AUDIT-CLAUDE-3TIER-JOINT: Cross-Family Audit of feat/three-tier-joint-lwf-pareto (c4ace72)](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:43c9b621-a79f-45ef-9b12-a27de803988a)
+5. [VPS-AUDIT-CLAUDE-JACK-HARD-GATE: Cross-Family Audit of origin/feat/jack-adversarial-importance-gate (14bfdaa)](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:35687052-5037-45da-9cee-dcd34708331f)
+6. [VPS-REAUDIT-CLAUDE-JACK-WAKE-GATE: Re-Audit of origin/feat/jack-distraction-wake-gate (b7a36ea)](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:c0076b3e-bc26-4c25-8233-1390ac92fc72)
 
-## Immediate Wake #17 Priorities
-1. Collect all completed cross-family audits (`VPS-AUDIT-CLAUDE-SCALED-LWF`, `VPS-AUDIT-CLAUDE-TEMPORAL-WIKI`, `VPS-REAUDIT-CLAUDE-JACK-SLEEP`, `VPS-AUDIT-CLAUDE-ROLLING-8NIGHT`, `R-AUDIT-GEMINI-MODULAR-TBPTT`, `R-AUDIT-GROK-TITANS-CHUNK-MULTI`) -> stage PR drafts `#35–#40` upon `APPROVE` or launch immediate remediations!
-2. Collect `R-W12-FIX-SCALED-ARCH-DOCSTRING` -> dispatch quick final Codex re-audit (`APPROVE` PR Draft `#35+`).
-3. Collect Wave 10/11/12 Codex sprints (`R-W10-CODEX-JACK-HARD-GATE`, `R-W11-FIX-JACK-WAKE-GATE`, `VPS-W11-CODEX-3TIER-JOINT-LWF`, `VPS-W11-CODEX-SELF-LOCALIZED-SLEEP`, `R-W12-CODEX-SELECTIVE-LWF-8NIGHT`) -> dispatch cross-family audits and saturate open slots with Wave 13 Codex `xhigh` packages (e.g., BPE TemporalWiki scaled to `dim=128` across `tmt0`/`tmt1`/`titans`/`gdn`/`cms`, or Titans-targeted continual learning)!
-4. Check `t3_environment_links` for MacBook connectivity; keep 15-min watchdog until after **`2026-12-01 16:00 PST / 19:00 EST / 18:00 CST`**.
+## 6. Wake #18 Priorities
+1. Harvest all completed audits/re-audits from Host R (`R-AUDIT-GEMINI-MODULAR-TBPTT`, `R-AUDIT-GROK-TITANS-CHUNK-MULTI`, `R-REAUDIT3-CODEX-SCALED-ARCH`) and VPS (`TEMPORAL-WIKI`, `ROLLING-8NIGHT`, `SELF-LOCALIZED`, `3TIER-JOINT`, `JACK-HARD-GATE`, `JACK-WAKE-GATE`); stage PR drafts for any `APPROVE`s and immediately remediate any `CHANGES_REQUESTED`.
+2. When `R-W12-CODEX-SELECTIVE-LWF-8NIGHT`, `R-W12-CODEX-R9-UNIFIED-GATE`, or `R-W12-CODEX-TEMPORAL-WIKI-ARCH-128` finishes on Host R, dispatch cross-family `claudeAgent/claude-sonnet-5-5` audits on VPS.
+3. For VPS-local `APPROVE`d branches (`feat/scaled-lwf-arch-matrix`, plus any newly approved VPS-local branches), note push-sync readiness if an owner/push-capable worker should mirror them to fork `origin` (keeping `upstream` strictly untouched).
+4. Keep `scheduled-task:1a87a24d-dbb9-4719-8699-a7184298a6f7` untouched until after `2026-12-01 16:00 PST / 19:00 EST / 18:00 CST`.
