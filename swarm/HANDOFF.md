@@ -15,6 +15,7 @@
 
 ## 2. Standing Operating Rules
 - **NEVER** touch `upstream` (`jrz97619761/test-model-thing`). Push/branch only on `origin`.
+- **Full-Access Worker & Subagent Permissions:** Explicitly set `runtimeMode: "full-access"` on every worker launch (`t3_thread_launch` / `create_threads`), delegated task (`delegate_task`), and nested review/audit sub-agent across the authorized fleet. Instruct every launched parent worker to explicitly set `full-access` whenever delegating (a `full-access` device link is separate from a thread's `runtimeMode`). Verify effective `runtimeMode: "full-access"` via `t3_thread_list(includeSubagents=true)` / `t3_thread_read` after launch. If a delegation interface defaults to Supervised or cannot set permissions explicitly, launch a standalone worker supporting explicit `full-access` instead of creating a prompting child. Always reconcile existing workers (`t3_thread_list` + `SWARM-BOARD.jsonl`) before relaunching to avoid duplicates, while preserving all project, publication (`origin`-only / never `upstream`), protected-branch, cost, and primary-Mac constraints.
 - **ALWAYS** use **`gpt-6.2-sol`** or **`gpt-6.2-astra`** (NEVER `6.1` `sol`/`astra`) on Host R / VPS / Host L; use **`gpt-6.1-terra`** on MacBook Air.
 - **`opencode` is circuit-broken** (failed on usage limit). Do NOT spawn `opencode`, `claude-fable-5-2`, or custom Antigravity agents.
 - **Avoid `antigravity/gemini-4-hydrogen` for Host R pytest audits** (`INCOMPLETE` on long pytest); use `claudeAgent/claude-sonnet-5-5` or `cursor/grok-4.7`.
