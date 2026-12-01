@@ -26,25 +26,27 @@ Candidates were evaluated only on dev seeds 11, 22, and 33. The selection criter
 
 The selected router activates fully after a key's first observed adapter update. Dev seed 11 reproduced the parent result of 37.5% unchanged recall with Always-Attached. Both Self-Routed and Detached gave 100.0%.
 
-Freeze commit `c20b1c2c81d3d9350da2cc81ea074f616140bc8d` contains the implementation, benchmark, tests, and dev selection. The held-out CLI requires that full commit SHA at a clean checkout before it constructs any evaluation data. Held-out seeds are 44, 55, 66, 77, and 88.
+Freeze commit `c20b1c2c81d3d9350da2cc81ea074f616140bc8d` contains the implementation, benchmark, tests, and dev selection. The reported held-out run used this exact commit. Before constructing evaluation data, the CLI checks that the supplied SHA equals the clean checkout's HEAD and that the manifest declares the dev seeds. The recorded freeze SHA identifies the commit to use for reproduction. Held-out seeds are 44, 55, 66, 77, and 88.
 
 ## Held-out results
 
-Self-Routed matched Oracle-Routed on all recorded metrics in all 25 seed-by-session evaluations. The detached arm exactly matched the warmup on every partition and margin, with 100.0% unchanged recall and a BPB delta of exactly zero in every evaluation.
+Self-Routed matched Oracle-Routed on all recorded metrics in all 25 seed-by-session evaluations. Each key the oracle marks active has already appeared in the adapter's observed stream by scoring time. With the selected one-observation threshold, the two gates therefore coincide. This comparison checks whether online key support recovers oracle membership on these streams.
 
 Each paired cell gives four-choice recall percent and answer NLL in nats. The shift table averages five seeds. The four-night table averages seed-night results and includes retained probes from nights 2–4.
 
+Recall, answer NLL, and reversal use the same query position across arms. Full-window BPB also reflects where the residual is applied. Always-Attached uses every position, while Self-Routed and Oracle-Routed use a fixed query-position mask along with their per-key gates. Full-window BPB differences between those policies therefore combine position masking and key routing. The BPB delta below is the detachment check against the frozen warmup. Detachment exactly matched every warmup partition and margin, with 100.0% unchanged recall and a BPB delta of exactly zero across both workloads.
+
 ### Dim-128 shift
 
-| Arm | Unchanged BPB delta | Unchanged | New | Updated | Reversal % |
-| --- | --- | --- | --- | --- | --- |
-| Online | 0.633 | 23.8 / 3.362 | 98.8 / 0.233 | 97.5 / 0.309 | 97.5 |
-| 1:1 CE Replay | 0.282 | 100.0 / 0.178 | 93.8 / 0.479 | 62.5 / 0.991 | 62.5 |
-| Wake-to-Sleep (token-matched) | -0.307 | 100.0 / 0.041 | 86.2 / 1.266 | 0.0 / 3.294 | 0.0 |
-| Always-Attached Adapter | 1.016 | 37.5 / 4.964 | 31.2 / 3.319 | 51.2 / 2.847 | 63.7 |
-| Self-Routed Adapter | 0.000 | 100.0 / 0.030 | 31.2 / 3.319 | 51.2 / 2.847 | 63.7 |
-| Oracle-Routed Adapter | 0.000 | 100.0 / 0.030 | 31.2 / 3.319 | 51.2 / 2.847 | 63.7 |
-| Modular Adapter detached | 0.000 | 100.0 / 0.030 | 31.2 / 5.732 | 0.0 / 13.435 | 0.0 |
+| Arm | Unchanged | New | Updated | Reversal % |
+| --- | --- | --- | --- | --- |
+| Online | 23.8 / 3.362 | 98.8 / 0.233 | 97.5 / 0.309 | 97.5 |
+| 1:1 CE Replay | 100.0 / 0.178 | 93.8 / 0.479 | 62.5 / 0.991 | 62.5 |
+| Wake-to-Sleep (token-matched) | 100.0 / 0.041 | 86.2 / 1.266 | 0.0 / 3.294 | 0.0 |
+| Always-Attached Adapter | 37.5 / 4.964 | 31.2 / 3.319 | 51.2 / 2.847 | 63.7 |
+| Self-Routed Adapter | 100.0 / 0.030 | 31.2 / 3.319 | 51.2 / 2.847 | 63.7 |
+| Oracle-Routed Adapter | 100.0 / 0.030 | 31.2 / 3.319 | 51.2 / 2.847 | 63.7 |
+| Modular Adapter detached | 100.0 / 0.030 | 31.2 / 5.732 | 0.0 / 13.435 | 0.0 |
 
 | Seed | Always unchanged % | Self unchanged % | Detached unchanged % | Detached BPB delta |
 | --- | --- | --- | --- | --- |
@@ -56,15 +58,15 @@ Each paired cell gives four-choice recall percent and answer NLL in nats. The sh
 
 ### Four-night continual learning
 
-| Arm | Unchanged BPB delta | Unchanged | New | Updated | Retained |
-| --- | --- | --- | --- | --- | --- |
-| Online | 2.382 | 24.1 / 2.924 | 100.0 / 0.089 | 100.0 / 0.073 | 57.6 / 1.649 |
-| 1:1 CE Replay | 1.810 | 97.8 / 0.198 | 99.4 / 0.200 | 85.0 / 0.535 | 78.4 / 0.525 |
-| Wake-to-Sleep (token-matched) | 1.742 | 100.0 / 0.037 | 91.9 / 1.115 | 13.8 / 1.896 | 51.4 / 1.659 |
-| Always-Attached Adapter | 0.758 | 40.6 / 4.170 | 35.0 / 2.552 | 56.2 / 1.793 | 34.2 / 3.773 |
-| Self-Routed Adapter | 0.000 | 100.0 / 0.022 | 35.0 / 2.552 | 56.2 / 1.793 | 34.2 / 3.773 |
-| Oracle-Routed Adapter | 0.000 | 100.0 / 0.022 | 35.0 / 2.552 | 56.2 / 1.793 | 34.2 / 3.773 |
-| Modular Adapter detached | 0.000 | 100.0 / 0.022 | 27.5 / 6.204 | 15.0 / 10.089 | 15.9 / 9.295 |
+| Arm | Unchanged | New | Updated | Retained |
+| --- | --- | --- | --- | --- |
+| Online | 24.1 / 2.924 | 100.0 / 0.089 | 100.0 / 0.073 | 57.6 / 1.649 |
+| 1:1 CE Replay | 97.8 / 0.198 | 99.4 / 0.200 | 85.0 / 0.535 | 78.4 / 0.525 |
+| Wake-to-Sleep (token-matched) | 100.0 / 0.037 | 91.9 / 1.115 | 13.8 / 1.896 | 51.4 / 1.659 |
+| Always-Attached Adapter | 40.6 / 4.170 | 35.0 / 2.552 | 56.2 / 1.793 | 34.2 / 3.773 |
+| Self-Routed Adapter | 100.0 / 0.022 | 35.0 / 2.552 | 56.2 / 1.793 | 34.2 / 3.773 |
+| Oracle-Routed Adapter | 100.0 / 0.022 | 35.0 / 2.552 | 56.2 / 1.793 | 34.2 / 3.773 |
+| Modular Adapter detached | 100.0 / 0.022 | 27.5 / 6.204 | 15.0 / 10.089 | 15.9 / 9.295 |
 
 #### Unchanged by night
 
