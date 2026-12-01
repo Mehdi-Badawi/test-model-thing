@@ -4,13 +4,19 @@ This is a synthetic toy probe, not Wikipedia or a benchmark of real-world knowle
 
 Before freezing, the full pytest suite passed 277 tests in 39.55 seconds with `Device(gpu, 0)` as the default device; individual tests may explicitly select CPU. The final post-documentation test result is reported separately from this frozen benchmark.
 
+## Audit provenance and branch history
+
+Claude Sonnet 5.5 completed audit `R-AUDIT-CLAUDE-MLX-TEMPORAL-WIKI-DIM512` on documentation commit `e91088a` with a verdict of **APPROVED WITH RESERVATIONS** (0 critical, 0 high, 1 medium, 3 low). The audit's Host R WSL1 CPU run reported 277 passed, 0 failed, and 0 skipped in 221.86 seconds.
+
+The branch contains three ancestor commits with `.local` Git identities, `84cfb17`, `f9e217d`, and `e50a855`. All three predate the code freeze at `0b074750` and the documentation commit `e91088a`. Before opening any public or upstream pull request, squash or rebase the affected history using a GitHub noreply identity.
+
 ## Outcome and interpretation
 
 No dimension/architecture/method combination reached both 60% thresholds on three-seed mean T2 accuracy. These results do not show that scaling resolves the requested tradeoff on this probe.
 
 The T1 scores and prose measurements below are essential context: near-chance initial fact accuracy does not support a strong inference about retaining previously learned facts. The very small artificial corpus, fixed names and four choices limit generalization; neither a large language model nor natural Wikipedia revisions are represented.
 
-Across the 36 runs, the estimated micro-buffer size was 4,102–4,286 bytes, or 0.129–0.135% of the Full Sleep episode payload. The one-to-one CE replay buffer was 5,352 bytes. These are buffer and payload comparisons; the measured process-wide MLX peaks do not show a comparable total-memory reduction.
+Across the 36 runs, the estimated micro-buffer size was 4,102–4,286 bytes, or 0.129–0.135% of the Full Sleep episode payload and 76.6–80.1% of the 5,352-byte one-to-one CE replay buffer. The measured process-wide MLX peaks do not show a comparable total-memory reduction.
 
 ## Protocol
 
@@ -124,9 +130,11 @@ Cells are mean ± sample SD [99, 110, 121]. Unchanged and revised refer to the T
 
 ## Memory accounting
 
-The Full Sleep Uniform KL reference actually runs wake and 32 batched sleep updates from the T1 state. Wake stores one episode per BPE token from one copy each of the 64 T1 and 64 T2 documents, with two FP16 vocabulary-sized logit vectors plus a logical four bytes per context/target token. It does not store every repeated T2 training presentation. Episode payload is the peak stored episode payload, excluding the model, fast residual, optimizer, Python overhead and intermediate tensors. The micro-buffer figure counts its Python object, instance dictionary, RNG, list and retained byte objects via `sys.getsizeof`; it excludes allocator/interpreter overhead and the shared corpus. Thus the ratio compares the estimated bounded buffer to the Full Sleep episode payload, not total process memory or a complete resident-memory measurement. The one-to-one CE replay figure counts the T1 tuple and retained bytes and has no teacher logits.
+The Full Sleep Uniform KL reference executed wake and 32 batched sleep updates from the T1 state for memory measurement only. Its T2 accuracy is unreported, so the memory table provides only a memory comparison with Full Sleep. Wake stores one episode per BPE token from one copy each of the 64 T1 and 64 T2 documents, with two FP16 vocabulary-sized logit vectors plus a logical four bytes per context/target token. It does not store every repeated T2 training presentation. Episode payload is the peak stored episode payload, excluding the model, fast residual, optimizer, Python overhead and intermediate tensors. The micro-buffer figure counts its Python object, instance dictionary, RNG, list and retained byte objects via `sys.getsizeof`; it excludes allocator/interpreter overhead and the shared corpus. The one-to-one CE replay figure counts the T1 tuple and retained bytes and has no teacher logits.
 
-Peak MLX active bytes are process-wide measurements after resetting the MLX peak counter. They can include shared models, optimizer state and temporary tensors, and the Full Sleep reference also creates a worker while the original model is live. They are not additive with payloads and are not isolated per-method incremental allocations. In particular, a sub-2% buffer/payload ratio does **not** mean the total micro-replay process consumes under 2% of Full Sleep memory.
+The estimated micro-buffer was about 0.13% (0.129–0.135%) of the logit-storing Full Sleep episode payload. The 2% figure is only the unit-test upper bound for that ratio. The micro-buffer was also 76.6–80.1% of the 5,352 B one-to-one CE-only replay buffer. The run output computes `resident_to_ce_episode_payload_pct` using a separate denominator, the Full Sleep episode payload with only context and target tokens counted.
+
+Peak MLX active bytes are process-wide measurements after resetting the MLX peak counter. They can include shared models, optimizer state and temporary tensors, and the Full Sleep reference also creates a worker while the original model is live. They are not additive with payloads and are not isolated per-method incremental allocations.
 
 Cells are mean ± sample SD [99, 110, 121]; sizes are bytes.
 
