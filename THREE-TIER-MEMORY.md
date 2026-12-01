@@ -34,14 +34,14 @@ Wall time covers adaptation, including the reset for the reset probe. It exclude
 
 ## Reproduce
 
-Run from the repository root with a Python environment containing a compatible MLX build and pytest.
+Run from the repository root with the package, a compatible MLX build and pytest available in the Python environment.
 
 ```bash
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=./src python -m pytest -q -p no:cacheprovider
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=./src python -m tmt.runtime.three_tier_benchmark
-PYTHONPATH=./src python -m tmt.runtime.three_tier_validation search-dev
-PYTHONPATH=./src python -m tmt.runtime.three_tier_validation dev
-PYTHONPATH=./src python -m tmt.runtime.three_tier_validation test
+python -m pytest -q -p no:cacheprovider
+python -m tmt.runtime.three_tier_benchmark
+python -m tmt.runtime.three_tier_validation search-dev
+python -m tmt.runtime.three_tier_validation dev
+python -m tmt.runtime.three_tier_validation test
 ```
 
 Add `--json` for per-seed counts, scores and sleep step allocations. The original benchmark verifies the optimizer-step budget and prints the tables before reporting the outcome checks via its exit status. The validation module accepts baseline results from the original revision with `--baseline-json`. Both modules remove their temporary warmup checkpoints automatically.
@@ -193,3 +193,115 @@ The frozen comparison uses revision `1f253adf8281cb78f06fb087d21fd1033921e41c`. 
 The development search evaluated 90 configurations of the two-stage gate across surprise thresholds, sleep allocations, fast learning rates, teacher weights and distinct wake replay. Selection first required zero rare writes, more than 55% fact writes and at least 85% mean post-sleep prior accuracy. Within that set, it maximized mean wake accuracy, using prior accuracy and fact write rate as tie-breakers. Fourteen configurations qualified. The best reached 68.75% wake accuracy. The highest-wake arm among all rare-free configurations above the write target reached 81.25% wake accuracy with 66.67% prior accuracy.
 
 The selected arm uses `recurrence_learnability`, a 0.5-nat surprise threshold, a fast learning rate of 4.0, wake teacher weight of 0.25, and 94 prior plus 34 wake replay steps. It uses the default 0.75-nat gain, 2.0-nat post-update cap, two observations for recurrence, and ordinary wake replay. Wake sees the bounded input context, the observed next token and model predictions. Category annotations are read for metrics after each wake decision.
+
+### Held-out outcome
+
+The original arms were run from an archive of the frozen revision. The recovery arm was frozen in `f5a3b1b98a205edffe3b458d81223e52c6cec0c2` before any held-out run. Each held-out seed was evaluated once per arm. Each arm took 128 slow updates. The live and reset probes in gated arms took zero slow updates. Post-sleep probes in those arms ran with `M=0`. Prior warmup accuracy was 100% on every seed. The test changes initialization and stream order while keeping the synthetic task and clause templates fixed.
+
+Recovery wrote 122/160 facts (76.25%) and 0/80 rare arrivals, with 85.00% mean prior accuracy. Its 61.25% wake accuracy fell 8.75 percentage points short of the 70% target. No held-out seed met all four targets. The frozen learnability gate reached 71.25% wake accuracy with 80.00% prior accuracy and 44.38% fact writes. Frozen recurrence reached 68.75% wake accuracy with 76.25% prior accuracy and 31.25% fact writes. Relative to frozen learnability, recovery exchanged 10.00 points of wake accuracy for 5.00 points of prior accuracy and 31.88 points of fact write rate. These configurations show a trade-off on this benchmark.
+
+### Split summaries
+
+Accuracy and promotion precision show the mean ± sample standard deviation across seeds. Write counts pool arrivals, and each gated write also promotes an episode. Fact promotion precision divides fact promotions by all promotions for each seed and then averages across seeds. Steps show prior/wake slow updates, including the CE and prior-only controls.
+
+#### Development
+
+| Arm | Prior/wake steps | Live wake % | Reset wake % | Final wake % | Final prior % | Fact writes | Rare writes | Fact promotion precision % | Routine writes | Format writes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Online | 0/128 | — | — | 100.00 ± 0.00 | 25.00 ± 12.50 | — | — | — | — | — |
+| CE Replay | 64/64 | — | — | 58.33 ± 7.22 | 87.50 ± 12.50 | — | — | — | — | — |
+| FormatControl | 128/0 | — | — | 12.50 ± 6.25 | 100.00 ± 0.00 | — | — | — | — | — |
+| Raw Surprise (wake-only) | 0/128 | 77.08 ± 15.73 | 12.50 ± 6.25 | 79.17 ± 19.09 | 54.17 ± 36.08 | 53.13% (51/96) | 100.00% (48/48) | 35.64 ± 4.08 | 29.86% (43/144) | 0.00% (0/96) |
+| Raw Surprise (balanced) | 80/48 | 77.08 ± 15.73 | 12.50 ± 6.25 | 54.17 ± 7.22 | 93.75 ± 6.25 | 53.13% (51/96) | 100.00% (48/48) | 35.64 ± 4.08 | 29.86% (43/144) | 0.00% (0/96) |
+| Learnability Gain | 80/48 | 70.83 ± 13.01 | 12.50 ± 6.25 | 54.17 ± 14.43 | 87.50 ± 0.00 | 32.29% (31/96) | 0.00% (0/48) | 74.44 ± 13.47 | 8.33% (12/144) | 0.00% (0/96) |
+| Recurrence+Surprise | 80/48 | 75.00 ± 12.50 | 12.50 ± 6.25 | 43.75 ± 16.54 | 91.67 ± 14.43 | 35.42% (34/96) | 0.00% (0/48) | 80.95 ± 16.50 | 5.56% (8/144) | 2.08% (2/96) |
+| Two-Stage Recovery | 94/34 | 83.33 ± 13.01 | 12.50 ± 6.25 | 68.75 ± 16.54 | 85.42 ± 9.55 | 69.79% (67/96) | 0.00% (0/48) | 93.05 ± 4.81 | 3.47% (5/144) | 0.00% (0/96) |
+
+#### Held-out test
+
+| Arm | Prior/wake steps | Live wake % | Reset wake % | Final wake % | Final prior % | Fact writes | Rare writes | Fact promotion precision % | Routine writes | Format writes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Online | 0/128 | — | — | 97.50 ± 5.59 | 47.50 ± 10.46 | — | — | — | — | — |
+| CE Replay | 64/64 | — | — | 67.50 ± 11.18 | 82.50 ± 11.18 | — | — | — | — | — |
+| FormatControl | 128/0 | — | — | 22.50 ± 7.13 | 100.00 ± 0.00 | — | — | — | — | — |
+| Raw Surprise (wake-only) | 0/128 | 73.75 ± 15.56 | 22.50 ± 7.13 | 85.00 ± 13.69 | 57.50 ± 14.25 | 48.13% (77/160) | 98.75% (79/80) | 36.04 ± 4.02 | 22.50% (54/240) | 1.25% (2/160) |
+| Raw Surprise (balanced) | 80/48 | 73.75 ± 15.56 | 22.50 ± 7.13 | 48.75 ± 12.81 | 95.00 ± 6.85 | 48.13% (77/160) | 98.75% (79/80) | 36.04 ± 4.02 | 22.50% (54/240) | 1.25% (2/160) |
+| Learnability Gain | 80/48 | 80.00 ± 6.85 | 22.50 ± 7.13 | 71.25 ± 10.46 | 80.00 ± 11.18 | 44.38% (71/160) | 0.00% (0/80) | 92.22 ± 4.69 | 1.67% (4/240) | 1.25% (2/160) |
+| Recurrence+Surprise | 80/48 | 68.75 ± 8.84 | 22.50 ± 7.13 | 68.75 ± 20.25 | 76.25 ± 9.27 | 31.25% (50/160) | 0.00% (0/80) | 94.55 ± 4.98 | 0.83% (2/240) | 0.63% (1/160) |
+| Two-Stage Recovery | 94/34 | 76.25 ± 6.85 | 22.50 ± 7.13 | 61.25 ± 9.27 | 85.00 ± 10.46 | 76.25% (122/160) | 0.00% (0/80) | 98.46 ± 2.11 | 0.83% (2/240) | 0.00% (0/160) |
+
+### Per-seed comparison
+
+#### Development
+
+| Seed | Arm | Prior/wake steps | Live wake % | Reset wake % | Final wake % | Final prior % | Fact writes | Rare writes | Fact promotion precision % |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 11 | Online | 0/128 | — | — | 100.00 | 37.50 | — | — | — |
+| 11 | CE Replay | 64/64 | — | — | 62.50 | 75.00 | — | — | — |
+| 11 | FormatControl | 128/0 | — | — | 6.25 | 100.00 | — | — | — |
+| 11 | Raw Surprise (wake-only) | 0/128 | 93.75 | 6.25 | 75.00 | 75.00 | 46.88% (15/32) | 100.00% (16/16) | 31.91 |
+| 11 | Raw Surprise (balanced) | 80/48 | 93.75 | 6.25 | 50.00 | 100.00 | 46.88% (15/32) | 100.00% (16/16) | 31.91 |
+| 11 | Learnability Gain | 80/48 | 56.25 | 6.25 | 37.50 | 87.50 | 18.75% (6/32) | 0.00% (0/16) | 66.67 |
+| 11 | Recurrence+Surprise | 80/48 | 87.50 | 6.25 | 31.25 | 100.00 | 31.25% (10/32) | 0.00% (0/16) | 71.43 |
+| 11 | Two-Stage Recovery | 94/34 | 93.75 | 6.25 | 81.25 | 93.75 | 68.75% (22/32) | 0.00% (0/16) | 95.65 |
+| 22 | Online | 0/128 | — | — | 100.00 | 25.00 | — | — | — |
+| 22 | CE Replay | 64/64 | — | — | 50.00 | 100.00 | — | — | — |
+| 22 | FormatControl | 128/0 | — | — | 18.75 | 100.00 | — | — | — |
+| 22 | Raw Surprise (wake-only) | 0/128 | 62.50 | 18.75 | 100.00 | 12.50 | 43.75% (14/32) | 100.00% (16/16) | 35.00 |
+| 22 | Raw Surprise (balanced) | 80/48 | 62.50 | 18.75 | 62.50 | 87.50 | 43.75% (14/32) | 100.00% (16/16) | 35.00 |
+| 22 | Learnability Gain | 80/48 | 81.25 | 18.75 | 62.50 | 87.50 | 28.13% (9/32) | 0.00% (0/16) | 90.00 |
+| 22 | Recurrence+Surprise | 80/48 | 75.00 | 18.75 | 62.50 | 75.00 | 28.13% (9/32) | 0.00% (0/16) | 100.00 |
+| 22 | Two-Stage Recovery | 94/34 | 87.50 | 18.75 | 75.00 | 75.00 | 75.00% (24/32) | 0.00% (0/16) | 96.00 |
+| 33 | Online | 0/128 | — | — | 100.00 | 12.50 | — | — | — |
+| 33 | CE Replay | 64/64 | — | — | 62.50 | 87.50 | — | — | — |
+| 33 | FormatControl | 128/0 | — | — | 12.50 | 100.00 | — | — | — |
+| 33 | Raw Surprise (wake-only) | 0/128 | 75.00 | 12.50 | 62.50 | 75.00 | 68.75% (22/32) | 100.00% (16/16) | 40.00 |
+| 33 | Raw Surprise (balanced) | 80/48 | 75.00 | 12.50 | 50.00 | 93.75 | 68.75% (22/32) | 100.00% (16/16) | 40.00 |
+| 33 | Learnability Gain | 80/48 | 75.00 | 12.50 | 62.50 | 87.50 | 50.00% (16/32) | 0.00% (0/16) | 66.67 |
+| 33 | Recurrence+Surprise | 80/48 | 62.50 | 12.50 | 37.50 | 100.00 | 46.88% (15/32) | 0.00% (0/16) | 71.43 |
+| 33 | Two-Stage Recovery | 94/34 | 68.75 | 12.50 | 50.00 | 87.50 | 65.63% (21/32) | 0.00% (0/16) | 87.50 |
+
+#### Held-out test
+
+| Seed | Arm | Prior/wake steps | Live wake % | Reset wake % | Final wake % | Final prior % | Fact writes | Rare writes | Fact promotion precision % |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 44 | Online | 0/128 | — | — | 100.00 | 37.50 | — | — | — |
+| 44 | CE Replay | 64/64 | — | — | 75.00 | 75.00 | — | — | — |
+| 44 | FormatControl | 128/0 | — | — | 18.75 | 100.00 | — | — | — |
+| 44 | Raw Surprise (wake-only) | 0/128 | 62.50 | 18.75 | 87.50 | 50.00 | 56.25% (18/32) | 100.00% (16/16) | 40.00 |
+| 44 | Raw Surprise (balanced) | 80/48 | 62.50 | 18.75 | 62.50 | 100.00 | 56.25% (18/32) | 100.00% (16/16) | 40.00 |
+| 44 | Learnability Gain | 80/48 | 68.75 | 18.75 | 68.75 | 87.50 | 53.13% (17/32) | 0.00% (0/16) | 100.00 |
+| 44 | Recurrence+Surprise | 80/48 | 62.50 | 18.75 | 93.75 | 62.50 | 34.38% (11/32) | 0.00% (0/16) | 100.00 |
+| 44 | Two-Stage Recovery | 94/34 | 75.00 | 18.75 | 56.25 | 75.00 | 71.88% (23/32) | 0.00% (0/16) | 100.00 |
+| 55 | Online | 0/128 | — | — | 100.00 | 50.00 | — | — | — |
+| 55 | CE Replay | 64/64 | — | — | 50.00 | 100.00 | — | — | — |
+| 55 | FormatControl | 128/0 | — | — | 25.00 | 100.00 | — | — | — |
+| 55 | Raw Surprise (wake-only) | 0/128 | 62.50 | 25.00 | 87.50 | 62.50 | 40.63% (13/32) | 100.00% (16/16) | 30.95 |
+| 55 | Raw Surprise (balanced) | 80/48 | 62.50 | 25.00 | 43.75 | 87.50 | 40.63% (13/32) | 100.00% (16/16) | 30.95 |
+| 55 | Learnability Gain | 80/48 | 81.25 | 25.00 | 62.50 | 87.50 | 46.88% (15/32) | 0.00% (0/16) | 88.24 |
+| 55 | Recurrence+Surprise | 80/48 | 75.00 | 25.00 | 37.50 | 87.50 | 31.25% (10/32) | 0.00% (0/16) | 90.91 |
+| 55 | Two-Stage Recovery | 94/34 | 68.75 | 25.00 | 62.50 | 87.50 | 81.25% (26/32) | 0.00% (0/16) | 96.30 |
+| 66 | Online | 0/128 | — | — | 100.00 | 50.00 | — | — | — |
+| 66 | CE Replay | 64/64 | — | — | 75.00 | 75.00 | — | — | — |
+| 66 | FormatControl | 128/0 | — | — | 12.50 | 100.00 | — | — | — |
+| 66 | Raw Surprise (wake-only) | 0/128 | 62.50 | 12.50 | 100.00 | 37.50 | 62.50% (20/32) | 100.00% (16/16) | 40.00 |
+| 66 | Raw Surprise (balanced) | 80/48 | 62.50 | 12.50 | 62.50 | 87.50 | 62.50% (20/32) | 100.00% (16/16) | 40.00 |
+| 66 | Learnability Gain | 80/48 | 81.25 | 12.50 | 87.50 | 62.50 | 50.00% (16/32) | 0.00% (0/16) | 88.89 |
+| 66 | Recurrence+Surprise | 80/48 | 56.25 | 12.50 | 68.75 | 81.25 | 31.25% (10/32) | 0.00% (0/16) | 90.91 |
+| 66 | Two-Stage Recovery | 94/34 | 75.00 | 12.50 | 50.00 | 100.00 | 75.00% (24/32) | 0.00% (0/16) | 96.00 |
+| 77 | Online | 0/128 | — | — | 100.00 | 37.50 | — | — | — |
+| 77 | CE Replay | 64/64 | — | — | 75.00 | 75.00 | — | — | — |
+| 77 | FormatControl | 128/0 | — | — | 31.25 | 100.00 | — | — | — |
+| 77 | Raw Surprise (wake-only) | 0/128 | 93.75 | 31.25 | 62.50 | 75.00 | 37.50% (12/32) | 100.00% (16/16) | 33.33 |
+| 77 | Raw Surprise (balanced) | 80/48 | 93.75 | 31.25 | 37.50 | 100.00 | 37.50% (12/32) | 100.00% (16/16) | 33.33 |
+| 77 | Learnability Gain | 80/48 | 81.25 | 31.25 | 75.00 | 75.00 | 34.38% (11/32) | 0.00% (0/16) | 91.67 |
+| 77 | Recurrence+Surprise | 80/48 | 75.00 | 31.25 | 68.75 | 75.00 | 31.25% (10/32) | 0.00% (0/16) | 90.91 |
+| 77 | Two-Stage Recovery | 94/34 | 75.00 | 31.25 | 75.00 | 75.00 | 71.88% (23/32) | 0.00% (0/16) | 100.00 |
+| 88 | Online | 0/128 | — | — | 87.50 | 62.50 | — | — | — |
+| 88 | CE Replay | 64/64 | — | — | 62.50 | 87.50 | — | — | — |
+| 88 | FormatControl | 128/0 | — | — | 25.00 | 100.00 | — | — | — |
+| 88 | Raw Surprise (wake-only) | 0/128 | 87.50 | 25.00 | 87.50 | 62.50 | 43.75% (14/32) | 93.75% (15/16) | 35.90 |
+| 88 | Raw Surprise (balanced) | 80/48 | 87.50 | 25.00 | 37.50 | 100.00 | 43.75% (14/32) | 93.75% (15/16) | 35.90 |
+| 88 | Learnability Gain | 80/48 | 87.50 | 25.00 | 62.50 | 87.50 | 37.50% (12/32) | 0.00% (0/16) | 92.31 |
+| 88 | Recurrence+Surprise | 80/48 | 75.00 | 25.00 | 75.00 | 75.00 | 28.13% (9/32) | 0.00% (0/16) | 100.00 |
+| 88 | Two-Stage Recovery | 94/34 | 87.50 | 25.00 | 62.50 | 87.50 | 81.25% (26/32) | 0.00% (0/16) | 100.00 |
