@@ -9,6 +9,8 @@ from tmt.model.tokenizers import BPE
 
 
 BUDGETS = (0, 1, 2, 5, 10)
+ADVERSARIAL_BUDGETS = (0, 2, 5, 10)
+ARRIVAL_PARTITIONS = ('updated', 'novel_update', 'noise', 'familiar_noise')
 RECORD_TEMPLATE = 'the record for {entity}: status is '
 FOCUS_TEMPLATE = 'Memo note: ' + RECORD_TEMPLATE
 PARTY_TEMPLATE = 'Party chat: ' + RECORD_TEMPLATE
@@ -68,6 +70,9 @@ class Corpus:
     updated: tuple[Fact, ...]
     noise_seen: tuple[Fact, ...]
     noise_unseen: tuple[Fact, ...]
+    novel: tuple[Fact, ...] = ()
+    noise_familiar: tuple[Fact, ...] = ()
+    noise_familiar_unseen: tuple[Fact, ...] = ()
 
     @property
     def focus_tokens(self) -> int:
@@ -91,7 +96,9 @@ def make_tokenizer() -> BPE:
     return BPE(merges)
 
 
-def make_corpus(seed: int, focus_epochs: int, warmup_epochs: int, *, matched_syntax: bool = False) -> Corpus:
+def make_corpus(
+    seed: int, focus_epochs: int, warmup_epochs: int, *, matched_syntax: bool = False, adversarial: bool = False,
+) -> Corpus:
     rng = Random(seed)
     tokenizer = make_tokenizer()
 
@@ -144,6 +151,8 @@ def make_corpus(seed: int, focus_epochs: int, warmup_epochs: int, *, matched_syn
         for index, (entity, value) in enumerate(shuffled(warmup_values))
     )
     focus = tuple(item for _ in range(focus_epochs) for item in shuffled(original))
+    if adversarial:
+        return hard_stream(seed, tokenizer, record, warmup, focus, salient, updated, party_ids, original)
 
     # In each 32-slot round, all eight shifts land in primary slots. This lets
     # replay replace alternate noise slots without reducing shift exposure.
@@ -163,3 +172,66 @@ def make_corpus(seed: int, focus_epochs: int, warmup_epochs: int, *, matched_syn
             stream.append(Slot(incoming, partition, record(template, *neutral[2 * index])))
             stream.append(Slot(party, 'noise', record(noise_template, *neutral[2 * index + 1]), replay))
     return Corpus(tokenizer, warmup, focus, tuple(stream[:n_slots]), salient, updated, seen, unseen)
+
+
+def hard_stream(seed, tokenizer, record, warmup, focus, salient, updated, party_ids, original) -> Corpus:
+    rng = Random(f'adversarial-distraction:{seed}')
+    updated = tuple(rng.sample(updated, 4))
+    novel = tuple(Fact(entity, *rng.sample(VALUES, 2)) for entity in party_ids[:4])
+    novel_chatter = party_ids[4:16]
+    revised = {fact.entity: fact.value for fact in updated}
+    current = {fact.entity: fact.value for fact in salient}
+    familiar_chatter = (*revised, *rng.sample(sorted(current.keys() - revised.keys()), 8))
+    variants = {}
+    held_back = {}
+    for entity in (*familiar_chatter, *novel_chatter):
+        allowed = [value for value in VALUES if value not in (current.get(entity), revised.get(entity))]
+        rng.shuffle(allowed)
+        held_back[entity], *variants[entity] = allowed
+
+    first_chatter = {}
+
+    def chatter(cohort, partition):
+        arrivals = []
+        for entity in rng.sample(cohort, 9):
+            value = rng.choice(variants[entity])
+            first_chatter.setdefault(entity, value)
+            arrivals.append((record(FOCUS_TEMPLATE, entity, value), partition))
+        return arrivals
+
+    familiar_updates = [record(FOCUS_TEMPLATE, fact.entity, fact.value) for fact in updated]
+    novel_updates = [record(FOCUS_TEMPLATE, fact.entity, fact.value) for fact in novel]
+    stream = []
+    for _ in range(BUDGETS[-1] * len(focus) // 24):
+        familiar = chatter(familiar_chatter, 'familiar_noise')
+        unfamiliar = chatter(novel_chatter, 'noise')
+        primary = [
+            *((item, 'updated') for item in rng.sample(familiar_updates, 3)),
+            *((item, 'novel_update') for item in rng.sample(novel_updates, 3)),
+            *familiar[:3], *unfamiliar[:3],
+        ]
+        secondary = familiar[3:] + unfamiliar[3:]
+        rng.shuffle(primary)
+        rng.shuffle(secondary)
+        for index, (incoming, partition) in enumerate(
+            item for pair in zip(primary, secondary, strict=True) for item in pair
+        ):
+            neutral = record(FOCUS_TEMPLATE, rng.choice(ENTITIES['form']), rng.choice(VALUES))
+            replay = rng.choice(original) if index % 2 else None
+            stream.append(Slot(incoming, partition, neutral, replay))
+
+    def probes(entities):
+        return tuple(
+            Fact(entity, first_chatter[entity], held_back[entity])
+            for entity in entities if entity in first_chatter
+        )
+
+    def controls(facts):
+        return tuple(Fact(fact.entity, fact.alternative, fact.value) for fact in facts)
+
+    seen = probes(novel_chatter)
+    seen_familiar = probes(familiar_chatter)
+    return Corpus(
+        tokenizer, warmup, focus, tuple(stream), salient, updated, seen, controls(seen),
+        novel, seen_familiar, controls(seen_familiar),
+    )

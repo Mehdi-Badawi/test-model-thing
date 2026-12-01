@@ -129,22 +129,32 @@ class SleepConsolidation:
             index for index, record in enumerate(incoming)
             if self.threshold is None or self.teacher.context_surprisal(record.prompt) <= self.threshold
         )
+        plan, _, _ = self.draw_plan(eligible, gate_wake=self.gate_wake)
+        return plan
+
+    def draw_plan(self, eligible: tuple[int, ...], *, gate_wake: bool) -> tuple[SleepPlan, list[int], list[Record]]:
         wake_sample = self.rng.sample(range(CYCLE_RECORDS), WAKE_RECORDS)
         ranked = self.rng.sample(range(CYCLE_RECORDS), CYCLE_RECORDS)
         wake_focus = ()
-        if self.gate_wake:
+        if gate_wake:
             # Prefer the paired wake draw, then backfill from other admitted arrivals.
             wake_order = dict.fromkeys((*wake_sample, *ranked))
             wake_sample = [index for index in wake_order if index in eligible][:WAKE_RECORDS]
             wake_focus = tuple(self.wake_focus_rng.sample(self.focus, WAKE_RECORDS - len(wake_sample)))
         recent = tuple(index for index in ranked if index in eligible)[:RECENT_REPLAYS]
-        focus = tuple(self.rng.sample(self.focus, WAKE_RECORDS)[:WAKE_RECORDS - len(recent)])
-        return SleepPlan(tuple(sorted(wake_sample)), eligible, recent, focus, wake_focus)
+        focus_draw = self.rng.sample(self.focus, WAKE_RECORDS)
+        focus = tuple(focus_draw[:WAKE_RECORDS - len(recent)])
+        return SleepPlan(tuple(sorted(wake_sample)), eligible, recent, focus, wake_focus), ranked, focus_draw
 
     def train_cycle(self, model: Model, incoming: tuple[Record, ...]) -> tuple[SleepPlan, int, int]:
         plan = self.plan(incoming)
+        return plan, self.train_wake(model, incoming, plan), self.train_sleep(model, incoming, plan)
+
+    def train_wake(self, model: Model, incoming: tuple[Record, ...], plan: SleepPlan) -> int:
         wake_updates = sum(train_record(model, focus) for focus in plan.wake_focus)
-        wake_updates += sum(train_record(model, incoming[index]) for index in plan.wake)
+        return wake_updates + sum(train_record(model, incoming[index]) for index in plan.wake)
+
+    def train_sleep(self, model: Model, incoming: tuple[Record, ...], plan: SleepPlan) -> int:
         sleep_updates = 0
         optimizer = model.optimizer
         if isinstance(optimizer, ElasticOptimizer):
@@ -157,4 +167,4 @@ class SleepConsolidation:
         finally:
             if isinstance(optimizer, ElasticOptimizer):
                 optimizer.anchor = None
-        return plan, wake_updates, sleep_updates
+        return sleep_updates

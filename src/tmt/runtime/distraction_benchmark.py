@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from math import exp, inf, isfinite
 from statistics import mean, stdev
 from time import perf_counter
@@ -14,7 +14,10 @@ from mlx.utils import tree_map
 from tmt.model.model import Model
 from tmt.model.tokenizers import BPE
 from tmt.runtime import checkpoint
-from tmt.runtime.distraction_data import BUDGETS, PROBE_TEMPLATES, Corpus, Fact, Record, Slot, make_corpus
+from tmt.runtime.distraction_data import (
+    ADVERSARIAL_BUDGETS, ARRIVAL_PARTITIONS, BUDGETS, PROBE_TEMPLATES, Corpus, Fact, Record, Slot, make_corpus,
+)
+from tmt.runtime.distraction_gate import R8_SETTINGS, RecurrenceSleep
 from tmt.runtime.distraction_sleep import (
     CYCLE_RECORDS, ELASTIC_STRENGTH, KL_WEIGHT, RECENT_REPLAYS, SLEEP_ARMS, WAKE_RECORDS,
     ElasticOptimizer, FocusTeacher, SleepConsolidation, SleepPlan, WeightedCE, train_record,
@@ -23,6 +26,8 @@ from tmt.util import validation
 
 
 ARMS = ('R0', 'FormatControl', 'R1', 'R2', 'R3', *SLEEP_ARMS)
+MATRIX_ARMS = ('R0', 'FormatControl', 'R1', 'R2', 'R5', 'R7', 'R8')
+AVAILABLE_ARMS = (*ARMS, 'R8')
 DEFAULT_SEEDS = (11, 22, 33)
 DEFAULT_FOCUS_EPOCHS = 12
 DEFAULT_WARMUP_EPOCHS = 6
@@ -91,6 +96,10 @@ def target_span_nll(model: Model, logits: mx.array, answer: tuple[int, ...]) -> 
     return float(mx.mean(mx.stack(losses)).item())
 
 
+def answer_nll(model: Model, prompt: tuple[int, ...], answer: tuple[int, ...]) -> float:
+    return target_span_nll(model, prefill(model, prompt), answer)
+
+
 def greedy_prefix(model: Model, logits: mx.array, length: int) -> tuple[int, ...]:
     generated = []
     for index in range(length):
@@ -145,10 +154,14 @@ def evaluate(
             ProbeScore(score.nll + score.margin, -score.margin, score.alternative_match, score.greedy_match)
             for score in plasticity
         ]
-        noise = [
-            [score for fact in cohort for score in score_fact(model, fact, contrastive=False)]
-            for cohort in (corpus.noise_seen, corpus.noise_unseen)
-        ]
+        novel = [score for fact in corpus.novel for score in score_fact(model, fact)]
+        noise = {
+            name: [score for fact in cohort for score in score_fact(model, fact, contrastive=False)]
+            for name, cohort in (
+                ('noise_seen', corpus.noise_seen), ('noise_unseen', corpus.noise_unseen),
+                ('noise_familiar', corpus.noise_familiar), ('noise_familiar_unseen', corpus.noise_familiar_unseen),
+            ) if cohort
+        }
     finally:
         model.restore(runtime)
         model.evaluate()
@@ -168,25 +181,37 @@ def evaluate(
         'obsolete_reversal_eligible': sum(eligible),
         'obsolete_reversal_rate': mean(reversals) if reversals else None,
     })
-    for cohort, scores in zip(('noise_seen', 'noise_unseen'), noise, strict=True):
+    for cohort, scores in noise.items():
         nll = mean(score.nll for score in scores)
         metrics.update({
             f'{cohort}_target_span_nll': nll,
             f'{cohort}_perplexity': exp_metric(nll),
             f'{cohort}_greedy_prefix_accuracy': mean(score.greedy_match for score in scores),
         })
+    familiar_chatter_accuracy = metrics.get('noise_familiar_greedy_prefix_accuracy')
+    metrics.update({
+        'novel_important_recall': mean(score.greedy_match for score in novel) if novel else None,
+        'familiar_chatter_probe_rejection': 1.0 - familiar_chatter_accuracy if familiar_chatter_accuracy is not None else None,
+        'novel_chatter_probe_rejection': 1.0 - metrics['noise_seen_greedy_prefix_accuracy'],
+    })
     return metrics, old_matches
 
 
 def noise_metrics(metrics: dict, baseline: dict) -> dict:
-    gap = metrics['noise_unseen_target_span_nll'] - metrics['noise_seen_target_span_nll']
-    baseline_gap = baseline['noise_unseen_target_span_nll'] - baseline['noise_seen_target_span_nll']
-    noise_gain = gap - baseline_gap
+    panels = [('noise_seen', 'noise_unseen')]
+    if 'noise_familiar_target_span_nll' in metrics:
+        panels.append(('noise_familiar', 'noise_familiar_unseen'))
+
+    def gap(row):
+        return mean(row[f'{control}_target_span_nll'] - row[f'{seen}_target_span_nll'] for seen, control in panels)
+
+    noise_gain = gap(metrics) - gap(baseline)
     retention = baseline['stable_target_span_nll'] - metrics['stable_target_span_nll']
     return {
         'noise_memorization_gain': noise_gain,
         'importance_filtering_ratio': (
-            exp_metric(retention - max(0.0, noise_gain)) if isfinite(noise_gain) else float('nan')
+            exp_metric(retention - max(0.0, noise_gain))
+            if isfinite(noise_gain) and isfinite(retention) else float('nan')
         ),
     }
 
@@ -208,9 +233,9 @@ def train_slot(model: Model, slot: Slot, arm: str) -> tuple[str, int, float]:
 class SleepAudit:
     """Join schedule decisions to partition labels after training for reporting."""
 
-    def __init__(self):
+    def __init__(self, partitions: tuple[str, ...]):
         self.wake_updates = self.sleep_updates = self.cycles = 0
-        self.admitted = dict.fromkeys(('noise', 'updated'), 0)
+        self.admitted = dict.fromkeys(partitions, 0)
         self.recent = self.admitted.copy()
         self.wake_arrivals = self.admitted.copy()
         self.wake_focus = 0
@@ -239,9 +264,10 @@ class SleepAudit:
 def run_seed(
     seed: int, focus_epochs: int, warmup_epochs: int, progress: Callable[[str], None],
     *, arms: tuple[str, ...] = ARMS, matched_syntax: bool = False,
+    adversarial: bool = False, budgets: tuple[int, ...] = BUDGETS,
 ) -> dict:
     started = perf_counter()
-    corpus = make_corpus(seed, focus_epochs, warmup_epochs, matched_syntax=matched_syntax)
+    corpus = make_corpus(seed, focus_epochs, warmup_epochs, matched_syntax=matched_syntax, adversarial=adversarial)
     model = new_model(corpus.tokenizer, seed)
     phases = {}
     for phase, records in (('warmup', corpus.warmup), ('focus', corpus.focus)):
@@ -258,18 +284,30 @@ def run_seed(
     progress(f'seed {seed}: focus complete, 0x salient greedy accuracy {baseline["salient_greedy_prefix_accuracy"]:.3f}')
 
     rows = []
+    partitions = ARRIVAL_PARTITIONS if adversarial else ('updated', 'noise')
+    exposed = dict.fromkeys(partitions, 0)
+    exposure = {}
+    previous = 0
+    for multiple in budgets:
+        end = multiple * len(corpus.focus)
+        for slot in corpus.stream[previous:end]:
+            exposed[slot.partition] += 1
+        exposure[multiple] = exposed.copy()
+        previous = end
+
     for arm in arms:
         if arm != 'R0':
             model = new_model(corpus.tokenizer, seed)
             state.restore(model)
         sleep = None
-        audit = SleepAudit() if arm in SLEEP_ARMS else None
+        audit = SleepAudit(partitions) if arm in (*SLEEP_ARMS, 'R8') else None
         updates = 0
-        partition_counts = dict.fromkeys(('neutral', 'noise', 'updated', 'replay'), 0)
+        partition_counts = dict.fromkeys(('neutral', 'replay', *partitions), 0)
+        used = dict.fromkeys(partitions, 0)
         weight_sums = partition_counts.copy()
         train_seconds = eval_seconds = 0.0
         previous = 0
-        for multiple in BUDGETS:
+        for multiple in budgets:
             end = multiple * len(corpus.focus)
             metrics = baseline_metrics
             if arm != 'R0' and multiple:
@@ -279,6 +317,8 @@ def run_seed(
                         partition, steps, weight = train_slot(model, slot, arm)
                         partition_counts[partition] += 1
                         weight_sums[partition] += weight
+                        if partition in used:
+                            used[partition] += 1
                         updates += steps
                 else:
                     if sleep is None:
@@ -287,9 +327,13 @@ def run_seed(
                         if arm == 'R6':
                             model.optimizer = ElasticOptimizer(model.config, model.aux)
                             state.restore(model)
-                        sleep = SleepConsolidation(
-                            FocusTeacher(teacher), corpus.focus, seed, gated=arm in ('R5', 'R7'), gate_wake=arm == 'R7',
-                        )
+                        focus_teacher = FocusTeacher(teacher)
+                        if arm == 'R8':
+                            sleep = RecurrenceSleep(focus_teacher, corpus.focus, seed, answer_nll)
+                        else:
+                            sleep = SleepConsolidation(
+                                focus_teacher, corpus.focus, seed, gated=arm in ('R5', 'R7'), gate_wake=arm == 'R7',
+                            )
                     for index in range(previous, end, CYCLE_RECORDS):
                         slots = corpus.stream[index:min(index + CYCLE_RECORDS, end)]
                         plan, wake_steps, sleep_steps = sleep.train_cycle(model, tuple(slot.incoming for slot in slots))
@@ -297,6 +341,8 @@ def run_seed(
                         audit.add(slots, plan, wake_steps, sleep_steps)
                         for selected in (*plan.wake, *plan.recent):
                             partition_counts[slots[selected].partition] += 1
+                        for selected in set(plan.wake).union(plan.recent):
+                            used[slots[selected].partition] += 1
                         partition_counts['replay'] += len(plan.focus) + len(plan.wake_focus)
                     weight_sums = partition_counts.copy()
                 train_seconds += perf_counter() - start
@@ -306,6 +352,11 @@ def run_seed(
                 evaluated, _ = evaluate(model, corpus, old_matches)
                 metrics = {**evaluated, **noise_metrics(evaluated, baseline)}
                 eval_seconds += perf_counter() - start
+            rejection = {
+                name: 1.0 - used[partition] / exposure[multiple][partition]
+                if exposure[multiple].get(partition) else None
+                for name, partition in (('familiar', 'familiar_noise'), ('novel', 'noise'))
+            }
             rows.append({
                 'arm': arm,
                 'multiple': multiple,
@@ -314,6 +365,9 @@ def run_seed(
                 'optimizer_step': focus_step + updates,
                 'updates': updates,
                 'trained_records': partition_counts.copy(),
+                'arrivals': exposure[multiple],
+                'trained_arrivals': used.copy(),
+                'chatter_rejection': rejection,
                 'mean_training_weight': {
                     partition: weight_sums[partition] / count if count else None
                     for partition, count in partition_counts.items()
@@ -335,6 +389,7 @@ def run_seed(
         'partitions': {
             'salient': len(corpus.salient), 'updated': len(corpus.updated),
             'noise_seen': len(corpus.noise_seen), 'noise_unseen': len(corpus.noise_unseen),
+            'novel_important': len(corpus.novel), 'familiar_chatter': len(corpus.noise_familiar),
         },
         'phases': phases,
         'baseline_eval_seconds': baseline_seconds,
@@ -357,19 +412,35 @@ def run_benchmark(
     focus_epochs: int = DEFAULT_FOCUS_EPOCHS,
     warmup_epochs: int = DEFAULT_WARMUP_EPOCHS,
     progress: Callable[[str], None] = lambda _: None,
-    *, arms: tuple[str, ...] = ARMS, matched_syntax: bool = False,
+    *, arms: tuple[str, ...] | None = None, matched_syntax: bool = False,
+    adversarial: bool = False, budgets: tuple[int, ...] | None = None,
 ) -> dict:
+    if arms is None:
+        arms = MATRIX_ARMS if adversarial else ARMS
+    if budgets is None:
+        budgets = ADVERSARIAL_BUDGETS if adversarial else BUDGETS
     validation.require(bool(seeds) and len(set(seeds)) == len(seeds), 'provide at least one distinct seed')
     for seed in seeds:
         validation.seed(seed)
     validation.require(type(focus_epochs) is int and focus_epochs >= 2, 'focus epochs must be an integer >= 2')
     validation.require(type(warmup_epochs) is int and warmup_epochs >= 0, 'warmup epochs must be a nonnegative integer')
     validation.require(bool(arms) and len(set(arms)) == len(arms), 'provide at least one distinct arm')
-    validation.require(all(arm in ARMS for arm in arms), f'arms must be chosen from {", ".join(ARMS)}')
+    validation.require(all(arm in AVAILABLE_ARMS for arm in arms), f'arms must be chosen from {", ".join(AVAILABLE_ARMS)}')
     validation.require(type(matched_syntax) is bool, 'matched_syntax must be a boolean')
+    validation.require(type(adversarial) is bool, 'adversarial must be a boolean')
+    validation.require(
+        bool(budgets) and budgets[0] == 0 and list(budgets) == sorted(set(budgets)) and all(b in BUDGETS for b in budgets),
+        f'budgets must be increasing, start at zero, and be chosen from {BUDGETS}',
+    )
 
     start = perf_counter()
-    runs = [run_seed(seed, focus_epochs, warmup_epochs, progress, arms=arms, matched_syntax=matched_syntax) for seed in seeds]
+    runs = [
+        run_seed(
+            seed, focus_epochs, warmup_epochs, progress,
+            arms=arms, matched_syntax=matched_syntax, adversarial=adversarial, budgets=budgets,
+        )
+        for seed in seeds
+    ]
     summary = []
     for group in zip(*(run['curve'] for run in runs), strict=True):
         first = group[0]
@@ -379,19 +450,25 @@ def run_benchmark(
             'stream_target_tokens': first['stream_target_tokens'],
             'updates': first['updates'],
             'metrics': {key: summarize(row['metrics'][key] for row in group) for key in first['metrics']},
+            'chatter_rejection': {
+                key: summarize(row['chatter_rejection'][key] for row in group) for key in first['chatter_rejection']
+            },
             **{key: summarize(row[key] for row in group) for key in (
                 'train_seconds', 'eval_seconds', 'arm_wall_seconds', 'updates_per_second',
             )},
         })
     return {
-        'benchmark': 'focus-distraction-v3',
+        'benchmark': 'focus-distraction-v4',
         'dataset_license': 'MIT',
         'seeds': list(seeds),
         'settings': {
             'focus_epochs': focus_epochs,
             'warmup_epochs': warmup_epochs,
             'arms': list(arms),
-            'matched_syntax': matched_syntax,
+            'budgets': list(budgets),
+            'regime': 'hard-adversarial' if adversarial else 'standard',
+            'matched_syntax': matched_syntax or adversarial,
+            'r8': asdict(R8_SETTINGS) if 'R8' in arms else None,
             'model': checkpoint.group_config(MODEL_CONFIG),
             'surprise_threshold_nats': SURPRISE_THRESHOLD,
             'probe_templates': list(PROBE_TEMPLATES),
