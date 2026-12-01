@@ -50,3 +50,4 @@
 2. **Watchdog Schedule:** Keep `scheduled-task:1a87a24d-dbb9-4719-8699-a7184298a6f7` untouched at `15 min` until **after `2026-12-01 16:00 PST / 19:00 EST / 18:00 CST`**, then raise interval to `45-60 min` and resume balanced 5-provider continual iteration.
 3. **Never Touch Upstream:** NEVER push, PR, or comment on `jrz97619761/test-model-thing`; ops pushes ONLY to `origin swarm/ops`.
 4. **Full-Access Policy:** Always verify `runtimeMode: "full-access"` via `t3_thread_list(includeSubagents=true)` on every launch; never spawn `claude-fable-5-2`, `opencode`, or custom Antigravity subagents.
+5. **Sol Codex Ultrafast Mode:** Always set `options.serviceTier = "ultrafast"` (alongside `reasoningEffort`) on all `codex` `gpt-6.2-sol` launches and active threads across Host R, VPS, and Host L.
