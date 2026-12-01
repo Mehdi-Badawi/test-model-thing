@@ -1,4 +1,4 @@
-# TMT Swarm Handoff (Wake #18 — `2026-12-01T19:00:00Z`)
+# TMT Swarm Handoff (Wake #19 — `2026-12-01T19:13:00Z`)
 
 ## 1. Repository & Operational Rules
 - **Ops Repo:** `C:\Users\15126\test-model-thing-ops` (`origin` branch `swarm/ops`)
@@ -6,32 +6,31 @@
 - **HARD SAFETY RULE:** **NEVER** push, open PRs, or comment on `upstream` (`jrz97619761/test-model-thing`). Push ONLY to fork `origin` (`Mehdi-Badawi/test-model-thing`). All PR drafts in `swarm/pr-drafts/` stay local for owner review.
 - **Watchdog Cron (`scheduled-task:1a87a24d-dbb9-4719-8699-a7184298a6f7`):** Leave untouched at `15 min` until after `2026-12-01 16:00 PST / 19:00 EST / 18:00 CST`.
 - **Host Safety & Provider Options:**
-  - Host L headroom check: `powershell -NoProfile -File C:\Users\15126\test-model-thing-ops\swarm\check_headroom.ps1 -ActiveWorkers <L_active> -MaxWorkers 3` (keep `0` heavy workers on Host L unless needed; currently `3.73 GB` free, `0/3` active).
+  - Host L headroom check: `powershell -NoProfile -File C:\Users\15126\test-model-thing-ops\swarm\check_headroom.ps1 -ActiveWorkers <L_active> -MaxWorkers 3` (currently `3.65 GB` free, `1/3` active for lightweight remediation; sequential WSL2 pytest: `wsl -d Ubuntu -- env PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=./src /home/researcher/tmt-venv-cpu/bin/pytest -q -p no:cacheprovider`).
   - Host L PowerShell 5.1: ALWAYS use `;` (never `&&`), never bare `python`, never `wsl -e`, and read/write `SWARM-BOARD.jsonl` exclusively with .NET `UTF8` / `UTF8Encoding($false)` (never `Set-Content` or `Out-File`).
   - Host R WSL1 recipe: `export PATH=/var/tmp/tmt-gated-gxx-74c392b3/bin:$PATH; export MLX_CPU_CACHE_DIR=/var/tmp/tmt-mlx-cache; export TMPDIR=/var/tmp; PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=./src ~/tmt-venv-cpu/bin/pytest -q -p no:cacheprovider` (never `pip install`).
   - VPS recipe: `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=./src /home/clresearch/tmt-venv-cpu/bin/pytest -q -p no:cacheprovider` (never `python -I`, never `pip install`, never `git push`).
-  - `modelSelection.options`: `codex/gpt-6.2-sol` -> `{"reasoningEffort":"xhigh"|"high"}`; `claudeAgent/claude-sonnet-5-5` -> `{"effort":"high"|"medium"}`; `antigravity/gemini-4-hydrogen` -> `{"thought_level":"medium"}`; `cursor/grok-4.7` -> `{"reasoning_effort":"medium"}`. (`opencode-go` circuit-broken.)
+  - MacBook Air (`darwin/arm64` Metal GPU MLX): NEVER create venv inside repo (use shared `~/tmt-venv-mlx` outside repo if `mlx`/`pytest` not in default `python3`); verify `Device(gpu, 0)`; currently `codex` (`gpt-6.1-terra`, `gpt-6.1-sol` w/ `{"reasoningEffort":"xhigh"}`) is authenticated (`claudeAgent` unauthenticated, others disabled); cap fanless laptop at `<=2` concurrent workers.
+  - `modelSelection.options`: `codex/gpt-6.2-sol` (or `gpt-6.1-terra`/`gpt-6.1-sol`) -> `{"reasoningEffort":"xhigh"|"high"}`; `claudeAgent/claude-sonnet-5-5` -> `{"effort":"high"|"medium"}`; `antigravity/gemini-4-hydrogen` -> `{"thought_level":"medium"}`; `cursor/grok-4.7` -> `{"reasoning_effort":"medium"}`. (`opencode-go` circuit-broken.)
 
-## 2. Linked Environments (`t3_environment_links`)
-- **Host L (`DESKTOP-RQ4U46R` fallback local):** `f15dd948-e46f-4ee0-9913-2ea337974780` | project `mcp:f05ca3ce-542f-4774-ba10-6ae362852b6e` | `0/3` active (`3.73 GB` free RAM)
+## 2. Linked Environments (`t3_environment_links`) — All 4 Hosts Active (`15` Workers)
+- **Host L (`DESKTOP-RQ4U46R` fallback local):** `f15dd948-e46f-4ee0-9913-2ea337974780` | project `mcp:f05ca3ce-542f-4774-ba10-6ae362852b6e` | `1/3` active (`3.65 GB` free RAM)
 - **Host R (`DESKTOP-RQ4U46R`):** `b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7` | project `mcp:cc82f554-d95b-4219-80af-a4d340f520d4` | `6/6` active
 - **VPS (`srv1910071`):** `f0a6662e-c1c4-40e0-a011-9cfe95483785` | project `mcp:d560c410-d7f7-4fad-905f-d4d00ade3fb5` | `6/6` active
-- **MacBook Air (`Mehdi's MacBook Air`, `darwin/arm64`):** `96b0305f-4135-48fe-b9c5-766041200d08` | **Cloned & registered in Wake #18:** project `mcp:9809a8a2-e205-4373-863d-709b05d46c44`, workspace `/Users/mehdibadawi/test-model-thing`. **Pending owner auth:** `codex` and `claudeAgent` currently report unauthenticated (`claude auth login` / `codex` login), and `cursor`/`antigravity`/`opencode` are disabled — check `orchestrator_capabilities(environmentId="96b0305f-4135-48fe-b9c5-766041200d08")` next wake to launch Apple Silicon MLX workers once authenticated!
+- **MacBook Air (`Mehdi’s MacBook Air`, `darwin/arm64`):** `96b0305f-4135-48fe-b9c5-766041200d08` | project `mcp:9809a8a2-e205-4373-863d-709b05d46c44` (`/Users/mehdibadawi/test-model-thing`) | **`2/2` active native Metal GPU MLX Codex workers!** (`claudeAgent` still needs `claude auth login` if cross-family audits are later desired on Mac, otherwise cross-family Claude audits run on VPS/Host R once branches push to `origin`.)
 
-## 3. What Changed in Wake #18
-- **7/7 Audits Passed `APPROVE` (0 Critical / 0 High across all 7) -> Staged PR Drafts `#37`–`#43` (`43` Total Staged):**
-  - **[PR Draft #37](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/37-scaled-arch-cl-bench.md)** (`origin/feat/scaled-arch-cl-bench` @ `06b71d1`): **`APPROVE`** via `R-REAUDIT3-CODEX-SCALED-ARCH` (`217 passed in 154.20s`, `0/0/0/0`, AST & byte-identical outside `sleep_arm` docstring).
-  - **[PR Draft #38](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/38-modular-tbptt-cl-matrix.md)** (`origin/feat/modular-tbptt-cl-matrix` @ `70fe692`): **`APPROVE`** via `R-AUDIT-GEMINI-MODULAR-TBPTT` (`233 passed in 125.64s`, `0/0/0/0`, TBPTT finite-diff `0.000112–0.002614`, exact `0.0` detach `bpb_delta`).
-  - **[PR Draft #39](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/39-titans-compiled-3tier-multisession.md)** (`origin/feat/titans-compiled-3tier-multisession` @ `a8ed2f3`): **`APPROVE`** via `R-AUDIT-GROK-TITANS-CHUNK-MULTI` (`182 passed in 81.00s`, `0/0/0/1 Low`, `<= 4.47e-8` parity, N2 `--resume` byte-identical, honest `0.66–0.69x` CPU slowdown & `45%` vs `55%` S3 rev).
-  - **[PR Draft #40](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/40-self-localized-titans-sleep.md)** (`feat/self-localized-titans-sleep` @ `47083fa`, freeze `a635646`, VPS local pending push/sync): **`APPROVE`** via `VPS-AUDIT-CLAUDE-SELF-LOCALIZED` (`126 passed in 134.14s`, `0/0/3 Med/4 Low`, `120/120` held-out records `0` mismatches vs oracle).
-  - **[PR Draft #41](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/41-three-tier-joint-lwf-pareto.md)** (`feat/three-tier-joint-lwf-pareto` @ `c4ace72`, freeze `6a16674`, VPS local pending push/sync): **`APPROVE`** via `VPS-AUDIT-CLAUDE-3TIER-JOINT` (`168 passed in 79s`, `0/0/0/4 Low`, `3,156/33,664 = 9.375%`).
-  - **[PR Draft #42](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/42-rolling-lwf-8night-stress.md)** (`origin/feat/rolling-lwf-8night-stress` @ `9a2334a`): **`APPROVE`** via `VPS-AUDIT-CLAUDE-ROLLING-8NIGHT` (`153 passed in 164.08s`, `0/0/1 Med/0 Low`, `1,144` checks/seed, bit-equal `N4->N8` resume).
-  - **[PR Draft #43](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/43-temporal-wiki-bpe-bench.md)** (`feat/temporal-wiki-bpe-bench` @ `3279c83`, freeze `2969700`, VPS local pending push/sync): **`APPROVE`** via `VPS-AUDIT-CLAUDE-TEMPORAL-WIKI` (`130 passed in 70.60s`, `0/0/2 Med/5 Low`, `270` BPE merges, `15,516/680/680` steps & 5-seed held-out exact).
-- **1 Completed Sprint Submitted to Audit:**
-  - `R-W12-CODEX-SELECTIVE-LWF-8NIGHT` pushed **`d71bcd5`** (freeze `57c6534`, `176 passed in 261.15s`) to `origin/feat/selective-lwf-8night-revisions`: `Selective Rolling` lifted `N6` `55.25 -> 63.75%`, `N8` `65.71 -> 76.79%`, `S3/S4` `61.25/63.75%` (`1.07 pp` behind `Online` `77.86%`), while `Selective Hybrid` cut obsolete answers `29/80 -> 6/80` (`7.50%`) -> audited by `VPS-AUDIT-CLAUDE-SELECTIVE-LWF`.
-- **MacBook Air Cloned & Registered + 8 Wave 13/12 Slots Filled (`12/12` Active on Host R + VPS).**
+## 3. What Changed in Wake #19
+- **MacBook Air Went Live with 2 Apple Silicon Metal GPU MLX Codex Workers (`gpt-6.1-terra` & `gpt-6.1-sol`)** (`MAC-W13-CODEX-MLX-SCALED-DIM256` + `MAC-W13-CODEX-MLX-TITANS-METAL`).
+- **2 New Approved PR Drafts Staged (`#44` & `#45` -> `45` Total):**
+  - **[PR Draft #44](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/44-selective-lwf-8night-revisions.md)** (`origin/feat/selective-lwf-8night-revisions` @ `d71bcd5`, freeze `57c6534`): **`APPROVE`** via `VPS-AUDIT-CLAUDE-SELECTIVE-LWF` (`176 passed in 313.81s`, `0` Crit/High, `2` Med `M1` comparator / `M2` Hybrid tradeoff, `4` Low).
+  - **[PR Draft #45](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/45-jack-adversarial-importance-gate.md)** (`origin/feat/jack-adversarial-importance-gate` @ `14bfdaa`, freeze `466f89f`): **`APPROVE`** via `VPS-AUDIT-CLAUDE-JACK-HARD-GATE` (`98 passed in 328s`, `0` Crit/High, `3` Med `M1–M3`, `4` Low; Hard `10x` `96.67/66.67/100/98.98/98.58%` + upfront Std `10x`/`5x` regressions).
+- **1 Re-Audit Remediation Launched on Host L (`1/3`):**
+  - `VPS-REAUDIT-CLAUDE-JACK-WAKE-GATE` returned **`CHANGES_REQUESTED`** on `b7a36ea` (`95 passed in 328.76s`, `0` Crit/High, `1` Med `M1` cross-platform variance wording `"vary slightly"` understates up to `15 pp` single-seed / `7 pp` cohort mean / `0.044` IFR + `4` Low `L1–L4`; `H1`/state isolation/`25,920` steps & `1,386/1,494` counts exact) -> launched `L-W14-FIX-JACK-WAKE-GATE-M1` to patch & fast-forward push to `origin/feat/jack-distraction-wake-gate`.
+- **3 Wave 14 Codex `xhigh` Sprints Launched on VPS (`6/6` slots):**
+  - `VPS-W14-CODEX-16NIGHT-LWF-DRIFT`, `VPS-W14-CODEX-TITANS-CONFLICT-MULTISESSION`, `VPS-W14-CODEX-DISTRACTION-REAL-BPE`.
+- **Branch Note:** `origin/feat/temporal-wiki-arch-dim128` pushed `6de07565e301e0c35bee9db627f56d78b71ee98a` while `R-W12-CODEX-TEMPORAL-WIKI-ARCH-128` is still finishing its turn — harvest & audit once `completed`.
 
-## 4. Staged PR Drafts (`43` Total — DO NOT Open on `upstream` Without Owner Approval)
+## 4. Staged PR Drafts (`45` Total — DO NOT Open on `upstream` Without Owner Approval)
 1. `01-batched-training.md` (`feat/batched-training`)
 2. `02-sleep-consolidation.md` (`feat/sleep-consolidation`)
 3. `03-parallel-sweep-runtime.md` (`feat/parallel-sweep-runtime`)
@@ -68,15 +67,17 @@
 34. `34-three-tier-pareto-recovery.md` (`feat/three-tier-pareto-recovery`)
 35. `35-scaled-lwf-arch-matrix.md` (`feat/scaled-lwf-arch-matrix` @ `f324053`, VPS local pending push/sync)
 36. `36-jack-distraction-sleep-eval.md` (`feat/jack-distraction-sleep-eval` @ `0050d2c`)
-37. [`37-scaled-arch-cl-bench.md`](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/37-scaled-arch-cl-bench.md) (`feat/scaled-arch-cl-bench` @ `06b71d1`)
-38. [`38-modular-tbptt-cl-matrix.md`](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/38-modular-tbptt-cl-matrix.md) (`feat/modular-tbptt-cl-matrix` @ `70fe692`)
-39. [`39-titans-compiled-3tier-multisession.md`](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/39-titans-compiled-3tier-multisession.md) (`feat/titans-compiled-3tier-multisession` @ `a8ed2f3`)
-40. [`40-self-localized-titans-sleep.md`](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/40-self-localized-titans-sleep.md) (`feat/self-localized-titans-sleep` @ `47083fa`, VPS local pending push/sync)
-41. [`41-three-tier-joint-lwf-pareto.md`](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/41-three-tier-joint-lwf-pareto.md) (`feat/three-tier-joint-lwf-pareto` @ `c4ace72`, VPS local pending push/sync)
-42. [`42-rolling-lwf-8night-stress.md`](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/42-rolling-lwf-8night-stress.md) (`feat/rolling-lwf-8night-stress` @ `9a2334a`)
-43. [`43-temporal-wiki-bpe-bench.md`](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/43-temporal-wiki-bpe-bench.md) (`feat/temporal-wiki-bpe-bench` @ `3279c83`, VPS local pending push/sync)
+37. `37-scaled-arch-cl-bench.md` (`feat/scaled-arch-cl-bench` @ `06b71d1`)
+38. `38-modular-tbptt-cl-matrix.md` (`feat/modular-tbptt-cl-matrix` @ `70fe692`)
+39. `39-titans-compiled-3tier-multisession.md` (`feat/titans-compiled-3tier-multisession` @ `a8ed2f3`)
+40. `40-self-localized-titans-sleep.md` (`feat/self-localized-titans-sleep` @ `47083fa`, VPS local pending push/sync)
+41. `41-three-tier-joint-lwf-pareto.md` (`feat/three-tier-joint-lwf-pareto` @ `c4ace72`, VPS local pending push/sync)
+42. `42-rolling-lwf-8night-stress.md` (`feat/rolling-lwf-8night-stress` @ `9a2334a`)
+43. `43-temporal-wiki-bpe-bench.md` (`feat/temporal-wiki-bpe-bench` @ `3279c83`, VPS local pending push/sync)
+44. [`44-selective-lwf-8night-revisions.md`](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/44-selective-lwf-8night-revisions.md) (`feat/selective-lwf-8night-revisions` @ `d71bcd5`)
+45. [`45-jack-adversarial-importance-gate.md`](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/45-jack-adversarial-importance-gate.md) (`feat/jack-adversarial-importance-gate` @ `14bfdaa`)
 
-## 5. Active 12/12 Cluster Roster
+## 5. Active 15-Thread Cluster Roster (4 Hosts Live)
 ### Host R (`6/6` slots)
 1. [R-W12-CODEX-R9-UNIFIED-GATE: Label-Free R9 Gate Unifying Standard, Hard Adversarial & Mixed Regimes](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:468a94d9-287b-4a92-98de-856f34c7cd11)
 2. [R-W12-CODEX-TEMPORAL-WIKI-ARCH-128: Natural-Language BPE Mini-TemporalWiki 5-Arch + Modular Adapter Comparison](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:ecc3a5da-5282-45e4-b504-65921c0eff5e)
@@ -86,18 +87,22 @@
 6. [R-W13-CODEX-TITANS-COMPILATION-PERF: Fix Compiled Titans 0.66x CPU Slowdown via Bucketed Graphs & Batched Wake/Eval](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:e8873978-ef51-4dad-86c2-dd39b9ab5aa5)
 
 ### VPS (`6/6` slots)
-1. [VPS-AUDIT-CLAUDE-JACK-HARD-GATE: Cross-Family Audit of origin/feat/jack-adversarial-importance-gate (14bfdaa)](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:35687052-5037-45da-9cee-dcd34708331f)
-2. [VPS-REAUDIT-CLAUDE-JACK-WAKE-GATE: Re-Audit of origin/feat/jack-distraction-wake-gate (b7a36ea)](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:c0076b3e-bc26-4c25-8233-1390ac92fc72)
-3. [VPS-AUDIT-CLAUDE-SELECTIVE-LWF: Cross-Family Audit of origin/feat/selective-lwf-8night-revisions (d71bcd5)](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:2d6a81e9-dbf1-4a92-8e3f-9a1a4a40d1bd)
-4. [VPS-W13-CODEX-HARD-SELF-LOCALIZED: Shared-Vocab Variable-Count Adaptive Self-Localized Sleep](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:3c2f47c1-153e-45fb-91fd-8a5878f008d9)
-5. [VPS-W13-CODEX-TEMPORAL-WIKI-TRAINED: Strong-T0 Diverse-Template TemporalWiki with Low-Peak Hybrid & Selective LwF](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:e560d190-518c-41ae-85f0-e97364a280fc)
-6. [VPS-W13-CODEX-3TIER-LWF-SCALED: Attacking the 3-Tier Pareto Wall via Capacity (dim=128), Scoped Adapter & Conflict-Masked Sleep KL](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:040cf945-fd85-442a-9cfc-8755fa97dbdb)
+1. [VPS-W13-CODEX-HARD-SELF-LOCALIZED: Shared-Vocab Variable-Count Adaptive Self-Localized Sleep](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:3c2f47c1-153e-45fb-91fd-8a5878f008d9)
+2. [VPS-W13-CODEX-TEMPORAL-WIKI-TRAINED: Strong-T0 Diverse-Template TemporalWiki with Low-Peak Hybrid & Selective LwF](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:e560d190-518c-41ae-85f0-e97364a280fc)
+3. [VPS-W13-CODEX-3TIER-LWF-SCALED: Attacking the 3-Tier Pareto Wall via Capacity (dim=128), Scoped Adapter & Conflict-Masked Sleep KL](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:040cf945-fd85-442a-9cfc-8755fa97dbdb)
+4. [VPS-W14-CODEX-16NIGHT-LWF-DRIFT: 16-Night Double-Revision Horizon Stress of Selective LwF vs Online & Sleep KL](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:a5c987bd-b78d-4602-9d1f-e0d5d2884abd)
+5. [VPS-W14-CODEX-TITANS-CONFLICT-MULTISESSION: Active Conflict-Erase Tier-2 M + Conflict-Masked Scoped Sleep (4N & 8N)](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:dcec72ea-a57b-44a3-9cbd-f9ccdcbf3ef2)
+6. [VPS-W14-CODEX-DISTRACTION-REAL-BPE: Bridging R5/R7/R8 Importance Gating to Natural-Language BPE Prose](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:b15e86c7-93a2-4224-aa15-adb83b1a200a)
 
-### MacBook Air (`mcp:9809a8a2-e205-4373-863d-709b05d46c44`, `darwin/arm64`)
-- Cloned at `/Users/mehdibadawi/test-model-thing`; waiting for owner provider authentication (`codex` / `claude auth login`) before launching native Apple Silicon MLX sweeps.
+### MacBook Air (`2/2` slots, `darwin/arm64` Metal GPU MLX)
+1. [MAC-W13-CODEX-MLX-SCALED-DIM256: Native Apple Silicon Metal GPU dim=256 4L Multi-Arch Continual Learning Matrix](t3-thread://v2/96b0305f-4135-48fe-b9c5-766041200d08/mcp:0a93ce49-47d5-4e58-adf7-af0a81a04530)
+2. [MAC-W13-CODEX-MLX-TITANS-METAL: Metal GPU Bucketed Compiled Titans & 8-Night dim=128/256 Meta-Titans Sleep](t3-thread://v2/96b0305f-4135-48fe-b9c5-766041200d08/mcp:854322fb-5c52-48f7-9827-6877264791d6)
 
-## 6. Wake #19 Priorities
-1. Check `orchestrator_capabilities(environmentId="96b0305f-4135-48fe-b9c5-766041200d08")`; if `codex` or `claudeAgent` is authenticated on MacBook Air, dispatch Apple Silicon MLX sweeps (`cl-suite` / `titans` / `scaled_archs`).
-2. Harvest completed audits (`JACK-HARD-GATE`, `JACK-WAKE-GATE`, `SELECTIVE-LWF`) — stage PR drafts on `APPROVE` and launch Codex remediation on any `CHANGES_REQUESTED`.
-3. Cross-family audit completed Wave 12 & Wave 13 branches (`R9-UNIFIED-GATE`, `TEMPORAL-WIKI-ARCH-128`, `HARD-SELF-LOCALIZED`, `TEMPORAL-WIKI-TRAINED`, `3TIER-LWF-SCALED`, `SELECTIVE-LWF-ONLINE-BEAT`, `MODULAR-ADAPTER-ROUTER`, `INTEGRATED-CL-MATRIX`, `TITANS-COMPILATION-PERF`) as they finish.
-4. Keep `scheduled-task:1a87a24d-dbb9-4719-8699-a7184298a6f7` untouched at `15 min` until after `2026-12-01 16:00 PST / 19:00 EST / 18:00 CST`.
+### Host L (`1/3` active, `3.65 GB` free RAM)
+1. [L-W14-FIX-JACK-WAKE-GATE-M1: Remediate M1 & L1-L4 Cross-Platform Variance + Real-Model Pair Test on feat/jack-distraction-wake-gate](t3-thread://v2/f15dd948-e46f-4ee0-9913-2ea337974780/mcp:ef9b1b38-100a-4e06-bde0-920e31b8d33c)
+
+## 6. Wake #20 Priorities
+1. Harvest `L-W14-FIX-JACK-WAKE-GATE-M1` once pushed and launch final Claude cross-family re-audit on `origin/feat/jack-distraction-wake-gate`; harvest `R-W12-CODEX-TEMPORAL-WIKI-ARCH-128` (`origin/feat/temporal-wiki-arch-dim128` @ `6de0756+`) and dispatch cross-family audit.
+2. Harvest any finished Wave 13/14 workers across Host R, VPS, and MacBook Air Metal GPU MLX (if MacBook Air branches couldn't push directly or pushed to `origin`, dispatch cross-family `claudeAgent` audits on pushed branches or check `claude auth login` availability on MacBook Air).
+3. Record Apple Silicon Metal GPU MLX numbers & speedups prominently in `SCOREBOARD.md` once `MAC-W13-*` finish.
+4. Keep `scheduled-task:1a87a24d-dbb9-4719-8699-a7184298a6f7` untouched until after `2026-12-01 16:00 PST / 19:00 EST / 18:00 CST`.
