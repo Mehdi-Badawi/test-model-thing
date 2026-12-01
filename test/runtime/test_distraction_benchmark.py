@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import mlx.core as mx
 import pytest
+from mlx.utils import tree_flatten, tree_map
 
 from tmt.cli import cli
 from tmt.runtime import distraction_benchmark as benchmark
@@ -364,6 +365,41 @@ def test_paired_wake_step_sums_gradients_with_independent_traces():
         sum(primary.tokens[:i + 2]) + sum(extra.tokens[:i + 2]) + 2 * i for i in range(primary.target_tokens)
     ]
     assert model.snapshot() == primary.tokens[:-1]
+
+
+def test_paired_wake_gradients_match_independent_model_runs():
+    corpus = make_corpus(11, 2, 0)
+    primary = corpus.focus[0]
+    extra = next(slot.incoming for slot in corpus.stream if slot.partition == 'noise')
+
+    def capture_gradients(train, *records):
+        model = benchmark.new_model(corpus.tokenizer, 11)
+        gradients = []
+
+        def capture(_model, grads):
+            mx.eval(grads)
+            gradients.append(grads)
+
+        model.optimizer = SimpleNamespace(apply=capture)
+        assert train(model, *records) == len(gradients) == records[0].target_tokens
+        return gradients
+
+    primary_grads = capture_gradients(sleep.train_record, primary)
+    extra_grads = capture_gradients(sleep.train_record, extra)
+    paired_grads = capture_gradients(sleep.train_wake_pair, primary, extra)
+
+    # Each run uses the same backend, weights, and per-record operations.
+    max_dev = 0.0
+    for paired, left, right in zip(paired_grads, primary_grads, extra_grads, strict=True):
+        expected = tree_map(lambda a, b: a + b, left, right)
+        for (name, actual), (expected_name, reference) in zip(
+            tree_flatten(paired), tree_flatten(expected), strict=True,
+        ):
+            assert name == expected_name
+            deviation = mx.max(mx.abs(actual - reference)).item()
+            assert math.isfinite(deviation)
+            max_dev = max(max_dev, deviation)
+    assert max_dev == 0.0
 
 
 def test_elastic_optimizer_adds_anchor_gradient(monkeypatch):

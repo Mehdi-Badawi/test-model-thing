@@ -138,6 +138,19 @@ is `exp(stable_nll_0x - stable_nll - max(0, noise_memorization_gain))`. It
 starts at 1 and penalizes both deteriorating stable recall and increasing
 seen-party advantage. Read it alongside the revision scores.
 
+The original wake-gate tables used the MLX CPU backend under the
+first-generation Windows Subsystem for Linux. In an independent Linux CPU
+rerun at 10x, unchanged recall differed by about 15 percentage points
+for one R5 seed (seed 44, 93.75% originally and 78.12% on Linux) and about
+7 points for a cohort mean (the matched-syntax development control). The
+largest control cohort IFR difference was 0.044. Both runs showed that
+restoring wake chatter at matched rehearsal exposure raises seen-chatter
+recall and lowers IFR relative to R7. The exact routing checks
+also reproduced, including 25,920 optimizer steps per seed and 1,386
+revision exposures and 1,494 focus replays for seed 11 in both R7 and
+the control. See the [evaluation tables](../../docs/distraction-wake-gate-eval.md#exposure-matched-wake-control)
+for the original and Linux CPU results by cohort and syntax.
+
 JSON includes raw per-seed rows, cross-seed means and sample SDs,
 per-partition training counts and mean weights, and cumulative training
 throughput and evaluation time. Arm wall time is cumulative training time
