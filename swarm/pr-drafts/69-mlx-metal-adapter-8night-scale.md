@@ -1,0 +1,23 @@
+> **DRAFT FOR OWNER REVIEW — DO NOT OPEN ON `jrz97619761/test-model-thing` WITHOUT EXPLICIT APPROVAL**
+>
+> - **Fork Branch:** `Mehdi-Badawi/test-model-thing:feat/mlx-metal-adapter-8night-scale` *(pushed on `origin`)* -> **Target:** `jrz97619761/test-model-thing:experiments` *(note: rebase/squash with noreply identity before public/upstream PR to clean the `5` `.local` commits: `84cfb17, f9e217d, e50a855` predating `3080d8b`, plus `7519f31, 30b1762` on the sibling branch off `e50a855`)*
+> - **Commit SHA:** `df88ebae1dbbd8fc84065710f3738faa64666efb` *(strictly touches ONLY `docs/mlx-metal-adapter-8night-scale.md` and `test/runtime/test_metal_adapter_8night.py` over empty `src/` freeze `3b57c5c2d81b276718b0fb66fb5895b0ad1449f7`; `74/74` table lines identical vs `bfd5a5e`; noreply identity `313264730+Mehdi-Badawi@users.noreply.github.com` on `df88eba`)*
+> - **Cross-Family Audit Verdict:** **APPROVED** (`R-REAUDIT-CLAUDE-MLX-ADAPTER-8NIGHT`, `claudeAgent/claude-sonnet-5-5`, **`0` Critical / `0` High / `0` Medium / `0` Low**, `1` informational nit noting `3080d8b` branched at `e50a855`; all `7/7` prior findings `M1–M2` & `L1–L5` closed; **`278 passed, 14 skipped [Metal], 0 failed in 281.68s (4:41)`** Host R WSL1 CPU; remediation `208.04s`; initial audit `277 passed, 14 skipped in 257.39s`; Metal original `291 passed in 49.77s`)
+
+# PR Title: Benchmark 8-night multi-slot contrastive adapter scaling and per-seed disjoint OOD routing on Metal (`docs/mlx-metal-adapter-8night-scale.md`)
+
+## Summary & Held-Out (`231, 242, 253`) Metal GPU (`Device(gpu, 0)`) Results
+- **Honest Multi-Night Scaling (`src/tmt/runtime/metal_adapter_8night.py`):** Wave 17 single-revision `93.75–100%` recall did **not** hold on every sequential night. Across fresh held-out seeds `(231, 242, 253)` (`25%` 4-choice chance baseline), mean N8 updated recall was `77.08%` (`dim=256`) / `64.58%` (`dim=512`) at `1x` budget vs **`97.92%`** (`dim=256`) / **`87.50%`** (`dim=512`, `min 68.75%`) at `4x` budget.
+- **Equal/Stronger `4x` Baselines Disclosed Upfront:** At `4x`, `Online` (`100%` / `91.67%`) and `Selective LwF` (`100%` / `95.83%`) matched or exceeded the adapter on N8 updated recall at both dims; at `dim=512`, adapter unchanged retention (`31.25%`) trailed `Online 64` (`33.33%`) and `Online 16` (`37.50%`).
+- **OOD Rejection, Detach Parity & Routing Drops:** Rejected **`48/48`** distinct held-out byte-symbol keys (`16` per seed) and all tested trained background keys, with **`96/96` exact `0.0` detach parity**; Seed `253` missed enrolled exact queries (`31/32` at `dim=256`, `29/32` at `dim=512`; `3,136–16,384` active training targets reflect `Read` rows gated off during `train_window`). *(Read-query & trained-embedding follow-up executed in `feat/mlx-metal-trained-ood-8night`.)*
+
+## Verified Audit Closures (`M1–M2`, `L1–L5`)
+1. **`M1` (Tuning Effort):** Discloses explicitly that adapter rank, LR, fact weight, and `0.96` threshold were tuned on dev seeds whereas `Online` and `Selective LwF` used existing default settings without a comparable search.
+2. **`M2` (Training Drops & Query Misses):** Explains `Save`-only enrollment vs `Save`+`Read` training in `train_window` (`metal_ood.py:75-82`), attributing `3,136–16,384` target counts to gated-off `Read` rows, alongside Seed-253 `31/32` & `29/32` misses.
+3. **`L1–L4` & History Note:** Discloses random-init `nn.Embedding` weights for unseen bytes `128–255`, accurately states `(231, 242, 253)` are fresh vs tracked repo seeds (`11–154`) and swarm waves (`up to 220`), highlights `4x` baseline & `25%` chance comparisons, defers `finally: check_freeze` exception-masking caveat, cites initial audit `R-AUDIT-CLAUDE-MLX-ADAPTER-8NIGHT`, and documents the `5` `.local` commits requiring authorship cleanup.
+4. **`L5` (New CPU Boundary Test):** Adds `test_router_accepts_exact_threshold_and_rejects_just_below` in `test/runtime/test_metal_adapter_8night.py`, asserting `OODRouter.gates` (`metal_ood.py:59`, `best >= threshold` with `best > background + ood.MARGIN`) accepts exact `threshold` and rejects `threshold - 2^-24` (one float32 step below).
+
+## Diff Scope & Verification
+- **Diff vs `src/` Freeze (`3b57c5c..df88eba`):** Touches ONLY `docs/mlx-metal-adapter-8night-scale.md` and `test/runtime/test_metal_adapter_8night.py` (empty `src/` diff, `74/74` table lines identical vs `bfd5a5e`).
+- **Full Pytest Suite (Host R WSL1 CPU):** `278 passed, 14 skipped [Metal], 0 failed in 281.68s (4:41)` (`R-REAUDIT-CLAUDE-MLX-ADAPTER-8NIGHT`; remediation `208.04s`; initial audit `277 passed, 14 skipped in 257.39s`; Metal `291 passed in 49.77s`).
+- **Hygiene:** Zero tracked `runs/` files, zero PII/local paths in changed files, and GitHub noreply identity verified on `df88eba`.
