@@ -1,6 +1,6 @@
 # Upstream TMT GitHub Discussions & Partner Ideas Log (`jrz97619761/test-model-thing`)
 
-> **Last Checked:** `2026-12-01T23:40Z` (`2026-12-01 17:40 CST`) via read-only GitHub GraphQL query on `jrz97619761/test-model-thing` (`0` new updates since `2026-12-01T23:18Z`).
+> **Last Checked:** `2026-12-01T23:54Z` (`2026-12-01 17:54 CST`) via read-only GitHub GraphQL query on `jrz97619761/test-model-thing` (`0` new updates since `2026-12-01T23:18Z`).
 > **Policy:** **Strictly Read-Only Monitoring.** Never post comments, open discussions, open PRs, or push to `upstream` (`jrz97619761/test-model-thing`) without explicit owner approval. All continual-learning and architecture work we developed is unrestricted TMT work and is actively directed to test and advance our partners' ideas across the swarm.
 
 ---
@@ -13,6 +13,7 @@
 | **D#49** | `Goshujinsama`, `jrz97619761` | Does strong local recurrence (`gdn`/Mamba-like) **starve Titans core memory**, and do **CMS-FFN** & **Self-Modifying Titans (SMT)** mitigate it? | `VPS-W23-CODEX-RECURRENCE-STARVATION-SMT-CMS` (`feat/recurrence-starvation-smt-cms`) | VPS CPU (`gpt-6.2-sol`, `ultrafast`, `full-access`), **RUNNING** |
 | **D#52** | `jnh08xx`, `reyvvon`, `jrz97619761` | Multi-seed **made-up function definition recall** over long distractor spans: base model alone vs raw-text index vs hierarchical summary tree vs **internal "Robin" module** at matched retrieval budget. | `MAC-W23-CODEX-MLX-ROBIN-FUNCTION-RECALL` (`feat/mlx-robin-function-recall`) | MacBook Air Metal GPU (`gpt-6.1-terra`, `full-access`), **RUNNING** |
 | **D#41** (+ `D#49`) | `reyvvon`, `jrz97619761`, `Goshujinsama` | Vectorized sparse **"MoE for traces"** (`B=1/16/64` scaling), **output grammar/coherence**, **synthetic code writing/AST validity**, and `CMS-FFN`. | `MAC-W23-CODEX-MLX-MOE-TRACES-COHERENCE` (`feat/mlx-moe-traces-coherence`) | MacBook Air Metal GPU (`gpt-6.1-terra`, `full-access`), **RUNNING** |
+| **D#47** | `doctor112-1`, `7Sovaren`, `jrz97619761` | Heterogeneous pipeline layer chaining (`2+4` asymmetric "4060+4090" vs `3+3`), inter-node activation compression (`int8`/`int4`/top-k), and distinguishing hardware FP nondeterminism from malicious peers. | `VPS-W23-CODEX-DILOCO-HETEROGENEOUS-CHAIN` (`feat/diloco-heterogeneous-chain`) | VPS CPU (`gpt-6.2-sol`, `ultrafast`, `full-access`), **RUNNING** |
 
 ---
 
@@ -44,7 +45,7 @@
 
 6. **`D#47` [Ideas] (`doctor112-1`, updated `2026-12-01T07:42:21Z`, 3 comments) — *Decentralized Training.***
    - `doctor112-1`, `7Sovaren`, and `jrz97619761` discussed heterogeneous layer chaining (4090 vs 4060), inter-node activation compression without precision loss, ZK/PoW spam prevention, and hardware kernel non-determinism vs malicious nodes.
-   - **Existing Work & Backlog:** Complements our `APPROVED` Byzantine DiLoCo `feat/diloco-p2p-proto` (PR Draft `#6`, `3.98x` int8 compression, `0` blowup under corrupt peer via `trimmed_mean` / `coordinate_median`) and opens a future wave for **heterogeneous activation-compressed layer chaining + nondeterminism tolerance**.
+   - **Action:** Launched **`VPS-W23-CODEX-DILOCO-HETEROGENEOUS-CHAIN`** (`feat/diloco-heterogeneous-chain`, stacked on `origin/feat/gdn-cms-block`) benchmarking heterogeneous `2+4` vs `3+3` layer chaining (`tmt0`/`gdn`), boundary `fp32`/`int8`/`int4`/top-k compression, and `4`-peer `int8` DiLoCo separation of benign `1e-4`/`1e-3` FP nondeterminism vs corrupt peers on fresh seeds `(4001..4045)` (building on `APPROVED` `feat/diloco-p2p-proto` PR Draft `#6`).
 
 7. **`D#45` [Ideas] (`Mehdi-Badawi`, updated `2026-11-30T00:22:03Z`, 1 comment) — *Offering compute and continual-learning evaluation for TMT.***
    - Collaboration kickoff between `Mehdi-Badawi` and `jrz97619761`.
