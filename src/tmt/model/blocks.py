@@ -251,7 +251,7 @@ class Loss:
 
 # implementations
 
-class TMT0Block(Block):
+class _DiagonalTraceBlock(Block):
     supports_windows = True
 
     def __init__(self, config: Config, aux: Config) -> None:
@@ -272,8 +272,6 @@ class TMT0Block(Block):
         self._pending: int | None = None
         self._pending_slots: dict[int | tuple[int, int], int] | None = None
 
-        self.freezeall()
-
         # modules
         self.norm = nn.LayerNorm(config['dim'])
         self.weights = nn.Linear(config['dim'], config['dim'], bias = False)
@@ -289,7 +287,7 @@ class TMT0Block(Block):
     def dynamicfields(self) -> FieldNames: return ('embedids', 'embedrows')
 
     @property
-    def batchfields(self) -> FieldNames: return ('states', 'decaytrace')
+    def batchfields(self) -> FieldNames: return self.statefields + self.tracefields[:-len(self.dynamicfields)]
 
     def field_spec(self, name: str, batch_size: int) -> tuple[tuple[int | None, ...], mx.Dtype]:
         if name == 'embedids' and batch_size > 1: return (None, 2), mx.int32
@@ -299,65 +297,35 @@ class TMT0Block(Block):
 
     def features(self, x: mx.array) -> mx.array: return self.states
 
-    def __call__(self, inputs: Fields, probe: mx.array) -> FwdOutput:
-        decay = mx.sigmoid(self.decay)
-        state = (decay * self.states) + inputs['enc'] + probe
-        pred = inputs['x'] + self.silu(self.weights(self.norm(state)))
-
-        return pred, {'states': state}, {'decay': decay}
-
-    def grads(self, output: FwdOutput, grads: GradTree, probegrad: mx.array) -> BwdOutput:
-        token = int(output[0].item())   # output[0] is the input token array built from a Python int: no GPU wait
-        decay = output[2]['decay']
-
-        decayed = self.embedrows * decay
+    def _embedding_grads(
+        self, token: int, retention: mx.array, enc_derivative: mx.array, probegrad: mx.array
+    ) -> tuple[Fields, Fields]:
+        decayed = self.embedrows * retention
+        # Autodiff already includes the current token's contribution.
         enc_rows = probegrad * decayed
 
         slot = self._slots.get(token)
         if slot is None:
             ids = mx.concatenate([self.embedids, mx.array([token], dtype = mx.int32)])
-            rows = mx.concatenate([decayed, mx.ones((1, decayed.shape[1]), dtype = decayed.dtype)])
+            rows = mx.concatenate([decayed, enc_derivative[None, :]])
         else:
             ids = self.embedids
-            rows = decayed.at[slot].add(1.0)
-
-        decaytrace = (decay * self.decaytrace) + (decay * (1.0 - decay) * self.states)
-        grads['decay'] = probegrad * decaytrace
+            rows = decayed.at[slot].add(enc_derivative)
 
         self._pending = token
         return (
-            grads,
-            {'decaytrace': decaytrace, 'embedids': ids, 'embedrows': rows},
+            {'embedids': ids, 'embedrows': rows},
             {'encoder_ids': self.embedids, 'encoder_rows': enc_rows}
         )
 
-    def forward_window(self, inputs: Fields, probe: mx.array, window: Window) -> FwdOutput:
-        decay = mx.sigmoid(self.decay)
-        state = mx.where(window.keep, self.states + probe, 0.0)
-        history = [state]
-        for position in range(window.valid.shape[1]):
-            state = decay * state + inputs['enc'][:, position]
-            history.append(state)
+    def _window_prediction(self, x: mx.array, history: mx.array, window: Window) -> tuple[mx.array, Fields]:
+        prediction = x + self.silu(self.weights(self.norm(history[:, 1:])))
+        final = mx.take_along_axis(history, window.lengths[:, None, None], axis = 1)[:, 0]
+        return prediction, {'states': final if self._batch_size > 1 else final[0]}
 
-        previous = mx.stack(history[:-1], axis = 1)
-        prediction = inputs['x'] + self.silu(self.weights(self.norm(mx.stack(history[1:], axis = 1))))
-        final = mx.take_along_axis(mx.stack(history, axis = 1), window.lengths[:, None, None], axis = 1)[:, 0]
-        if self._batch_size == 1: final = final[0]
-        return prediction, {'states': final}, {'decay': decay, 'previous': previous}
-
-    def window_grads(self, output: FwdOutput, grads: GradTree, probegrad: mx.array, window: Window) -> BwdOutput:
-        # Autodiff handles the window's recurrence. The boundary probe supplies
-        # d(loss)/d(initial state), so only pre-window eligibility needs adding.
-        decay, previous = output[2]['decay'], output[2]['previous']
-        lengths = window.lengths
-        positions = mx.arange(window.valid.shape[1])
-        powers = mx.power(decay, mx.arange(positions.size + 1)[:, None])
-        distance = lengths[:, None] - 1 - positions
-        weights = mx.where(window.valid[..., None], powers[mx.maximum(distance, 0)], 0.0)
-        initial = mx.where(window.keep, self.decaytrace, 0.0)
-        decaytrace = powers[lengths] * initial + decay * (1.0 - decay) * mx.sum(weights * previous, axis = 1)
-        grads['decay'] += mx.sum(probegrad.reshape(initial.shape) * initial, axis = 0)
-
+    def _window_embedding_grads(
+        self, probegrad: mx.array, carry: mx.array, contributions: mx.array, window: Window,
+    ) -> tuple[Fields, Fields]:
         # Store only observed (lane, token) pairs. Keys are built from host tokens
         # so neither lookup nor per-token recurrence needs a device readback.
         batched = self._batch_size > 1
@@ -373,28 +341,28 @@ class TMT0Block(Block):
 
         lanes = mx.array(old_lanes, dtype = mx.int32)
         old_rows = self.embedrows[mx.array(old_indices, dtype = mx.int32)] if old_indices else self.embedrows[:0]
-        encoder_rows = old_rows * probegrad.reshape(initial.shape)[lanes] if old_lanes else old_rows
+        encoder_rows = old_rows * probegrad.reshape(carry.shape)[lanes] if old_lanes else old_rows
         old_count = len(slots)
-        rows = old_rows * powers[lengths[lanes]] if old_lanes else old_rows
+        rows = old_rows * carry[lanes] if old_lanes else old_rows
 
-        destinations, distances = [], []
+        destinations, token_lanes, positions = [], [], []
         for lane, tokens in enumerate(window.tokens):
             for position, token in enumerate(tokens):
                 key = (lane, token) if batched else token
                 destinations.append(slots.setdefault(key, len(slots)))
-                distances.append(len(tokens) - 1 - position)
+                token_lanes.append(lane)
+                positions.append(position)
 
-        rows = mx.concatenate([rows, mx.zeros((len(slots) - old_count, decay.size), dtype = rows.dtype)])
-        destination_ids, additions = sum_sparse_rows(destinations, powers[mx.array(distances, dtype = mx.int32)])
+        rows = mx.concatenate([rows, mx.zeros((len(slots) - old_count, rows.shape[1]), dtype = rows.dtype)])
+        destination_ids, additions = sum_sparse_rows(destinations, contributions[mx.array(token_lanes), mx.array(positions)])
         rows = rows.at[destination_ids].add(additions)
         ids = mx.array(list(slots), dtype = mx.int32)
         if batched: ids = ids.reshape(-1, 2)
-        else: decaytrace = decaytrace[0]
 
         self._pending_slots = slots
         encoder_ids, encoder_rows = sum_sparse_rows(old_tokens, encoder_rows)
         return (
-            grads, {'decaytrace': decaytrace, 'embedids': ids, 'embedrows': rows},
+            {'embedids': ids, 'embedrows': rows},
             {'encoder_ids': encoder_ids, 'encoder_rows': encoder_rows}
         )
 
@@ -409,7 +377,7 @@ class TMT0Block(Block):
 
             validation.require(
                 len(self._slots) == self.embedids.shape[0] == self.embedrows.shape[0],
-                'tmt0 embedding trace rows and token slots are out of sync'
+                'embedding trace rows and token slots are out of sync'
             )
 
     def reset(self) -> None:
@@ -421,15 +389,15 @@ class TMT0Block(Block):
     def validate_runtime(self, fields: Fields) -> None:
         batch_size = self.validate_snapshot(fields)
         ids, rows = fields['embedids'], fields['embedrows']
-        validation.require(ids.shape[0] == rows.shape[0], 'tmt0 embedding trace ids and rows differ in length')
+        validation.require(ids.shape[0] == rows.shape[0], 'embedding trace ids and rows differ in length')
 
         values = ids.tolist()
         if batch_size > 1:
             values = [tuple(pair) for pair in values]
-            validation.require(all(0 <= lane < batch_size for lane, _ in values), 'tmt0 embedding trace lane outside batch')
-        validation.require(len(set(values)) == len(values), 'tmt0 embedding trace ids are not unique')
+            validation.require(all(0 <= lane < batch_size for lane, _ in values), 'embedding trace lane outside batch')
+        validation.require(len(set(values)) == len(values), 'embedding trace ids are not unique')
         tokens = (token for _, token in values) if batch_size > 1 else values
-        validation.require(all(0 <= token < self.aux['vocab'] for token in tokens), 'tmt0 embedding trace id outside vocabulary')
+        validation.require(all(0 <= token < self.aux['vocab'] for token in tokens), 'embedding trace id outside vocabulary')
 
     def restore(self, fields: Fields) -> None:
         self.validate_runtime(fields)
@@ -455,6 +423,137 @@ class TMT0Block(Block):
             shape = (self._batch_size, self.aux['vocab'], self.embedrows.shape[1])
             return mx.zeros(shape).at[self.embedids[:, 0], self.embedids[:, 1]].add(self.embedrows)
         return mx.zeros((self.aux['vocab'], self.embedrows.shape[1])).at[self.embedids].add(self.embedrows)
+
+class TMT0Block(_DiagonalTraceBlock):
+    def __init__(self, config: Config, aux: Config) -> None:
+        super().__init__(config, aux)
+        self.freezeall()
+
+    def __call__(self, inputs: Fields, probe: mx.array) -> FwdOutput:
+        decay = mx.sigmoid(self.decay)
+        state = (decay * self.states) + inputs['enc'] + probe
+        pred = inputs['x'] + self.silu(self.weights(self.norm(state)))
+        return pred, {'states': state}, {'decay': decay}
+
+    def grads(self, output: FwdOutput, grads: GradTree, probegrad: mx.array) -> BwdOutput:
+        token = int(output[0].item())
+        decay = output[2]['decay']
+        traces, encoder = self._embedding_grads(token, decay, mx.ones_like(decay), probegrad)
+        decaytrace = (decay * self.decaytrace) + (decay * (1.0 - decay) * self.states)
+        grads['decay'] = probegrad * decaytrace
+        traces['decaytrace'] = decaytrace
+        return grads, traces, encoder
+
+    def forward_window(self, inputs: Fields, probe: mx.array, window: Window) -> FwdOutput:
+        decay = mx.sigmoid(self.decay)
+        state = mx.where(window.keep, self.states + probe, 0.0)
+        history = [state]
+        for position in range(window.valid.shape[1]):
+            state = decay * state + inputs['enc'][:, position]
+            history.append(state)
+
+        history = mx.stack(history, axis = 1)
+        prediction, final = self._window_prediction(inputs['x'], history, window)
+        return prediction, final, {'decay': decay, 'previous': history[:, :-1]}
+
+    def window_grads(self, output: FwdOutput, grads: GradTree, probegrad: mx.array, window: Window) -> BwdOutput:
+        # Autodiff handles the recurrence inside the window. The probe supplies
+        # d(loss)/d(initial state) for the carried eligibility.
+        decay, previous = output[2]['decay'], output[2]['previous']
+        lengths = window.lengths
+        positions = mx.arange(window.valid.shape[1])
+        powers = mx.power(decay, mx.arange(positions.size + 1)[:, None])
+        distance = lengths[:, None] - 1 - positions
+        weights = mx.where(window.valid[..., None], powers[mx.maximum(distance, 0)], 0.0)
+        initial = mx.where(window.keep, self.decaytrace, 0.0)
+        carry = powers[lengths]
+        decaytrace = carry * initial + decay * (1.0 - decay) * mx.sum(weights * previous, axis = 1)
+        grads['decay'] += mx.sum(probegrad.reshape(initial.shape) * initial, axis = 0)
+        traces, encoder = self._window_embedding_grads(probegrad, carry, weights, window)
+        traces['decaytrace'] = decaytrace if self._batch_size > 1 else decaytrace[0]
+        return grads, traces, encoder
+
+class TMT1Block(_DiagonalTraceBlock):
+    # Each gate parameter has one eligibility value per state coordinate.
+    _gate_params = ('decay', 'retention_weight', 'write_bias', 'write_weight')
+    _gate_traces = ('decaytrace', 'retention_weight_trace', 'write_bias_trace', 'write_weight_trace')
+
+    def __init__(self, config: Config, aux: Config) -> None:
+        super().__init__(config, aux)
+        self.retention_weight = mx.full((config['dim'],), 0.5)
+        self.write_bias = mx.zeros_like(self.decay)
+        self.write_weight = mx.full((config['dim'],), 0.5)
+        for field in self._gate_traces[1:]:
+            setattr(self, field, mx.zeros_like(self.decaytrace))
+        self.freezeall()
+
+    @property
+    def tracefields(self) -> FieldNames: return self._gate_traces + self.dynamicfields
+
+    def _gates(self, enc: mx.array) -> tuple[mx.array, mx.array]:
+        return mx.sigmoid(self.decay + self.retention_weight * enc), mx.sigmoid(self.write_bias + self.write_weight * enc)
+
+    def __call__(self, inputs: Fields, probe: mx.array) -> FwdOutput:
+        # Gating on the shared encoder input keeps the recurrence diagonal even in a stack.
+        enc = inputs['enc']
+        retention, write = self._gates(enc)
+        state = retention * self.states + write * enc + probe
+        pred = inputs['x'] + self.silu(self.weights(self.norm(state)))
+
+        return pred, {'states': state}, {'enc': enc, 'retention': retention, 'write': write}
+
+    def grads(self, output: FwdOutput, grads: GradTree, probegrad: mx.array) -> BwdOutput:
+        token = int(output[0].item())
+        enc, retention, write = (output[2][name] for name in ('enc', 'retention', 'write'))
+        retention_derivative = retention * (1.0 - retention) * self.states
+        write_derivative = write * (1.0 - write) * enc
+        enc_derivative = write + retention_derivative * self.retention_weight + write_derivative * self.write_weight
+        traces, encoder = self._embedding_grads(token, retention, enc_derivative, probegrad)
+
+        local_derivatives = (retention_derivative, retention_derivative * enc, write_derivative, write_derivative * enc)
+        for param, field, local in zip(self._gate_params, self._gate_traces, local_derivatives):
+            carried = retention * getattr(self, field)
+            grads[param] = grads[param] + probegrad * carried
+            traces[field] = carried + local
+
+        return grads, traces, encoder
+
+    def forward_window(self, inputs: Fields, probe: mx.array, window: Window) -> FwdOutput:
+        enc = inputs['enc']
+        retention, write = self._gates(enc)
+        state = mx.where(window.keep, self.states + probe, 0.0)
+        history = [state]
+        for position in range(window.valid.shape[1]):
+            state = retention[:, position] * state + write[:, position] * enc[:, position]
+            history.append(state)
+
+        history = mx.stack(history, axis = 1)
+        prediction, final = self._window_prediction(inputs['x'], history, window)
+        return prediction, final, {'enc': enc, 'retention': retention, 'write': write, 'previous': history[:, :-1]}
+
+    def window_grads(self, output: FwdOutput, grads: GradTree, probegrad: mx.array, window: Window) -> BwdOutput:
+        enc, retention, write, previous = (output[2][name] for name in ('enc', 'retention', 'write', 'previous'))
+        valid = window.valid[..., None]
+        # Each local trace is retained through the later valid inputs in its lane.
+        carry = mx.ones_like(retention[:, 0])
+        suffixes = []
+        for position in reversed(range(window.valid.shape[1])):
+            suffixes.append(carry)
+            carry = carry * mx.where(valid[:, position], retention[:, position], 1.0)
+        weights = mx.where(valid, mx.stack(suffixes[::-1], axis = 1), 0.0)
+
+        retention_derivative = retention * (1.0 - retention) * previous
+        write_derivative = write * (1.0 - write) * enc
+        enc_derivative = write + retention_derivative * self.retention_weight + write_derivative * self.write_weight
+        traces, encoder = self._window_embedding_grads(probegrad, carry, weights * enc_derivative, window)
+
+        local_derivatives = (retention_derivative, retention_derivative * enc, write_derivative, write_derivative * enc)
+        for param, field, local in zip(self._gate_params, self._gate_traces, local_derivatives):
+            initial = mx.where(window.keep, getattr(self, field), 0.0)
+            grads[param] += mx.sum(probegrad.reshape(initial.shape) * initial, axis = 0)
+            final = carry * initial + mx.sum(weights * local, axis = 1)
+            traces[field] = final if self._batch_size > 1 else final[0]
+        return grads, traces, encoder
 
 class CEOnlyLoss(Loss):
     nll = 'ce'
@@ -505,7 +604,8 @@ class TMT0Loss(Loss):
 # register
 
 BLOCKS: dict[str, Any] = {
-    'tmt0': TMT0Block
+    'tmt0': TMT0Block,
+    'tmt1': TMT1Block
 }
 
 LOSSES: dict[str, Any] = {
