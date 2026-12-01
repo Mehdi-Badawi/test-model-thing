@@ -13,7 +13,7 @@ from tmt.model.model import Model, Optimizer
 from tmt.runtime.distraction_data import Record
 
 
-SLEEP_ARMS = ('R4', 'R5', 'R6')
+SLEEP_ARMS = ('R4', 'R5', 'R6', 'R7')
 CYCLE_RECORDS = 24
 WAKE_RECORDS = CYCLE_RECORDS // 2
 RECENT_REPLAYS = WAKE_RECORDS // 2
@@ -108,14 +108,19 @@ class SleepPlan:
     admitted: tuple[int, ...]
     recent: tuple[int, ...]
     focus: tuple[Record, ...]
+    wake_focus: tuple[Record, ...]
 
 
 class SleepConsolidation:
-    def __init__(self, teacher: FocusTeacher, focus: tuple[Record, ...], seed: int, *, gated: bool):
+    def __init__(
+        self, teacher: FocusTeacher, focus: tuple[Record, ...], seed: int, *, gated: bool, gate_wake: bool = False,
+    ):
         self.teacher = teacher
         self.focus = tuple(dict.fromkeys(focus))
         self.rng = Random(f'distraction-sleep:{seed}')
-        self.threshold = max(teacher.context_surprisal(record.prompt) for record in self.focus) if gated else None
+        self.wake_focus_rng = Random(f'distraction-wake-focus:{seed}')
+        self.gate_wake = gate_wake
+        self.threshold = max(teacher.context_surprisal(record.prompt) for record in self.focus) if gated or gate_wake else None
 
     def plan(self, incoming: tuple[Record, ...]) -> SleepPlan:
         if len(incoming) != CYCLE_RECORDS:
@@ -124,15 +129,22 @@ class SleepConsolidation:
             index for index, record in enumerate(incoming)
             if self.threshold is None or self.teacher.context_surprisal(record.prompt) <= self.threshold
         )
-        wake = tuple(sorted(self.rng.sample(range(CYCLE_RECORDS), WAKE_RECORDS)))
+        wake_sample = self.rng.sample(range(CYCLE_RECORDS), WAKE_RECORDS)
         ranked = self.rng.sample(range(CYCLE_RECORDS), CYCLE_RECORDS)
+        wake_focus = ()
+        if self.gate_wake:
+            # Prefer the paired wake draw, then backfill from other admitted arrivals.
+            wake_order = dict.fromkeys((*wake_sample, *ranked))
+            wake_sample = [index for index in wake_order if index in eligible][:WAKE_RECORDS]
+            wake_focus = tuple(self.wake_focus_rng.sample(self.focus, WAKE_RECORDS - len(wake_sample)))
         recent = tuple(index for index in ranked if index in eligible)[:RECENT_REPLAYS]
         focus = tuple(self.rng.sample(self.focus, WAKE_RECORDS)[:WAKE_RECORDS - len(recent)])
-        return SleepPlan(wake, eligible, recent, focus)
+        return SleepPlan(tuple(sorted(wake_sample)), eligible, recent, focus, wake_focus)
 
     def train_cycle(self, model: Model, incoming: tuple[Record, ...]) -> tuple[SleepPlan, int, int]:
         plan = self.plan(incoming)
-        wake_updates = sum(train_record(model, incoming[index]) for index in plan.wake)
+        wake_updates = sum(train_record(model, focus) for focus in plan.wake_focus)
+        wake_updates += sum(train_record(model, incoming[index]) for index in plan.wake)
         sleep_updates = 0
         optimizer = model.optimizer
         if isinstance(optimizer, ElasticOptimizer):

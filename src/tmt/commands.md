@@ -36,12 +36,15 @@ from synthetic object IDs and a fixed vocabulary under the repo's MIT license.
 
 ```sh
 python -m tmt distraction-benchmark --seeds 11 22 33 --output distraction.json
+python -m tmt distraction-benchmark --seeds 44 55 --arms R0 FormatControl R1 R2 R5 R7 --matched-syntax --output matched.json
 ```
 
 The command defaults to seeds 11, 22, and 33, six warmup passes, and twelve
 focus passes. Use `--warmup-epochs` (zero or more) and `--focus-epochs` (two
-or more) to change the phase lengths. Output goes to stdout or to a new JSON
-file with `--output`. Progress goes to stderr.
+or more) to change the phase lengths. Use `--arms` to select a subset.
+Output goes to stdout or to a new JSON file with `--output`. Both use strict
+JSON, with non-finite values represented as `null`. Metric summaries use
+finite values and report their count. Progress goes to stderr.
 
 A small TMT0 with a fixed byte BPE vocabulary learns 24 synthetic board
 facts after warmup on reserved IDs. Eight board facts receive different
@@ -50,6 +53,12 @@ IDs have the same answer distribution and are held out from training. Two
 exam-style prompt templates use disjoint wrappers and share the local
 record syntax, status vocabulary, and fact keys. The task measures recall
 and revision under changes to the framing of synthetic facts.
+
+With `--matched-syntax`, incoming chatter uses the revision wrapper. Every
+chatter prompt then differs from a revision prompt only in the entity token.
+The corresponding neutral control slots match the new wrapper. The tokenizer,
+warmup, focus, entity IDs, answers, stream order, and probes are paired across
+the two conditions. Entity IDs are atomic BPE tokens in the scored prompts.
 
 For each seed all arms share the immediate 0x checkpoint, including AdamW
 state. Each later point is a nested prefix of one fixed incoming stream.
@@ -69,6 +78,7 @@ token supplies context and all subsequent tokens count toward the budget.
 | R4 | Sleep KL. Train during wake, then replay recent arrivals and focus examples. Add forward KL from the frozen post-focus model on focus replay. |
 | R5 | Salience-gated Sleep KL. Use the R4 schedule with a frozen-model context-surprisal cutoff for recent replay. |
 | R6 | Elastic Anchor + Sleep KL. Add a squared distance penalty on the post-focus parameters during R4 sleep updates. |
+| R7 | Dual-Gated Wake + Sleep KL. Use the same cutoff for wake arrivals and for recent replay, with focus replay filling spare slots. |
 
 The sleep arms share a 24-arrival cycle. A seeded draw chooses 12 wake
 records for cross-entropy training in arrival order. The remaining 12
@@ -81,16 +91,23 @@ teacher is the 0x model, reset before every context. Recent replay uses
 cross-entropy. R6 adds `0.01 * ||weights - focus_weights||² / 2` to each
 sleep update. Wake, replay, and the regularizers share one AdamW schedule.
 
-R5 admits an arrival when the 0x teacher's mean next-token NLL over its
+R5 and R7 admit an arrival when the 0x teacher's mean next-token NLL over its
 prompt body is at most the maximum measured on the distinct focus prompts.
 The gate drops the leading wrapper token and scores the remaining prompt
 from a reset state. It uses the prompt tokens and the teacher's predictions.
 The admission decision is independent of the answer, partition labels,
 replay and neutral slot metadata, and held-out probes. The same context
-can pass after its answer changes. Chatter can still receive wake updates.
-If fewer than six arrivals pass, focus replay fills the open positions.
-The sleep audit counts admitted and replayed records by partition after
-training, and reports wake and sleep update counts.
+can pass after its answer changes. If fewer than six arrivals pass, focus
+replay fills the open sleep positions.
+
+R5's wake draw can train any arrival. R7 keeps admitted records from that draw
+and fills vacant wake slots from other admitted arrivals in the seeded order.
+If fewer than twelve arrivals pass, R7 uses cross-entropy on randomly drawn
+focus records for the remaining wake slots, then trains the selected arrivals
+in stream order. This keeps twelve wake and twelve sleep records per cycle.
+R5 and R7 use the same sleep selections. The audit counts wake arrivals,
+buffer admissions, and recent replays by partition after routing, and reports
+wake focus replay records and actual wake and sleep updates.
 
 Answer NLL is in nats per answer token under teacher forcing. Contrastive
 margin subtracts target NLL from the equal-length alternative's NLL.

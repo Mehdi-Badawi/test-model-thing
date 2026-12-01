@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from math import exp
+from math import exp, inf, isfinite
 from statistics import mean, stdev
 from time import perf_counter
 from typing import Any
@@ -31,6 +31,13 @@ MODEL_CONFIG = {
     'dim': 48, 'layers': 1, 'spread': 4, 'loss': 'ceonly', 'lr': (1, 2, 0.025),
 }
 SURPRISE_THRESHOLD = 2.0
+
+
+def exp_metric(value: float) -> float:
+    try:
+        return exp(value)
+    except OverflowError:
+        return inf
 
 
 def new_model(tokenizer: BPE, seed: int) -> Model:
@@ -165,7 +172,7 @@ def evaluate(
         nll = mean(score.nll for score in scores)
         metrics.update({
             f'{cohort}_target_span_nll': nll,
-            f'{cohort}_perplexity': exp(nll),
+            f'{cohort}_perplexity': exp_metric(nll),
             f'{cohort}_greedy_prefix_accuracy': mean(score.greedy_match for score in scores),
         })
     return metrics, old_matches
@@ -178,7 +185,9 @@ def noise_metrics(metrics: dict, baseline: dict) -> dict:
     retention = baseline['stable_target_span_nll'] - metrics['stable_target_span_nll']
     return {
         'noise_memorization_gain': noise_gain,
-        'importance_filtering_ratio': exp(retention - max(0.0, noise_gain)),
+        'importance_filtering_ratio': (
+            exp_metric(retention - max(0.0, noise_gain)) if isfinite(noise_gain) else float('nan')
+        ),
     }
 
 
@@ -203,11 +212,16 @@ class SleepAudit:
         self.wake_updates = self.sleep_updates = self.cycles = 0
         self.admitted = dict.fromkeys(('noise', 'updated'), 0)
         self.recent = self.admitted.copy()
+        self.wake_arrivals = self.admitted.copy()
+        self.wake_focus = 0
 
     def add(self, slots: tuple[Slot, ...], plan: SleepPlan, wake_updates: int, sleep_updates: int):
         self.cycles += 1
         self.wake_updates += wake_updates
         self.sleep_updates += sleep_updates
+        self.wake_focus += len(plan.wake_focus)
+        for index in plan.wake:
+            self.wake_arrivals[slots[index].partition] += 1
         for index in plan.admitted:
             self.admitted[slots[index].partition] += 1
         for index in plan.recent:
@@ -218,12 +232,16 @@ class SleepAudit:
             'cycles': self.cycles, 'wake_updates': self.wake_updates, 'sleep_updates': self.sleep_updates,
             'gate_threshold_nats': threshold,
             'buffer_admitted_records': self.admitted.copy(), 'recent_replay_records': self.recent.copy(),
+            'wake_arrival_records': self.wake_arrivals.copy(), 'wake_focus_replay_records': self.wake_focus,
         }
 
 
-def run_seed(seed: int, focus_epochs: int, warmup_epochs: int, progress: Callable[[str], None]) -> dict:
+def run_seed(
+    seed: int, focus_epochs: int, warmup_epochs: int, progress: Callable[[str], None],
+    *, arms: tuple[str, ...] = ARMS, matched_syntax: bool = False,
+) -> dict:
     started = perf_counter()
-    corpus = make_corpus(seed, focus_epochs, warmup_epochs)
+    corpus = make_corpus(seed, focus_epochs, warmup_epochs, matched_syntax=matched_syntax)
     model = new_model(corpus.tokenizer, seed)
     phases = {}
     for phase, records in (('warmup', corpus.warmup), ('focus', corpus.focus)):
@@ -240,7 +258,7 @@ def run_seed(seed: int, focus_epochs: int, warmup_epochs: int, progress: Callabl
     progress(f'seed {seed}: focus complete, 0x salient greedy accuracy {baseline["salient_greedy_prefix_accuracy"]:.3f}')
 
     rows = []
-    for arm in ARMS:
+    for arm in arms:
         if arm != 'R0':
             model = new_model(corpus.tokenizer, seed)
             state.restore(model)
@@ -269,7 +287,9 @@ def run_seed(seed: int, focus_epochs: int, warmup_epochs: int, progress: Callabl
                         if arm == 'R6':
                             model.optimizer = ElasticOptimizer(model.config, model.aux)
                             state.restore(model)
-                        sleep = SleepConsolidation(FocusTeacher(teacher), corpus.focus, seed, gated=arm == 'R5')
+                        sleep = SleepConsolidation(
+                            FocusTeacher(teacher), corpus.focus, seed, gated=arm in ('R5', 'R7'), gate_wake=arm == 'R7',
+                        )
                     for index in range(previous, end, CYCLE_RECORDS):
                         slots = corpus.stream[index:min(index + CYCLE_RECORDS, end)]
                         plan, wake_steps, sleep_steps = sleep.train_cycle(model, tuple(slot.incoming for slot in slots))
@@ -277,7 +297,7 @@ def run_seed(seed: int, focus_epochs: int, warmup_epochs: int, progress: Callabl
                         audit.add(slots, plan, wake_steps, sleep_steps)
                         for selected in (*plan.wake, *plan.recent):
                             partition_counts[slots[selected].partition] += 1
-                        partition_counts['replay'] += len(plan.focus)
+                        partition_counts['replay'] += len(plan.focus) + len(plan.wake_focus)
                     weight_sums = partition_counts.copy()
                 train_seconds += perf_counter() - start
                 if updates != multiple * corpus.focus_tokens or int(model.optimizer.opt.step.item()) != focus_step + updates:
@@ -324,7 +344,7 @@ def run_seed(seed: int, focus_epochs: int, warmup_epochs: int, progress: Callabl
 
 
 def summarize(values) -> dict:
-    observed = [value for value in values if value is not None]
+    observed = [value for value in values if value is not None and isfinite(value)]
     return {
         'n': len(observed),
         'mean': mean(observed) if observed else None,
@@ -337,15 +357,19 @@ def run_benchmark(
     focus_epochs: int = DEFAULT_FOCUS_EPOCHS,
     warmup_epochs: int = DEFAULT_WARMUP_EPOCHS,
     progress: Callable[[str], None] = lambda _: None,
+    *, arms: tuple[str, ...] = ARMS, matched_syntax: bool = False,
 ) -> dict:
     validation.require(bool(seeds) and len(set(seeds)) == len(seeds), 'provide at least one distinct seed')
     for seed in seeds:
         validation.seed(seed)
     validation.require(type(focus_epochs) is int and focus_epochs >= 2, 'focus epochs must be an integer >= 2')
     validation.require(type(warmup_epochs) is int and warmup_epochs >= 0, 'warmup epochs must be a nonnegative integer')
+    validation.require(bool(arms) and len(set(arms)) == len(arms), 'provide at least one distinct arm')
+    validation.require(all(arm in ARMS for arm in arms), f'arms must be chosen from {", ".join(ARMS)}')
+    validation.require(type(matched_syntax) is bool, 'matched_syntax must be a boolean')
 
     start = perf_counter()
-    runs = [run_seed(seed, focus_epochs, warmup_epochs, progress) for seed in seeds]
+    runs = [run_seed(seed, focus_epochs, warmup_epochs, progress, arms=arms, matched_syntax=matched_syntax) for seed in seeds]
     summary = []
     for group in zip(*(run['curve'] for run in runs), strict=True):
         first = group[0]
@@ -360,12 +384,14 @@ def run_benchmark(
             )},
         })
     return {
-        'benchmark': 'focus-distraction-v2',
+        'benchmark': 'focus-distraction-v3',
         'dataset_license': 'MIT',
         'seeds': list(seeds),
         'settings': {
             'focus_epochs': focus_epochs,
             'warmup_epochs': warmup_epochs,
+            'arms': list(arms),
+            'matched_syntax': matched_syntax,
             'model': checkpoint.group_config(MODEL_CONFIG),
             'surprise_threshold_nats': SURPRISE_THRESHOLD,
             'probe_templates': list(PROBE_TEMPLATES),

@@ -87,6 +87,28 @@ def test_synthetic_partitions_and_nested_stream(seed):
                 assert slot.replay.target_tokens == slot.incoming.target_tokens
 
 
+def test_matched_syntax_changes_only_chatter_wrappers_and_their_controls():
+    wrapped = make_corpus(11, 2, 1)
+    matched = make_corpus(11, 2, 1, matched_syntax=True)
+    assert replace(matched, tokenizer=wrapped.tokenizer, stream=wrapped.stream) == wrapped
+    assert matched.tokenizer.mergelist() == wrapped.tokenizer.mergelist()
+    focus_prompt = matched.focus[0].prompt
+    for original, ablated in zip(wrapped.stream, matched.stream, strict=True):
+        if original.partition == 'updated':
+            assert original == ablated
+            continue
+        changed = tuple(
+            replace(record, prompt=(focus_prompt[0], *record.prompt[1:]))
+            for record in (original.incoming, original.neutral)
+        )
+        assert ablated == replace(original, incoming=changed[0], neutral=changed[1])
+        differing_positions = [
+            index for index, (old, new) in enumerate(zip(focus_prompt, ablated.incoming.prompt, strict=True))
+            if old != new
+        ]
+        assert differing_positions == [4]
+
+
 def test_answer_span_and_unconstrained_autoregressive_argmax(monkeypatch):
     logits = mx.array([1.0, 2.0, 3.0])
     next_by_input = {0: mx.array([1.0, 4.0, 2.0]), 2: mx.array([4.0, 1.0, 2.0])}
@@ -140,6 +162,10 @@ def test_noise_penalty_and_sample_sd():
     }
     assert benchmark.summarize([1, 2, None, 3]) == {'n': 3, 'mean': 2, 'sd': statistics.stdev([1, 2, 3])}
     assert benchmark.summarize([None]) == {'n': 0, 'mean': None, 'sd': None}
+    assert benchmark.summarize([1, math.nan, math.inf, -math.inf]) == {'n': 1, 'mean': 1, 'sd': None}
+    diverged = {**metrics, 'noise_seen_target_span_nll': math.nan}
+    assert math.isnan(benchmark.noise_metrics(diverged, baseline)['importance_filtering_ratio'])
+    assert benchmark.exp_metric(1000.0) == math.inf
 
 
 def test_sleep_gate_uses_prompt_body_and_replay_teacher_uses_focus(monkeypatch):
@@ -202,6 +228,55 @@ def test_sleep_kl_matches_teacher_and_only_differentiates_student():
     assert objective(student).item() - plain == pytest.approx(sleep.KL_WEIGHT * kl)
     assert mx.grad(objective)(student).tolist() == pytest.approx([1.25, -1.25])
     assert objective(teacher).item() == pytest.approx(-math.log(0.75))
+
+
+@pytest.mark.parametrize('eligible_count', (0, 3, 17, sleep.CYCLE_RECORDS))
+def test_dual_gate_routes_both_phases_and_preserves_budgets(monkeypatch, eligible_count):
+    corpus = make_corpus(11, 2, 0, matched_syntax=True)
+    noise = next(slot.incoming for slot in corpus.stream if slot.partition == 'noise')
+    familiar_prompts = {record.prompt for record in corpus.focus}
+
+    class Teacher:
+        def context_surprisal(self, prompt):
+            assert isinstance(prompt, tuple)
+            return 1.0 if prompt in familiar_prompts else 2.0
+
+        def replay_targets(self, record):
+            assert record in corpus.focus
+            return object()
+
+    incoming = tuple(
+        replace(record, answer=noise.answer, ending=noise.ending)
+        for record in corpus.focus[:eligible_count]
+    ) + (noise,) * (sleep.CYCLE_RECORDS - eligible_count)
+    r5 = sleep.SleepConsolidation(Teacher(), corpus.focus, 11, gated=True)
+    r7 = sleep.SleepConsolidation(Teacher(), corpus.focus, 11, gated=True, gate_wake=True)
+    trained = []
+
+    def capture(model, record, *, teacher_log_probs=None):
+        trained.append((record, teacher_log_probs is not None))
+        return record.target_tokens
+
+    monkeypatch.setattr(sleep, 'train_record', capture)
+    model = benchmark.new_model(corpus.tokenizer, 11)
+    for _ in range(2):
+        trained.clear()
+        control = r5.plan(incoming)
+        plan, wake_updates, sleep_updates = r7.train_cycle(model, incoming)
+        assert plan.admitted == control.admitted == tuple(range(eligible_count))
+        assert plan.recent == control.recent
+        assert plan.focus == control.focus
+        assert set(plan.wake) <= set(plan.admitted)
+        assert set(control.wake) & set(plan.admitted) <= set(plan.wake)
+        assert len(plan.wake) == min(eligible_count, sleep.WAKE_RECORDS)
+        assert len(plan.wake_focus) == sleep.WAKE_RECORDS - len(plan.wake)
+        assert wake_updates == sleep_updates == sleep.WAKE_RECORDS * noise.target_tokens
+        assert trained[:sleep.WAKE_RECORDS] == [(record, False) for record in (
+            *plan.wake_focus, *(incoming[index] for index in plan.wake),
+        )]
+        assert [record for record, kl in trained[sleep.WAKE_RECORDS:] if kl] == list(plan.focus)
+        assert [record for record, kl in trained[sleep.WAKE_RECORDS:] if not kl] == [incoming[i] for i in plan.recent]
+        assert all(record != noise for record, _ in trained)
 
 
 def test_elastic_optimizer_adds_anchor_gradient(monkeypatch):
@@ -280,13 +355,25 @@ def test_cli_runs_exact_deterministic_curves(tmp_path, monkeypatch):
                 assert audit['cycles'] * sleep.CYCLE_RECORDS == row['stream_records']
                 recent = sum(audit['recent_replay_records'].values())
                 assert recent <= audit['cycles'] * sleep.RECENT_REPLAYS
-                assert row['trained_records']['replay'] + recent == row['stream_records'] // 2
+                half = row['stream_records'] // 2
+                wake_focus = audit['wake_focus_replay_records']
+                assert row['trained_records']['replay'] + recent == half + wake_focus
+                assert sum(audit['wake_arrival_records'].values()) + wake_focus == half
                 incoming = rows['R1', multiple]['trained_records']
                 if arm == 'R5':
                     assert audit['buffer_admitted_records']['updated'] == incoming['updated']
                     assert audit['buffer_admitted_records']['noise'] <= incoming['noise']
+                elif arm == 'R7':
+                    control_audit = rows['R5', multiple]['sleep']
+                    for key in ('gate_threshold_nats', 'buffer_admitted_records', 'recent_replay_records'):
+                        assert audit[key] == control_audit[key]
+                    for partition, count in audit['wake_arrival_records'].items():
+                        assert count <= audit['buffer_admitted_records'][partition]
+                        assert row['trained_records'][partition] == count + audit['recent_replay_records'][partition]
                 else:
                     assert audit['buffer_admitted_records'] == {key: incoming[key] for key in ('noise', 'updated')}
+                if arm != 'R7':
+                    assert audit['wake_focus_replay_records'] == 0
                 if arm == 'R6':
                     assert audit == rows['R4', multiple]['sleep']
                     assert row['trained_records'] == rows['R4', multiple]['trained_records']
@@ -304,3 +391,21 @@ def test_cli_rejects_existing_output_before_training(tmp_path, monkeypatch, forb
         cli.main(['distraction-benchmark', '--output', str(output)])
     assert raised.value.code == 1
     assert output.read_text() == 'previous result'
+
+
+def test_cli_serializes_nonfinite_results_the_same_way_for_both_destinations(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli, 'version', lambda: 'tmt test')
+
+    def diverged(*, arms, matched_syntax, progress):
+        assert arms == ['R5', 'R7']
+        assert matched_syntax is True
+        return {'runs': [{'metrics': (math.nan, math.inf, -math.inf, 1.0), 'updates': 9}]}
+
+    monkeypatch.setattr(benchmark, 'run_benchmark', diverged)
+    args = ['distraction-benchmark', '--arms', 'R5', 'R7', '--matched-syntax']
+    cli.main(args)
+    stdout = capsys.readouterr().out
+    output = tmp_path / 'curve.json'
+    cli.main([*args, '--output', str(output)])
+    assert output.read_text() == stdout
+    assert json.loads(stdout) == {'runs': [{'metrics': [None, None, None, 1.0], 'updates': 9}]}

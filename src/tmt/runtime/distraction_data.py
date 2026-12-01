@@ -91,7 +91,7 @@ def make_tokenizer() -> BPE:
     return BPE(merges)
 
 
-def make_corpus(seed: int, focus_epochs: int, warmup_epochs: int) -> Corpus:
+def make_corpus(seed: int, focus_epochs: int, warmup_epochs: int, *, matched_syntax: bool = False) -> Corpus:
     rng = Random(seed)
     tokenizer = make_tokenizer()
 
@@ -134,7 +134,8 @@ def make_corpus(seed: int, focus_epochs: int, warmup_epochs: int) -> Corpus:
 
     original = [record(FOCUS_TEMPLATE, fact.entity, fact.value) for fact in salient]
     shift = [record(FOCUS_TEMPLATE, fact.entity, fact.value) for fact in updated]
-    noise = [record(PARTY_TEMPLATE, fact.entity, fact.value) for fact in seen]
+    noise_template = FOCUS_TEMPLATE if matched_syntax else PARTY_TEMPLATE
+    noise = [record(noise_template, fact.entity, fact.value) for fact in seen]
     warmup_values = tuple(zip(ENTITIES['demo'], shuffled(VALUES)))
     warmup_templates = (FOCUS_TEMPLATE, PARTY_TEMPLATE)
     warmup = tuple(
@@ -158,7 +159,7 @@ def make_corpus(seed: int, focus_epochs: int, warmup_epochs: int) -> Corpus:
         ]
         rehearsals = shuffled(original)[:16]
         for index, ((incoming, partition), party, replay) in enumerate(zip(primary, shuffled(noise), rehearsals)):
-            template = FOCUS_TEMPLATE if partition == 'updated' else PARTY_TEMPLATE
+            template = FOCUS_TEMPLATE if partition == 'updated' else noise_template
             stream.append(Slot(incoming, partition, record(template, *neutral[2 * index])))
-            stream.append(Slot(party, 'noise', record(PARTY_TEMPLATE, *neutral[2 * index + 1]), replay))
+            stream.append(Slot(party, 'noise', record(noise_template, *neutral[2 * index + 1]), replay))
     return Corpus(tokenizer, warmup, focus, tuple(stream[:n_slots]), salient, updated, seen, unseen)
