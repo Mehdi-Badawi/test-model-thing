@@ -87,12 +87,21 @@ def presentations(
     return replay, mx.array(contexts)
 
 
-def _wake_cache(model: Model, records: Session, wrappers, noise_seed: int):
+def _wake_cache(
+    model: Model, records: Session, wrappers, noise_seed: int, *, batch_presentations: int = 1,
+):
+    require(type(batch_presentations) is int and batch_presentations > 0, 'invalid wake batch size')
     cached = []
-    for index, pairs in enumerate(wrappers):
-        replay, context = presentations(records, pairs, noise_seed = noise_seed + index)
-        teacher = consolidation.wake(model, context, replay.query)['live']
-        cached.append(consolidation.ReplayBatch(replay.query, teacher))
+    for start in range(0, len(wrappers), batch_presentations):
+        batches = [presentations(records, pairs, noise_seed = noise_seed + start + index)
+                   for index, pairs in enumerate(wrappers[start : start + batch_presentations])]
+        query = mx.concatenate([replay.query for replay, _ in batches])
+        context = mx.concatenate([context for _, context in batches])
+        teachers = consolidation.wake(model, context, query, live_only = True)['live']
+        mx.eval(teachers)
+        cached.extend(consolidation.ReplayBatch(replay.query, teacher) for (replay, _), teacher in zip(
+            batches, mx.split(teachers, len(batches)), strict = True,
+        ))
     return tuple(cached)
 
 

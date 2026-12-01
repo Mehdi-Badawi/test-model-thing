@@ -257,7 +257,11 @@ TITANS_MULTISESSION: Arguments = {
 }
 TITANS_MULTISESSION.update({
     '--arms': {'nargs': '+', 'help': 'run only the named arms (default: all)'},
-    '--through-night': {'type': int, 'choices': range(1, 5), 'help': 'last night to run (default: 4)'},
+    '--through-night': {'type': int, 'choices': range(1, 9), 'help': 'last night to run (default: 4; maximum: 8)'},
+    '--dim': {'type': int, 'help': 'model dimension (default: 32)'},
+    '--chunk-size': {'type': int, 'choices': (8, 16, 32, 64), 'help': 'compiled recurrence bucket (default: 8)'},
+    '--device': {'choices': ('cpu', 'gpu'), 'default': 'cpu', 'help': 'MLX device (default: cpu)'},
+    '--wake-batch-size': {'type': int, 'choices': (1, 2, 4, 8), 'help': 'presentations per Wake batch (default: 1)'},
     '--checkpoint-dir': {'help': 'directory for per-arm checkpoints at completed night boundaries'},
     '--resume': {'action': 'store_true', 'help': 'continue the arms saved in --checkpoint-dir'},
 })
@@ -324,7 +328,7 @@ COMMANDS: list[Command] = [
     Command('evaluate', 'score next-token predictions', (EVAL, )),
     Command('benchmark', 'run byte and CoLA benchmarks', (BENCHMARK, )),
     Command('titans-consolidate', 'benchmark three-tier Titans wake-to-sleep consolidation', (TITANS_CONSOLIDATE, )),
-    Command('titans-multisession', 'benchmark four nights of Titans consolidation', (TITANS_MULTISESSION, )),
+    Command('titans-multisession', 'benchmark up to eight nights of Titans consolidation', (TITANS_MULTISESSION, )),
     Command('generate', 'generate bytes until stop or byte limit', (GENERATE, )),
     Command('sweep', 'run a sequential model grid', (SWEEP, )),
     Command('inspect', 'show checkpoint state and run status', (INSPECT, )),

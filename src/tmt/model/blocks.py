@@ -301,7 +301,7 @@ def _titans_advance(state, projected, threshold_sq, learned_gate, memory_bound):
 
 
 _titans_advance_compiled = mx.compile(_titans_advance)
-_TITANS_CHUNK_SIZE = 8
+TITANS_CHUNK_SIZES = (8, 16, 32, 64)
 
 
 @mx.compile
@@ -327,6 +327,11 @@ class TitansBlock(Block):
         validation.require(type(learned) is bool, 'titans_learned_memory must be a bool')
         working = config.get('titans_working_memory', False)
         validation.require(type(working) is bool, 'titans_working_memory must be a bool')
+        chunk_size = config.get('titans_chunk_size', 8)
+        validation.require(
+            type(chunk_size) is int and chunk_size in TITANS_CHUNK_SIZES,
+            'titans_chunk_size must be one of 8, 16, 32, 64',
+        )
         threshold = config.get('titans_surprise_threshold', 0.05)
         validation.require(
             type(threshold) in (int, float) and 0.0 <= threshold <= 1.0,
@@ -421,8 +426,9 @@ class TitansBlock(Block):
         options = self._gate_options(ungated)
         recurrent = tuple(state[name] for name in self.statefields)
         reads = []
-        for start in range(0, x.shape[-2], _TITANS_CHUNK_SIZE):
-            stop = start + _TITANS_CHUNK_SIZE
+        chunk_size = self.config.get('titans_chunk_size', 8)
+        for start in range(0, x.shape[-2], chunk_size):
+            stop = start + chunk_size
             chunk = tuple(part[..., start:stop, :] for part in projected)
             read, recurrent = _titans_chunk(recurrent, chunk, *options, detach)
             reads.append(read)

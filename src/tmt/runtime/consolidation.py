@@ -29,14 +29,14 @@ def _finite(values, message: str) -> None:
     require(mx.all(mx.stack(checks)).item(), message)
 
 
-def wake(model: Model, context: mx.array, query: mx.array) -> dict[str, mx.array]:
+def wake(model: Model, context: mx.array, query: mx.array, *, live_only: bool = False) -> dict[str, mx.array]:
     """Return frozen Wake predictions and an intervention zeroing only incoming M."""
     require(model.config['block'] == 'titans', 'Wake requires a Titans model')
     _tokens(model, context)
     _tokens(model, query)
     require(context.shape[0] == query.shape[0], 'Wake context and query batch sizes differ')
     _, state = episodic.rollout(model, context, episodic.initial_state(model, context.shape[0]))
-    scores = episodic.query_arms(model, query, state)
+    scores = episodic.query_arms(model, query, state, live_only = live_only)
     _finite(scores.values(), 'non-finite Wake logits')
     return {name: mx.stop_gradient(logits) for name, logits in scores.items()}
 

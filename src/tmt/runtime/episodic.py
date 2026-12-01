@@ -136,11 +136,13 @@ def train_episode_batch(
     return loss.item()
 
 
-def query_arms(model: Model, query: mx.array, state: list[Fields], *, ungated: bool = False) -> Fields:
+def query_arms(
+    model: Model, query: mx.array, state: list[Fields], *, ungated: bool = False, live_only: bool = False,
+) -> Fields:
     """Score independent queries with frozen slow parameters and no target inputs."""
     validate_state(model, state)
     states = {'live': state}
-    if model.config['block'] == 'titans':
+    if model.config['block'] == 'titans' and not live_only:
         states['reset_M'] = reset_memory(state)
 
     logits = {}

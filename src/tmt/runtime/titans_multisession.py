@@ -1,4 +1,4 @@
-"""Four nights of synthetic Wake-to-Sleep consolidation with fresh morning state."""
+"""Up to eight nights of synthetic consolidation with fresh morning state."""
 
 from dataclasses import dataclass
 from math import log
@@ -8,6 +8,7 @@ import random
 import mlx.core as mx
 
 from tmt.model.model import Model
+from tmt.model.blocks import TITANS_CHUNK_SIZES
 from tmt.runtime import checkpoint, consolidation
 from tmt.runtime import three_tier_benchmark as bench
 from tmt.runtime.titans_pretraining import pretrain
@@ -15,16 +16,18 @@ from tmt.util.validation import require, seed as validate_seed
 
 
 NIGHTS = 4
+MAX_NIGHTS = 8
 SLEEP_STEPS = bench.DEFAULT_SLEEP_STEPS
 SCOPED_ARMS = ('sleep_kl_scoped', 'sleep_kl_scoped_rolling_lwf')
 ARMS = ('wake_reset', 'online', 'ce_replay', 'sleep_kl', 'sleep_kl_anchor', *SCOPED_ARMS, 'format_control')
 SCENARIOS = ('disjoint', 'shared')
 ROLLING_ANCHOR_WEIGHT = 0.10
 CHECKPOINT_KEY = 'titans_multisession'
-CHECKPOINT_VERSION = 1
+CHECKPOINT_VERSION = 2
 
 
-def sessions(seed: int) -> dict[str, tuple[bench.Session, ...]]:
+def sessions(seed: int, nights: int = NIGHTS) -> dict[str, tuple[bench.Session, ...]]:
+    require(type(nights) is int and 1 <= nights <= MAX_NIGHTS, 'invalid session count')
     rng = random.Random(seed + 90_000)
     pool = [key for split in ('development', 'test') for key in bench.SPLITS[split][0]]
     rng.shuffle(pool)
@@ -32,6 +35,16 @@ def sessions(seed: int) -> dict[str, tuple[bench.Session, ...]]:
         bench.session(rng, pool[start : start + bench.FACTS_PER_NIGHT])
         for start in range(0, NIGHTS * bench.FACTS_PER_NIGHT, bench.FACTS_PER_NIGHT)
     )
+    if nights > NIGHTS:
+        # These extra byte IDs never occur in pretraining, labels, distractors,
+        # or held-out morning wrappers. Preserve the original four-night prefix.
+        extra = [*pool[NIGHTS * bench.FACTS_PER_NIGHT:], *range(48, 64),
+                 *range(216, 220), *range(224, 256), *range(24, 32)]
+        rng.shuffle(extra)
+        disjoint += tuple(
+            bench.session(rng, extra[start : start + bench.FACTS_PER_NIGHT])
+            for start in range(0, (nights - NIGHTS) * bench.FACTS_PER_NIGHT, bench.FACTS_PER_NIGHT)
+        )
     seen = set(bench.SPLITS['train'][0])
     for records in disjoint:
         keys = {key for key, _ in records.facts}
@@ -40,22 +53,25 @@ def sessions(seed: int) -> dict[str, tuple[bench.Session, ...]]:
             'disjoint sessions must have unique entity IDs outside pretraining',
         )
         seen.update(keys)
-    first, second, third, fourth = disjoint
-    # Match the labels and presentation positions in S3 while replacing half
-    # its entities with S1 entities that previously had a different value.
-    revised = []
+    shared = list(disjoint)
+    # On N3, N5 and N7 revise half of the session two nights earlier, preserving
+    # the disjoint arm's labels and presentation positions at every night.
     shifted = dict(zip(bench.VALUES, bench.VALUES[1:] + bench.VALUES[:1], strict = True))
-    for old_group, new_group in zip(first.groups[:2], third.groups[:2], strict = True):
-        key_by_value = {value: key for key, value in old_group}
-        revised.append(tuple((key_by_value[shifted[value]], value) for _, value in new_group))
-    shared = (first, second, bench.Session((*revised, *third.groups[2:])), fourth)
-    original, current = dict(first.facts), dict(shared[2].facts)
-    overlap = original.keys() & current.keys()
-    require(
-        len(overlap) == bench.FACTS_PER_NIGHT // 2 and all(original[key] != current[key] for key in overlap),
-        'shared S3 must revise exactly half a session from S1',
-    )
-    return {'disjoint': disjoint, 'shared': shared}
+    for index in range(2, len(shared), 2):
+        previous, current = shared[index - 2], disjoint[index]
+        revised = []
+        for old_group, new_group in zip(previous.groups[:2], current.groups[:2], strict = True):
+            key_by_value = {value: key for key, value in old_group}
+            revised.append(tuple((key_by_value[shifted[value]], value) for _, value in new_group))
+        shared[index] = bench.Session((*revised, *current.groups[2:]))
+        original, updated = dict(previous.facts), dict(shared[index].facts)
+        overlap = original.keys() & updated.keys()
+        require(
+            len(overlap) == bench.FACTS_PER_NIGHT // 2
+            and all(original[key] != updated[key] for key in overlap),
+            'shared odd nights must revise exactly half a session',
+        )
+    return {'disjoint': disjoint[:nights], 'shared': tuple(shared[:nights])}
 
 
 def _batches(session: bench.Session, wrappers) -> tuple[consolidation.ReplayBatch, ...]:
@@ -103,10 +119,12 @@ def _rolling_targets(
 
 def _train(
     model: Model, arm: str, current: bench.Session, prior: tuple[bench.Session, ...],
-    control: bench.Session, wrappers, noise_seed: int,
+    control: bench.Session, wrappers, noise_seed: int, wake_batch_size: int,
 ) -> dict | None:
     if arm == 'wake_reset':
-        return _wake_metrics(bench._wake_cache(model, current, wrappers, noise_seed), current, prior)
+        return _wake_metrics(bench._wake_cache(
+            model, current, wrappers, noise_seed, batch_presentations = wake_batch_size,
+        ), current, prior)
 
     if arm == 'online':
         for first, second in bench.replay_schedule(SLEEP_STEPS):
@@ -124,7 +142,7 @@ def _train(
         primary = _batches(current, wrappers)
         history = tuple(_batches(records, wrappers) for records in prior)
     else:
-        primary = bench._wake_cache(model, current, wrappers, noise_seed)
+        primary = bench._wake_cache(model, current, wrappers, noise_seed, batch_presentations = wake_batch_size)
         wake_metrics = _wake_metrics(primary, current, prior)
         if arm == 'sleep_kl_anchor':
             history = tuple(
@@ -197,7 +215,9 @@ class Probe:
         return mx.max(mx.abs(after[indices] - before[indices])).item()
 
 
-def _night(source: Model, arm: str, seen: tuple[bench.Session, ...], seed: int) -> tuple[Model, dict]:
+def _night(
+    source: Model, arm: str, seen: tuple[bench.Session, ...], seed: int, *, wake_batch_size: int = 1,
+) -> tuple[Model, dict]:
     night = len(seen)
     probe = Probe.build(seen)
     # Each night starts a fresh 64-step schedule and carries only the previous
@@ -206,7 +226,8 @@ def _night(source: Model, arm: str, seen: tuple[bench.Session, ...], seed: int) 
     before = consolidation.morning(model, probe.batch.query)
     wrappers = bench.training_wrappers(seed + 100_000 + night)
     control = bench.session(random.Random(seed + 120_000), bench.SPLITS['train'][0])
-    wake = _train(model, arm, seen[-1], seen[:-1], control, wrappers, seed + 130_000 + night * bench.PRESENTATIONS)
+    wake = _train(model, arm, seen[-1], seen[:-1], control, wrappers,
+                  seed + 130_000 + night * bench.PRESENTATIONS, wake_batch_size)
     updates = model.optimizer.opt.step.item()
     require(updates == (0 if arm == 'wake_reset' else SLEEP_STEPS), 'slow update budget mismatch')
     after = consolidation.morning(model, probe.batch.query)
@@ -270,10 +291,14 @@ def run(
     seeds = bench.SEEDS, *, pretrain_steps: int = bench.DEFAULT_PRETRAIN_STEPS,
     batch_size: int = bench.DEFAULT_PRETRAIN_BATCH, through_night: int = NIGHTS,
     directory: Path | None = None, resume: bool = False, arms = ARMS, progress = None,
+    dim: int = 32, chunk_size: int = 8, wake_batch_size: int = 1,
 ) -> dict:
     for name, value in (('pretrain steps', pretrain_steps), ('batch size', batch_size)):
         require(type(value) is int and value > 0, f'{name} must be a positive integer')
-    require(type(through_night) is int and 1 <= through_night <= NIGHTS, 'invalid final night')
+    require(type(through_night) is int and 1 <= through_night <= MAX_NIGHTS, 'invalid final night')
+    require(type(dim) is int and dim > 0, 'dim must be a positive integer')
+    require(type(chunk_size) is int and chunk_size in TITANS_CHUNK_SIZES, 'invalid chunk size')
+    require(type(wake_batch_size) is int and wake_batch_size in (1, 2, 4, 8), 'invalid wake batch size')
     require(bool(seeds) and len(set(seeds)) == len(seeds), 'seeds must be nonempty and unique')
     require(arms and set(arms) <= set(ARMS) and len(set(arms)) == len(arms), 'invalid or repeated benchmark arms')
     for seed in seeds:
@@ -290,22 +315,24 @@ def run(
     for seed in seeds:
         source = None
         results[str(seed)] = {}
-        for scenario, stream in sessions(seed).items():
+        for scenario, stream in sessions(seed, through_night).items():
             scenario_results = {}
             results[str(seed)][scenario] = scenario_results
             for arm in arms:
-                identity = [CHECKPOINT_VERSION, seed, pretrain_steps, batch_size, scenario, arm]
+                identity = [CHECKPOINT_VERSION, seed, pretrain_steps, batch_size, dim, chunk_size,
+                            wake_batch_size, scenario, arm]
                 path = directory / f'{seed}-{scenario}-{arm}.safetensors' if directory is not None else None
                 if resume and path is not None and path.exists():
                     model, history = _restore(path, identity, through_night)
                 else:
                     if source is None:
-                        source, _ = pretrain(seed, 'clip', pretrain_steps, batch_size)
+                        source, _ = pretrain(seed, 'clip', pretrain_steps, batch_size,
+                                             dim = dim, chunk_size = chunk_size)
                         if progress:
                             progress(f'seed {seed} clipped pretraining complete')
                     model, history = source, []
                 for night in range(len(history) + 1, through_night + 1):
-                    model, row = _night(model, arm, stream[:night], seed)
+                    model, row = _night(model, arm, stream[:night], seed, wake_batch_size = wake_batch_size)
                     history.append(row)
                     if path is not None:
                         config = {**model.config, CHECKPOINT_KEY: {'identity': identity, 'history': history}}
@@ -318,6 +345,8 @@ def run(
         'settings': {
             'seeds': list(seeds), 'pretrain_variant': 'clip', 'pretrain_steps': pretrain_steps,
             'batch_size': batch_size, 'through_night': through_night, 'slow_updates_per_night': SLEEP_STEPS,
+            'dim': dim, 'chunk_size': chunk_size,
+            'wake_batch_size': wake_batch_size,
             'rows_per_update': 2 * bench.FACTS_PER_NIGHT, 'facts_per_session': bench.FACTS_PER_NIGHT,
             'distractors': bench.DISTRACTORS, 'morning_wrappers': bench.MORNING_WRAPPERS,
             'rolling_lwf_anchor_weight': ROLLING_ANCHOR_WEIGHT if SCOPED_ARMS[1] in arms else None,

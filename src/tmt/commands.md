@@ -47,7 +47,7 @@ to change the experiment budget. See the README for the evaluation protocol.
 python -m tmt titans-multisession results.json
 ```
 
-Runs the paired disjoint and shared-entity curricula for four nights and writes
+Runs the paired disjoint and shared-entity curricula for up to eight nights and writes
 per-seed and aggregate JSON. The defaults use seeds 11, 22, and 33 and clipped
 Meta-Titans pretraining. Every trained arm uses 64 slow updates per night.
 Use `--seeds 11 22 33 44 55 --arms sleep_kl_scoped sleep_kl_scoped_rolling_lwf`
@@ -55,6 +55,11 @@ for the paired five-seed scoped comparison. Without `--arms`, the benchmark runs
 Use `--checkpoint-dir` to save each arm after each completed night and
 `--through-night` to stop at a particular night. Continue with `--resume`
 and the same checkpoint directory, arms, seeds, and pretraining options.
+The default is four nights at dimension 32 on CPU. Use `--device gpu --dim 128`
+or `--dim 256` for native Metal, `--through-night 8` for scaling, and
+`--chunk-size 8|16|32|64` to choose a fixed compilation bucket. Use
+`--wake-batch-size 1|2|4|8` to batch independent presentations (default: 1).
+Resume also requires the same dimension, chunk size, and Wake batch size.
 
 ## generate
 

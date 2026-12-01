@@ -177,8 +177,8 @@ def test_leakage_and_matching_budgets(model_init, monkeypatch):
     original_wake = consolidation.wake
     original_sleep = consolidation.sleep_step
 
-    def wake(model, context, query):
-        predictions = original_wake(model, context, query)
+    def wake(model, context, query, **options):
+        predictions = original_wake(model, context, query, **options)
         woken.append((context.tolist(), query.tolist(), predictions['live']))
         return predictions
 

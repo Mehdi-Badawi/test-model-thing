@@ -41,15 +41,17 @@ def handle_titans_multisession(args: argparse.Namespace, _: argparse.ArgumentPar
 
     validation.file_parent(Path(args.output))
     overrides = {
-        name: getattr(args, name) for name in ('seeds', 'pretrain_steps', 'batch_size', 'through_night', 'arms')
+        name: getattr(args, name)
+        for name in ('seeds', 'pretrain_steps', 'batch_size', 'through_night', 'arms',
+                     'dim', 'chunk_size', 'wake_batch_size')
         if getattr(args, name) is not None
     }
-    mx.set_default_device(mx.cpu)
     directory = Path(args.checkpoint_dir) if args.checkpoint_dir else None
-    report = run(
-        **overrides, directory = directory, resume = args.resume,
-        progress = lambda line: print(line, file = sys.stderr, flush = True),
-    )
+    with mx.stream(mx.gpu if args.device == 'gpu' else mx.cpu):
+        report = run(
+            **overrides, directory = directory, resume = args.resume,
+            progress = lambda line: print(line, file = sys.stderr, flush = True),
+        )
     checkpoint.write_json(args.output, report)
 
 
