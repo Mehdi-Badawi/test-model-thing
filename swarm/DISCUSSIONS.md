@@ -1,6 +1,6 @@
 # Upstream TMT GitHub Discussions & Partner Ideas Log (`jrz97619761/test-model-thing`)
 
-> **Last Checked:** `2026-12-01T23:18Z` (`2026-12-01 17:18 CST`) via read-only GitHub GraphQL query on `jrz97619761/test-model-thing`.
+> **Last Checked:** `2026-12-01T23:40Z` (`2026-12-01 17:40 CST`) via read-only GitHub GraphQL query on `jrz97619761/test-model-thing` (`0` new updates since `2026-12-01T23:18Z`).
 > **Policy:** **Strictly Read-Only Monitoring.** Never post comments, open discussions, open PRs, or push to `upstream` (`jrz97619761/test-model-thing`) without explicit owner approval. All continual-learning and architecture work we developed is unrestricted TMT work and is actively directed to test and advance our partners' ideas across the swarm.
 
 ---
@@ -9,7 +9,7 @@
 
 | Upstream Thread | Partner(s) | Core Question / Hypothesis | Swarm Thread & Branch | Environment / Status |
 |---|---|---|---|---|
-| **D#51** | `koda-dernet`, `jrz97619761`, `reyvvon` | Does `SakanaAI/DiffusionBlocks` (`arXiv:2506.14202`) + DiLoCo work on **non-transformer** architectures without inter-block backprop? | `VPS-W23-CODEX-DIFFUSION-BLOCKS-NON-TRANSFORMER` (`feat/diffusion-blocks-recurrent-tmt`) | VPS CPU (`gpt-6.2-sol`, `ultrafast`, `full-access`), **RUNNING** |
+| **D#51** | `koda-dernet`, `jrz97619761`, `reyvvon` | Does `SakanaAI/DiffusionBlocks` (`arXiv:2506.14202`) + DiLoCo work on **non-transformer** architectures without inter-block backprop? | `VPS-W23-CODEX-DIFFUSION-BLOCKS-NON-TRANSFORMER` (`feat/diffusion-blocks-recurrent-tmt`) | VPS CPU (`gpt-6.2-sol`, `ultrafast`, `full-access`), `e7e14c5` frozen & `287 passed`; resumed (`ordinal: 2`) on globally unused held-out cohort `(2001, 2012, 2023, 2034, 2045)` |
 | **D#49** | `Goshujinsama`, `jrz97619761` | Does strong local recurrence (`gdn`/Mamba-like) **starve Titans core memory**, and do **CMS-FFN** & **Self-Modifying Titans (SMT)** mitigate it? | `VPS-W23-CODEX-RECURRENCE-STARVATION-SMT-CMS` (`feat/recurrence-starvation-smt-cms`) | VPS CPU (`gpt-6.2-sol`, `ultrafast`, `full-access`), **RUNNING** |
 | **D#52** | `jnh08xx`, `reyvvon`, `jrz97619761` | Multi-seed **made-up function definition recall** over long distractor spans: base model alone vs raw-text index vs hierarchical summary tree vs **internal "Robin" module** at matched retrieval budget. | `MAC-W23-CODEX-MLX-ROBIN-FUNCTION-RECALL` (`feat/mlx-robin-function-recall`) | MacBook Air Metal GPU (`gpt-6.1-terra`, `full-access`), **RUNNING** |
 | **D#41** (+ `D#49`) | `reyvvon`, `jrz97619761`, `Goshujinsama` | Vectorized sparse **"MoE for traces"** (`B=1/16/64` scaling), **output grammar/coherence**, **synthetic code writing/AST validity**, and `CMS-FFN`. | `MAC-W23-CODEX-MLX-MOE-TRACES-COHERENCE` (`feat/mlx-moe-traces-coherence`) | MacBook Air Metal GPU (`gpt-6.1-terra`, `full-access`), **RUNNING** |
