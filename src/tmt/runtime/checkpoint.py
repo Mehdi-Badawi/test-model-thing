@@ -83,6 +83,7 @@ def validate_config(config: blocks.Config) -> None:
     validation.require(config['lr'][1] > config['lr'][0], 'invalid learning rate bounds')
 
     for value, name in zip((config['temp'], config['lr'][2]), ('temp', 'lr rate')): validation.finite(value, name)
+    blocks.BLOCKS[config['block']].validate_config(config)
 
 def validate_headers(path: validation.FilePath) -> tuple[blocks.Config, tokenizers.Merges | None]:
     with validation.trycatch((UnicodeDecodeError, json.JSONDecodeError), 'failed to decode checkpoint header', True):

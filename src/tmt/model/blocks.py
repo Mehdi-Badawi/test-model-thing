@@ -36,6 +36,9 @@ class Block(nn.Module):
 
     # implementable
 
+    @staticmethod
+    def validate_config(config: Config) -> None: return None
+
     @property
     def statefields(self) -> FieldNames: return ()
 
@@ -256,6 +259,77 @@ class TMT0Block(Block):
     def dense_embedtrace(self) -> mx.array:
         return mx.zeros((self.aux['vocab'], self.embedrows.shape[1])).at[self.embedids].add(self.embedrows)
 
+class TitansBlock(Block):
+    """A causal fast-weight matrix trained online on consecutive key-value pairs."""
+
+    @staticmethod
+    def validate_config(config: Config) -> None:
+        threshold = config.get('titans_surprise_threshold', 0.05)
+        validation.require(
+            type(threshold) in (int, float) and 0.0 <= threshold <= 1.0,
+            'titans_surprise_threshold must be a number in [0, 1]'
+        )
+
+    def __init__(self, config: Config, aux: Config) -> None:
+        super().__init__(config, aux)
+        self.validate_config(config)
+        dim = config['dim']
+        threshold = config.get('titans_surprise_threshold', 0.05)
+        self._threshold_sq = max(threshold ** 2, 1e-12) if threshold else 0.0
+        self._memory_bound = math.sqrt(dim)
+        self.M = mx.zeros((dim, dim), dtype = mx.float32)
+        self.S = mx.zeros_like(self.M)
+        self.prevkey = mx.zeros((dim,), dtype = mx.float32)
+        self.freezeall()
+
+        self.key = nn.Linear(dim, dim, bias = False)
+        self.gates = nn.Linear(dim, 3)
+
+    @property
+    def statefields(self) -> FieldNames: return ('M', 'S', 'prevkey')
+
+    def validate_runtime(self, fields: Fields) -> None:
+        for name, bound in (('M', self._memory_bound), ('S', 1.0), ('prevkey', 1.0)):
+            norm_sq = mx.sum(mx.square(fields[name])).item()
+            validation.require(norm_sq <= (bound * 1.00001) ** 2, f'titans {name} exceeds its norm bound')
+
+    def restore(self, fields: Fields) -> None:
+        self.validate(self.fields(), fields)
+        self.validate_runtime(fields)
+        super().restore(fields)
+
+    @staticmethod
+    def _unit(vector: mx.array) -> mx.array:
+        return vector * mx.rsqrt(mx.sum(mx.square(vector)) + 1e-6)
+
+    @staticmethod
+    def _bound(matrix: mx.array, limit: float) -> mx.array:
+        # A Frobenius cap also bounds the spectral norm, without an SVD per token.
+        return matrix * mx.rsqrt(mx.maximum(1.0, mx.sum(mx.square(matrix)) / (limit ** 2)))
+
+    def __call__(self, inputs: Fields, probe: mx.array) -> FwdOutput:
+        x = inputs['x']
+        x32 = x.astype(mx.float32)
+        key = self._unit(self.key(x32))
+        value = self._unit(x32)
+        alpha, eta, theta = mx.sigmoid(self.gates(x32))
+
+        # Observe v_t after k_(t-1). The current key is used to read and is
+        # saved for the next token. Committed state truncates gradients at each step.
+        residual = self.M @ self.prevkey - value
+        gradient = residual[:, None] * self.prevkey[None, :]
+        gate = 1.0
+        if self._threshold_sq:
+            surprise_sq = mx.sum(mx.square(gradient))
+            gate = surprise_sq / (surprise_sq + self._threshold_sq)
+
+        # Keep a small forget floor and suppress residual momentum on familiar inputs.
+        alpha = 1e-6 + 0.002 * alpha * gate
+        momentum = self._bound(gate * (0.5 * theta * self.S - 0.5 * eta * gradient), 1.0)
+        memory = self._bound((1.0 - alpha) * self.M + momentum, self._memory_bound)
+        read = memory @ key
+        return x + read.astype(x.dtype), {'M': memory, 'S': momentum, 'prevkey': key}, {}
+
 class CEOnlyLoss(Loss):
     nll = 'ce'
 
@@ -290,7 +364,8 @@ class TMT0Loss(Loss):
 # register
 
 BLOCKS: dict[str, Any] = {
-    'tmt0': TMT0Block
+    'tmt0': TMT0Block,
+    'titans': TitansBlock
 }
 
 LOSSES: dict[str, Any] = {
