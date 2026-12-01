@@ -54,10 +54,12 @@ def test_titans_online_state_and_determinism(model_init, model_snapshot):
     assert model_snapshot(model) == warmed
 
 
-def test_titans_checkpoint_resume(tmp_path, model_init, model_snapshot):
-    model = model_init({'block': 'titans', 'layers': 2, 'titans_surprise_threshold': 0.11})
+@pytest.mark.parametrize('erase_config', [{}, {'titans_erase_beta': 0.75}], ids = ['legacy', 'erase'])
+def test_titans_checkpoint_resume(tmp_path, model_init, model_snapshot, erase_config):
+    custom = {'titans_surprise_threshold': 0.11, **erase_config}
+    model = model_init({'block': 'titans', 'layers': 2, **custom})
     config = checkpoint.group_config(model.config)
-    assert config['custom'] == {'titans_surprise_threshold': 0.11}
+    assert config['custom'] == custom
     assert checkpoint.ungroup_config(json.loads(json.dumps(config))) == model.config
     for current, target in ((65, 66), (66, 65), (65, 66)):
         model.train_step((current, target, False))
@@ -74,10 +76,11 @@ def test_titans_checkpoint_resume(tmp_path, model_init, model_snapshot):
     assert model_snapshot(restored) == model_snapshot(model)
 
 
-@pytest.mark.parametrize('threshold', [-0.01, 1.01, float('nan'), True])
-def test_titans_invalid_threshold(model_settings, threshold):
-    with pytest.raises(ValidationError, match = 'titans_surprise_threshold'):
-        checkpoint.validate_config({**model_settings, 'block': 'titans', 'titans_surprise_threshold': threshold})
+@pytest.mark.parametrize('option', ['titans_surprise_threshold', 'titans_erase_beta'])
+@pytest.mark.parametrize('value', [-0.01, 1.01, float('nan'), True])
+def test_titans_invalid_config(model_settings, option, value):
+    with pytest.raises(ValidationError, match = option):
+        checkpoint.validate_config({**model_settings, 'block': 'titans', option: value})
 
 
 def test_titans_associative_gradient_and_threshold(model_init):
@@ -105,8 +108,38 @@ def test_titans_associative_gradient_and_threshold(model_init):
     assert mx.linalg.norm(gated_states['M'] - memory).item() < mx.linalg.norm(states['M'] - memory).item()
 
 
-def test_titans_outer_gradients(model_init):
-    model = model_init({'block': 'titans'})
+def test_titans_erase_overwrites_only_the_conflicting_key(model_init):
+    key, other_key, old_value, new_value = mx.eye(4)
+    memory = old_value[:, None] * key[None, :] + other_key[:, None] * other_key[None, :]
+    momentum = 0.2 * memory
+    saved = {'M': memory, 'S': momentum, 'prevkey': key}
+    default = model_init({'block': 'titans'}).blocks[0]
+    off = model_init({'block': 'titans', 'titans_erase_beta': 0.0}).blocks[0]
+    on = model_init({'block': 'titans', 'titans_erase_beta': 1.0}).blocks[0]
+    for block in (default, off, on):
+        block.restore(saved)
+    _, implicit, _ = default({'x': new_value}, default.probe())
+    _, baseline, _ = off({'x': new_value}, off.probe())
+    _, revised, _ = on({'x': new_value}, on.probe())
+
+    for field in baseline:
+        assert mx.array_equal(implicit[field], baseline[field]).item()
+    assert mx.sum((baseline['M'] @ key) * old_value).item() > 0.5
+    assert abs(mx.sum((revised['M'] @ key) * old_value).item()) < 0.002
+    assert abs(mx.sum((revised['S'] @ key) * old_value).item()) < 0.001
+    assert mx.sum((revised['M'] @ key) * new_value).item() > 0.1
+    for field in ('M', 'S'):
+        assert mx.allclose(revised[field] @ other_key, baseline[field] @ other_key).item()
+    assert mx.linalg.norm(revised['M'] @ other_key - other_key).item() < 0.1
+
+    _, familiar, _ = on({'x': old_value}, on.probe())
+    _, familiar_baseline, _ = off({'x': old_value}, off.probe())
+    assert mx.allclose(familiar['M'], familiar_baseline['M']).item()
+
+
+@pytest.mark.parametrize('erase_beta', [0.0, 1.0])
+def test_titans_outer_gradients(model_init, erase_beta):
+    model = model_init({'block': 'titans', 'titans_erase_beta': erase_beta})
     for token in (65, 66, 65):
         model.step(mx.array(token), frozen = True)
     block = model.blocks[0]
@@ -135,8 +168,9 @@ def test_titans_outer_gradients(model_init):
     block.update(params)
 
 
-def test_titans_long_stream_is_finite_and_bounded(model_init):
-    model = model_init({'block': 'titans', 'dim': 16})
+@pytest.mark.parametrize('erase_beta', [0.0, 1.0])
+def test_titans_long_stream_is_finite_and_bounded(model_init, erase_beta):
+    model = model_init({'block': 'titans', 'dim': 16, 'titans_erase_beta': erase_beta})
     block = model.blocks[0]
     for start in range(0, 8192, 64):
         checks = []

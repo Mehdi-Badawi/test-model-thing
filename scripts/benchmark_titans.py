@@ -2,6 +2,7 @@
 
 import json
 import random
+from itertools import product
 from pathlib import Path
 from statistics import mean, stdev
 from tempfile import TemporaryDirectory
@@ -18,6 +19,8 @@ VALUES = (220, 221, 222, 223)
 PROBE = 132
 BASE_PASSES = 64
 SHIFT_PASSES = 32
+THRESHOLDS = (0.0, 0.02, 0.05)
+ERASE_BETAS = (0.0, 1.0)
 
 type Facts = dict[int, int]
 type Record = tuple[int, int, int]
@@ -94,10 +97,11 @@ def margin(scores: dict[int, list[float]], key: int, new: Facts, old: Facts) -> 
     return scores[key][VALUES.index(new[key])] - scores[key][VALUES.index(old[key])]
 
 
-def run(block: str, seed: int) -> dict:
+def run(block: str, seed: int, **block_options: float) -> dict:
     config = {
         **checkpoint.DEFAULT_CONFIG, 'dim': 32, 'layers': 1, 'block': block,
         'loss': 'ceonly', 'lr': (0, 3 * 8 * (BASE_PASSES + SHIFT_PASSES), 0.003),
+        **block_options,
     }
     checkpoint.validate_config(config)
     checkpoint.seed(seed)
@@ -168,8 +172,17 @@ def summarize(rows: list[dict]) -> dict:
 
 def main() -> None:
     mx.set_default_device(mx.cpu)
-    runs = {block: [run(block, seed) for seed in SEEDS] for block in ('tmt0', 'titans')}
-    print(json.dumps({'runs': runs, 'summary': {block: summarize(rows) for block, rows in runs.items()}}, indent = 2))
+    conditions = {'tmt0': {'block': 'tmt0'}}
+    for threshold, beta in product(THRESHOLDS, ERASE_BETAS):
+        name = f'titans_threshold_{threshold:.2f}_erase_{"on" if beta else "off"}'
+        conditions[name] = {
+            'block': 'titans', 'titans_surprise_threshold': threshold, 'titans_erase_beta': beta,
+        }
+    runs = {name: [run(seed = seed, **config) for seed in SEEDS] for name, config in conditions.items()}
+    print(json.dumps({
+        'conditions': conditions, 'runs': runs,
+        'summary': {name: summarize(rows) for name, rows in runs.items()},
+    }, indent = 2))
 
 
 if __name__ == '__main__':

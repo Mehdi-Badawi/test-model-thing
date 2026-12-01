@@ -264,11 +264,12 @@ class TitansBlock(Block):
 
     @staticmethod
     def validate_config(config: Config) -> None:
-        threshold = config.get('titans_surprise_threshold', 0.05)
-        validation.require(
-            type(threshold) in (int, float) and 0.0 <= threshold <= 1.0,
-            'titans_surprise_threshold must be a number in [0, 1]'
-        )
+        for name, default in (('titans_surprise_threshold', 0.05), ('titans_erase_beta', 0.0)):
+            value = config.get(name, default)
+            validation.require(
+                type(value) in (int, float) and 0.0 <= value <= 1.0,
+                f'{name} must be a number in [0, 1]'
+            )
 
     def __init__(self, config: Config, aux: Config) -> None:
         super().__init__(config, aux)
@@ -276,6 +277,7 @@ class TitansBlock(Block):
         dim = config['dim']
         threshold = config.get('titans_surprise_threshold', 0.05)
         self._threshold_sq = max(threshold ** 2, 1e-12) if threshold else 0.0
+        self._erase_beta = config.get('titans_erase_beta', 0.0)
         self._memory_bound = math.sqrt(dim)
         self.M = mx.zeros((dim, dim), dtype = mx.float32)
         self.S = mx.zeros_like(self.M)
@@ -316,17 +318,29 @@ class TitansBlock(Block):
 
         # Observe v_t after k_(t-1). The current key is used to read and is
         # saved for the next token. Committed state truncates gradients at each step.
-        residual = self.M @ self.prevkey - value
-        gradient = residual[:, None] * self.prevkey[None, :]
+        memory, momentum = self.M, self.S
+        previous_value = memory @ self.prevkey
+        gradient = (previous_value - value)[:, None] * self.prevkey[None, :]
         gate = 1.0
         if self._threshold_sq:
             surprise_sq = mx.sum(mx.square(gradient))
             gate = surprise_sq / (surprise_sq + self._threshold_sq)
 
+        if self._erase_beta:
+            # A directional mismatch triggers a rank-one erase of the previous key.
+            # Project its momentum too, then compute the write from the erased read.
+            alignment = mx.sum(self._unit(previous_value) * value)
+            conflict = mx.clip(1.0 - alignment, 0.0, 1.0)
+            erase_key = (self._erase_beta * conflict * gate) * self.prevkey
+            memory = memory - previous_value[:, None] * erase_key[None, :]
+            momentum = momentum - (momentum @ self.prevkey)[:, None] * erase_key[None, :]
+            erased_value = (1.0 - mx.sum(erase_key * self.prevkey)) * previous_value
+            gradient = (erased_value - value)[:, None] * self.prevkey[None, :]
+
         # Keep a small forget floor and suppress residual momentum on familiar inputs.
         alpha = 1e-6 + 0.002 * alpha * gate
-        momentum = self._bound(gate * (0.5 * theta * self.S - 0.5 * eta * gradient), 1.0)
-        memory = self._bound((1.0 - alpha) * self.M + momentum, self._memory_bound)
+        momentum = self._bound(gate * (0.5 * theta * momentum - 0.5 * eta * gradient), 1.0)
+        memory = self._bound((1.0 - alpha) * memory + momentum, self._memory_bound)
         read = memory @ key
         return x + read.astype(x.dtype), {'M': memory, 'S': momentum, 'prevkey': key}, {}
 
