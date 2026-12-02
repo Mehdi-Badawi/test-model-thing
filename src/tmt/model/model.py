@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import mlx.core as mx
 import mlx.nn as nn
 import mlx.optimizers as opt
@@ -13,6 +14,8 @@ from typing import Any
 
 type ModelInputs = tuple[int, int, bool]
 
+TIED_HEAD_MODES: tuple[str, ...] = ('plain', 'rmsnorm_scale', 'lowrank_proj')
+
 class Encoder(nn.Module):
     def __init__(self, config: blocks.Config, aux: blocks.Config) -> None:
         super().__init__()
@@ -23,17 +26,52 @@ class Encoder(nn.Module):
 class Decoder(nn.Module):
     def __init__(self, config: blocks.Config, aux: blocks.Config, tied_embed: nn.Embedding | None = None) -> None:
         super().__init__()
+        dim = int(config['dim'])
+        vocab = int(aux['vocab'])
         if tied_embed is not None:
             # Store in a tuple so MLX Module parameter traversal does not double-count or double-update embed.weight.
             self._tied = (tied_embed,)
-            self.decode = self._tied_decode
+            mode = str(config.get('tied_head_mode', 'plain'))
+            self.tied_mode: str | None = mode
+            if mode == 'plain':
+                self.decode = self._tied_decode
+            elif mode == 'rmsnorm_scale':
+                init_scale = float(config.get('tied_head_init_scale', 1.0))
+                self.norm = nn.RMSNorm(dim)
+                if init_scale != 1.0:
+                    self.norm.weight = mx.full((dim,), init_scale)
+                self.bias = mx.zeros((vocab,))
+                self.decode = self._tied_rmsnorm_decode
+            elif mode == 'lowrank_proj':
+                rank = int(config.get('tied_head_rank', 4))
+                init_scale = float(config.get('tied_head_init_scale', 0.05))
+                self.proj_a = mx.random.normal(shape = (dim, rank), scale = 1.0 / math.sqrt(float(dim)))
+                self.proj_b = (
+                    mx.zeros((rank, dim))
+                    if init_scale == 0.0
+                    else mx.random.normal(shape = (rank, dim), scale = init_scale / math.sqrt(float(rank)))
+                )
+                self.bias = mx.zeros((vocab,))
+                self.decode = self._tied_lowrank_decode
+            else:
+                raise validation.ValidationError(f'unknown tied_head_mode {mode!r}')
         else:
             self._tied = None
-            self.decode = nn.Linear(config['dim'], aux['vocab'])
+            self.tied_mode = None
+            self.decode = nn.Linear(dim, vocab)
 
     def _tied_decode(self, x: mx.array) -> mx.array:
         assert self._tied is not None
         return self._tied[0].as_linear(x)
+
+    def _tied_rmsnorm_decode(self, x: mx.array) -> mx.array:
+        assert self._tied is not None
+        return self._tied[0].as_linear(self.norm(x)) + self.bias
+
+    def _tied_lowrank_decode(self, x: mx.array) -> mx.array:
+        assert self._tied is not None
+        decoupled = x + mx.matmul(mx.matmul(x, self.proj_a), self.proj_b)
+        return self._tied[0].as_linear(decoupled) + self.bias
 
     def __call__(self, x: mx.array) -> tuple[mx.array, mx.array]:
         logits = self.decode(x)
@@ -77,6 +115,7 @@ class Model(nn.Module):
         config: blocks.Config,
         merges: tokenizers.Merges | None = None,
         tie_weights: bool = False,
+        tied_head_mode: str | None = None,
     ) -> None:
         super().__init__()
 
@@ -89,12 +128,64 @@ class Model(nn.Module):
             )
 
         self.tie_weights = bool(tie_weights or config.get('tie_weights', False))
-        self.tokenizer = tokenizers.Tokenizer() if merges is None else tokenizers.BPE(merges)
-        self.config = (
-            {**config, 'tie_weights': True}
-            if (self.tie_weights and 'tie_weights' not in config)
-            else config
+
+        if tied_head_mode is not None:
+            validation.instance(tied_head_mode, str, 'tied_head_mode')
+            validation.require(
+                tied_head_mode in TIED_HEAD_MODES,
+                f'unknown tied_head_mode {tied_head_mode!r}, expected one of {TIED_HEAD_MODES}'
+            )
+        if 'tied_head_mode' in config:
+            validation.instance(config['tied_head_mode'], str, "config key 'tied_head_mode'")
+            validation.require(
+                config['tied_head_mode'] in TIED_HEAD_MODES,
+                f"unknown config key 'tied_head_mode' {config['tied_head_mode']!r}, expected one of {TIED_HEAD_MODES}"
+            )
+        if tied_head_mode is not None and 'tied_head_mode' in config:
+            validation.require(
+                tied_head_mode == config['tied_head_mode'],
+                f"tied_head_mode={tied_head_mode!r} conflicts with config['tied_head_mode']={config['tied_head_mode']!r}"
+            )
+
+        explicit_mode = tied_head_mode if tied_head_mode is not None else config.get('tied_head_mode')
+        if explicit_mode is not None:
+            validation.require(self.tie_weights, 'tied_head_mode requires tie_weights=True')
+        self.tied_head_mode: str | None = (
+            str(explicit_mode) if explicit_mode is not None else ('plain' if self.tie_weights else None)
         )
+
+        if 'tied_head_rank' in config:
+            rank = config['tied_head_rank']
+            validation.instance(rank, int, "config key 'tied_head_rank'")
+            validation.require(not isinstance(rank, bool), "config key 'tied_head_rank' cannot be boolean")
+            validation.positive(rank, "config key 'tied_head_rank'")
+            validation.require(
+                rank <= int(config['dim']),
+                f"tied_head_rank ({rank}) must be <= dim ({config['dim']})"
+            )
+
+        if 'tied_head_init_scale' in config:
+            init_scale = config['tied_head_init_scale']
+            validation.require(not isinstance(init_scale, bool), "config key 'tied_head_init_scale' cannot be boolean")
+            validation.finite(init_scale, "config key 'tied_head_init_scale'")
+            validation.positive(
+                init_scale,
+                "config key 'tied_head_init_scale'",
+                strict = (self.tied_head_mode == 'rmsnorm_scale'),
+            )
+
+        self.tokenizer = tokenizers.Tokenizer() if merges is None else tokenizers.BPE(merges)
+        if (self.tie_weights and 'tie_weights' not in config) or (
+            explicit_mode is not None and 'tied_head_mode' not in config
+        ):
+            resolved = dict(config)
+            if self.tie_weights and 'tie_weights' not in resolved:
+                resolved['tie_weights'] = True
+            if explicit_mode is not None and 'tied_head_mode' not in resolved:
+                resolved['tied_head_mode'] = str(explicit_mode)
+            self.config = resolved
+        else:
+            self.config = config
 
         self.aux: blocks.Config = {'vocab': self.tokenizer.size}
 
@@ -141,7 +232,7 @@ class Model(nn.Module):
     def param_breakdown(self) -> dict[str, int]:
         total = self.count()
         embed = int(self.encoder.embed.weight.size)
-        head = 0 if self.tie_weights else sum(
+        head = sum(
             value.size for _, value in util.tree_flatten(self.decoder.trainable_parameters())
         )
         enc_dec = embed + head

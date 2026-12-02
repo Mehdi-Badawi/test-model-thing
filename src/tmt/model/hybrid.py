@@ -193,7 +193,20 @@ def estimate_stack_params(config: Config, vocab: int = 257) -> int:
     dim = int(config['dim'])
     stack = validate_block_stack(config)
     tied = bool(config.get('tie_weights', False))
-    enc_dec = vocab * dim if tied else (2 * vocab * dim + vocab)
+    if not tied:
+        enc_dec = 2 * vocab * dim + vocab
+    else:
+        mode = str(config.get('tied_head_mode', 'plain'))
+        if mode == 'plain':
+            head = 0
+        elif mode == 'rmsnorm_scale':
+            head = dim + vocab
+        elif mode == 'lowrank_proj':
+            rank = int(config.get('tied_head_rank', 4))
+            head = 2 * dim * rank + vocab
+        else:
+            raise validation.ValidationError(f'unknown tied_head_mode {mode!r}')
+        enc_dec = vocab * dim + head
     return enc_dec + sum(estimate_block_params(kind, config) for kind in stack)
 
 def build_matched_stack_configs(
