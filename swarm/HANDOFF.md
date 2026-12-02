@@ -1,13 +1,13 @@
-# TMT Swarm Coordinator Handoff — Wake #40
+# TMT Swarm Coordinator Handoff — Wake #41
 
-- **Timestamp:** `2026-12-01 ~19:02 CST` (`2026-12-02 ~01:02 UTC`)
+- **Timestamp:** `2026-12-01 ~19:09 CST` (`2026-12-02 ~01:09 UTC`)
 - **CRITICAL QUOTA EVENT — Codex Global Weekly Usage Limit Hit (`2026-12-02T00:41Z–00:43Z`, resets `Dec 7th, 2026`):**
   - All `11` remaining Codex threads (`4` Host R + `6` VPS + `1` MacBook Air `D#52` Robin) and newly launched `MAC-W24-CODEX-MLX-MAXSIM-RECALL-OOD-V2` failed with `"Usage limit reached"`.
   - **DO NOT** launch, restart, or steer ANY `codex` thread until credits are added or quota resets (`Dec 7th, 2026`).
-  - Pivoted immediately via `existing_worktree` to non-Codex providers (`claudeAgent`, `cursor/grok-4.7`, `antigravity/gemini-4-hydrogen`) across Host R & VPS (`0` compute lost on frozen/mid-flight worktrees).
-- **Watchdog Cron (`scheduled-task:1a87a24d-dbb9-4719-8699-a7184298a6f7`):** Left at `15 min` during Wake #40 per plan; **ON WAKE #41**, raise interval from `15 min` (`900000 ms`) to `45–60 min` (`2700000–3600000 ms`) for steady multi-provider continual iteration.
+  - Pivoted via `existing_worktree` to non-Codex providers (`claudeAgent`, `cursor/grok-4.7`, `antigravity/gemini-4-hydrogen`) across Host R & VPS (`0` compute lost on frozen/mid-flight worktrees).
+- **Watchdog Cron (`scheduled-task:1a87a24d-dbb9-4719-8699-a7184298a6f7`):** **`45 min` (`2700000 ms`)** — stepped up in Wake #41 past `19:00 CST` (`17:00 PST`) Codex sprint deadline; `nextRunAt: 2026-12-02T01:54:40.480Z` (`2026-12-01 19:54:40 CST`).
 - **Ops Repo / Branch:** `C:\Users\15126\test-model-thing-ops` (`origin swarm/ops`, **NEVER** push/PR/comment to `upstream` `jrz97619761/test-model-thing`)
-- **Upstream Discussion State:** `DISCUSSIONS=8 OPEN_ISSUES=18 OPEN_PRS=2` (`0` new discussion/PR updates since `2026-12-01T23:18Z`; tracked in [DISCUSSIONS.md](file:///C:/Users/15126/test-model-thing-ops/swarm/DISCUSSIONS.md))
+- **Upstream Discussion State:** `DISCUSSIONS=8 OPEN_ISSUES=18 OPEN_PRS=2` (re-checked `2026-12-02T01:05Z` / `19:05 CST`; `0` new discussion/PR updates since `2026-12-01T23:18Z`; tracked in [DISCUSSIONS.md](file:///C:/Users/15126/test-model-thing-ops/swarm/DISCUSSIONS.md))
 
 ## Staged PR Drafts (`91` Total — `#01–#91`) & Completed Work Harvested in Wake #40
 - **[PR Draft #90 — Strong-T0 Metal BPE TemporalWiki](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/90-mlx-metal-strong-t0-temporal-wiki.md):** **`APPROVED`** (`R-REAUDIT-CLAUDE-MLX-STRONG-T0-TEMPORAL-WIKI`, `claude-sonnet-5-5`, **`0/0/0/0`**, **`294 passed in 298.99s (0:04:58)`** Host R WSL1 CPU on `229a530fec1e6441a7848c0d08ebb766e0832324` preserving `src/` freeze `32467c13`).
@@ -25,7 +25,7 @@
   5. [R-W24-RESCUE-GROK-R10-FACTORED-ABLATION: Rescue Wave 24 Single-Factor R10-Stable Ablation & Cadence-Matched Chatter Control](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:9b18af22ed4821c7345f0b1dad0e2fe26b2e8d06fe93e10aa5d4d2e7faa9862c) (`cursor/grok-4.7`, `existing_worktree`)
   6. [R-W24-CLAUDE-ADAPTER-OOD-NEGATIVE-MARGIN-V2: Negative-Margin Near-Collision OOD Rejector & Multi-Token Adapter Recall Closure](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:4e364ffc3c8c8886082f86eadfbdb11e5f5084846fcc0b5199de586bce5aa369) (`claude-sonnet-5-5`, stacked on PR Draft `#89`)
 
-- **VPS (`5/6` Running — all `claude-sonnet-5-5`, `full-access`, `existing_worktree`; `1` slot open after `D#51` finished):**
+- **VPS (`5` TMT Running — all `claude-sonnet-5-5`, `full-access`, `existing_worktree`; intentionally held at `5` TMT workers given `9` aggregate running threads across TMT [`5`] + sibling project [`4`]):**
   7. [VPS-W24-RESCUE-CLAUDE-NONDEGEN-D49: Rescue Partner D#49 Held-Out (4101..4145) & Report on Freeze 794bd105](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:cee0b7db28c7f82304cbfaf3669a8473a7dd79aa7151e7b03f0bab2c18078f5a) (`D#49`)
   8. [VPS-W24-RESCUE-CLAUDE-T4-3POINT-PROSE: Rescue Wave 24 3-Point Interior Rate Grid & <=25KB Prose-Anchor T0->T4](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:b6709f6c86f022c7c2fd528d7ca5ce6b52c5eeda95052e5b05e405e4dc1b2686)
   9. [VPS-W24-RESCUE-CLAUDE-D47-DILOCO: Rescue Partner D#47 Asymmetric Pipeline Chaining & Byzantine DiLoCo](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:ce908525014b636ff9ee7dc4f25ecc08698ace6f158262ae5a69aa64c5e8daa7) (`D#47`)
@@ -33,7 +33,7 @@
   11. [VPS-W24-RESCUE-CLAUDE-I48-HYBRID-ATTN: Rescue Partner I#48/I#7 Hybrid Recurrent-Attention vs Pure Recurrent Stack](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:99295620277d9fc8c60edd76cce894d5647856d2a4b57da4aca9d8e11df9f303) (`I#48/I#7`)
 
 - **MacBook Air (`0/2` — Needs User Action):** Codex weekly quota exhausted; `claudeAgent` unauthenticated (`claude auth login` needed on MacBook Air). **`D#52` Robin** ([MAC-W23-CODEX-MLX-ROBIN-FUNCTION-RECALL](t3-thread://v2/96b0305f-4135-48fe-b9c5-766041200d08/mcp:96c1bdbe-b6e2-4a26-8df9-aa1b2951f87c), freeze `b5cc1b62d302baa3e1370a48081d16db6f42d5af`) already completed its `1,176.93s` held-out (`25` configs, exact `0.0` detach, `97.5%`@256 / `92.5%`@512 text indexes, `100%` Robin parser-backed write rule) & wrote `docs/mlx-robin-function-recall.md`, sitting uncommitted in `/Users/mehdibadawi/.t3/worktrees/test-model-thing/feat-mlx-robin-function-80bd30274a5ac137`.
-- **Host L (`0/3`):** `3.72 / 15.92 GB` free RAM (`76.6%` used, `GATE: OK`), parked awaiting explicit user restart of Ubuntu WSL2 (`/bin/true` hung).
+- **Host L (`0/3`):** `3.38 / 15.92 GB` free RAM (`78.8%` used, `GATE: OK`), parked awaiting explicit user restart of Ubuntu WSL2 (`/bin/true` hung).
 
 ## Host R WSL1 Compiled CPU Pytest Command (Include Verbatim in Every Host R Prompt)
 ```bash
@@ -44,7 +44,7 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=./src /root/tmt-venv-cpu/bin/pytest -q -p n
 ```
 *(Without these 3 env vars, `test_optimizer_traces_once` fails `assert 20 <= 2`; default WSL user uses `/root/tmt-venv-cpu`, not `/home/researcher/tmt-venv-cpu`.)*
 
-## Next Wake Instructions (Wake #41)
-1. **Raise watchdog cron `scheduled-task:1a87a24d-dbb9-4719-8699-a7184298a6f7`** interval from `15 min` to **`45–60 min`** (`2700000–3600000 ms`) via `schedule_task` (`19:00 CST` deadline has passed).
-2. Poll `t3_environment_links`, `t3_thread_list` across Host R / VPS / MacBook Air, `git -C C:\Users\15126\test-model-thing-ops fetch origin --prune`, `check_headroom.ps1 -ActiveWorkers 0 -MaxWorkers 3`, and upstream GitHub Discussions/Issues/PRs (read-only).
-3. Harvest any completed Host R & VPS threads (`R-REAUDIT-CLAUDE-BPE-PROSE-GENERAL-CONFLICT` -> **PR Draft #92**; `R-W24-RESCUE-GROK-UNIFIED-CL-SUITE-V4` & `R-W24-RESCUE-HYDROGEN-R10-STABILITY-DOCS` -> dispatch Claude final re-audits; VPS rescues -> cross-family audit on Host R once pushed from VPS, noting VPS lacks `origin` push creds unless pushed manually or fetched). Note `cursor/grok-4.7` takes ~3–4 min on startup (`itemCount` stays `2` briefly) before bursting into tool calls.
+## Next Wake Instructions (Wake #42)
+1. Poll `t3_environment_links`, `t3_thread_list` (including aggregate `allProjects: true` checks on R and VPS so combined concurrency respects sibling projects), `git -C C:\Users\15126\test-model-thing-ops fetch origin --prune`, `check_headroom.ps1 -ActiveWorkers 0 -MaxWorkers 3`, and upstream GitHub Discussions/Issues/PRs (read-only).
+2. Harvest any newly completed Host R & VPS threads (`R-REAUDIT-CLAUDE-BPE-PROSE-GENERAL-CONFLICT` -> **PR Draft #92**; `R-W24-RESCUE-GROK-UNIFIED-CL-SUITE-V4` & `R-W24-RESCUE-HYDROGEN-R10-STABILITY-DOCS` -> dispatch Claude final re-audits; `R-W24-RESCUE-CLAUDE-BPE-REV-AWARE-R8`, `R-W24-RESCUE-GROK-R10-FACTORED-ABLATION`, `R-W24-CLAUDE-ADAPTER-OOD-NEGATIVE-MARGIN-V2` -> dispatch cross-family audits upon completion; VPS rescues -> cross-family audit on Host R once pushed from VPS, noting VPS lacks `origin` push creds unless pushed manually or fetched).
+3. Update `SWARM-BOARD.jsonl`, `SCOREBOARD.md`, `DISCUSSIONS.md`, and `HANDOFF.md`, and keep aggregate Host R & VPS worker counts mindful of sibling projects while continuing balanced non-Codex iteration (until Codex resets `Dec 7th, 2026` or credits are added).
