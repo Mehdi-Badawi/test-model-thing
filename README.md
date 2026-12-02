@@ -41,6 +41,54 @@ As per the MIT License, please feel free to fork the project, try new ideas, and
 
 _While I personally don't use LLM agents (due to $$$ requirements), LLM contributions are 100% welcome. I appreciate any suggestions for improvement! Note that, I also write documentation, like this README, by hand. The AGENTS.md in the repo is solely for other contributors._
 
+## Community Research & Continual Learning Showcase (`mehdi/research-showcase`)
+
+This branch is a single, runnable integration of a body of experiments I have been running on top of Jack's TMT codebase, written up so that anyone in the community can check, reproduce, cherry-pick or argue with it. It combines twelve topic branches (each of which also lives on its own as `feat/*` on [my fork](https://github.com/Mehdi-Badawi/test-model-thing), so you can open a PR for just the piece you care about) into one tree where every block, script and doc works together and the full test suite passes (482 tests, CPU, no skips).
+
+What is in it: batched `(B, T)` training, a parallel sweep runtime, new recurrent blocks (`tmt1`, `gdn`, `cms`, `swa`, `complex_rot`, a 2x2 structured-RTRL block), a causal sliding-window-attention hybrid, memory-capped continual-learning benchmarks, DiffusionBlocks/DiLoCo comparisons, and a BPE-prose unlearning suite.
+
+How the experiments are run, in short: parameter-matched stacks, development seeds kept separate from a single frozen held-out run, paired Student-t tests with Holm-Bonferroni correction, matched `FormatControl` baselines, and an exact `0.0` future-token causality check. Negative and null results are reported next to the positive ones. The full standards, per-topic numbers and caveats are in **[`docs/RESEARCH_OVERVIEW.md`](docs/RESEARCH_OVERVIEW.md)**.
+
+### Results at a Glance
+
+All numbers are held-out means over five fresh seeds unless noted, on small models (about 40K parameters) and synthetic tasks. Treat them as evidence about mechanisms at small scale, not as language-model benchmarks.
+
+| Topic | Issue / Discussion | Headline result | Honest caveat / status | Details |
+| --- | --- | --- | --- | --- |
+| Batched `(B, T)` training | Roadmap item "on-device parallel/batched training" | `131.6x` (GPU) / `37.5x` (CPU) training throughput over the single-lane path | Speedups are from my own benchmark runs and are not re-measured by the test suite, which checks numerical equivalence with the scalar path; `tmt0` only | [overview §1](docs/RESEARCH_OVERVIEW.md#1-core-throughput-blocks--tooling) |
+| Parallel sweep runtime | I#9 | `tmt sweep --workers N` runs each candidate in an isolated spawn process, with atomic result files | Throughput gain depends on device memory and core count; failed candidates are recorded, not hidden | [overview §1](docs/RESEARCH_OVERVIEW.md#1-core-throughput-blocks--tooling) |
+| Hybrid recurrent + sliding-window attention | I#48 / I#7 | `tmt0x3+swa` recalls `98.6%` vs `47.5%` for `tmt0` (`+51.1 pp`, `p_holm = 0.00007`), `97.5%` on 2-hop, at matched throughput | Pure `gdn` still has the best prose BPB (`1.34`); zero-replay forgetting is not fixed by the architecture alone | [i48](docs/i48-hybrid-recall-headroom.md) |
+| Memory-capped continual learning | I#48 / I#7, Continual Learning | With a `<=25 KB` replay ledger Domain-A retention goes `25.0% -> 98.8%`; a `T0` KL anchor reaches `1.76` prose BPB | Replay beats the buffer-free LwF variant on retention; one architecture family and one task suite | [w26 CL](docs/w26-hybrid-swa-cl-consolidation.md) |
+| Four-domain eviction pressure | Continual Learning | At `4/10/25 KB`, uniform packing retains `74.6% / 81.3% / 95.4%` of earlier domains | Salience replay (`83.3%` at `25 KB`) loses to uniform packing on retention; the KL anchor only wins on prose BPB (`2.34`) | [w26b](docs/w26-swa-cl-tight-budget-4domain.md) |
+| Strictly online complex recurrence | I#10 | `complex_rtrl_2x2`: `0` BPTT, `O(1)` state, gradient cosine `1.00000003` vs exact BPTT, `88.0%` mean recall over spans `4/16/64` (vs `31.7%` `tmt0`, `29.0%` `gdn`) | About `7.9x` slower per CPU step; next-byte BPB is not better | [i10](docs/i10-complex-rtrl-traces.md) |
+| Complex recurrence beyond the window | I#10 x I#48 | At window `W = 24`, beyond-window recall reaches `43-51%`, about `2x` chance (`p_holm <= 0.012`) | Not solved (`<= 51.1%`); rotation is not significantly better than diagonal multi-timescale decay | [w26 I#10 x I#48](docs/w26-i10-i48-complex-swa-hybrid.md) |
+| DiffusionBlocks on non-transformers | D#51 | `tmt0`, `gdn`, `tmt0x3+swa` beat a causal-attention stack on prose BPB by `1.29-1.62` under our `K = 2` variant; int8 DiLoCo matched end-to-end training at `33.7-34.0 B/tok` | Our `K = 2` variant is a lightweight auxiliary denoising bridge, not the full published method; end-to-end still leads on prose BPB | [D#51](docs/w26-d51-diffusion-blocks-recurrent.md) |
+| `K` scaling and H-Net workarounds | D#51 | `K = 3` is the throughput / analytic-memory knee; a full-resolution envelope adapter cuts the analytic activation-memory proxy by `52.7%` | Memory figures are **analytic proxies, not measured RSS**; the adapter costs `+0.52` BPB vs end-to-end | [D#51 K / H-Net](docs/w26-d51-k-scaling-hnet.md) |
+| Hard-span recurrence starvation | D#49 | No evidence either way: `0/14` contrasts survive Holm correction | Low-power null; every point estimate points opposite to starvation | [D#49](docs/d49-hard-span-starvation.md) |
+| KG-PPR memory routing | I#15 | Zero-initialised LayerNorm residual gate: a closed gate is an exact no-op and an open gate stays finite on `tmt0` and `gdn` (unit-tested) | `0/24` Holm wins; 2-hop recall on unseen chains stays near zero | [I#15](docs/kg-ppr-gdn-2hop-i15.md) |
+| Vectorised MoE traces (Apple GPU) | D#41 | `105k tok/s` at B=64 with compiled gather-based sparse expert matmuls | Slower than matched dense models (`175-247k tok/s`); `0` valid ASTs at 128 updates; 3 seeds, measured under CPU contention; standalone branch only | [overview §6](docs/RESEARCH_OVERVIEW.md#6-honest-negatives--additional-partner-diagnostics) |
+| Unlearning and trust gate (R8-R12) | Continual Learning / R12 Unlearning | Replacement unlearning cuts obsolete answers at `10x` exposure by `38-71 pp` to `0.0-2.2%`, with `0` wrong or stale writes | Unchanged-fact recall at `5x` exposure dips `5.9-14.4 pp`, which is the next target | [R12](docs/bpe-unlearning-trust-gate.md) |
+
+### Quick start
+
+```bash
+pip install -e '.[test]'
+pytest -q                       # full suite, a few minutes on CPU
+
+# exact online gradients of the 2x2 complex block vs unrolled BPTT (seconds)
+python scripts/run_complex_rtrl_i10.py --mode grad
+
+# small dev-seed runs of the continual-learning and DiffusionBlocks benchmarks (minutes, CPU)
+python scripts/run_hybrid_swa_cl.py --mode dev --seeds 11 --workers 1 --output runs/hybrid_swa_cl_dev.json
+python scripts/run_d51_benchmark.py --mode dev --seeds 11 --updates 8 --workers 1 --output runs/d51_dev.json
+
+# batched training and a parallel sweep from the CLI
+tmt train --seed 325 --run run --batch-size 8 --seq-len 64
+tmt sweep grid.json sweep.json --seed 325 --workers 2
+```
+
+The `held_out` modes of the benchmark scripts are single-attempt by design (they take a lock file so the held-out seeds cannot be reused), so use `dev` mode to experiment. More reproduction commands and a table of standalone branches are in [`docs/RESEARCH_OVERVIEW.md`](docs/RESEARCH_OVERVIEW.md#7-reproducing-benchmarks--standalone-branch-directory).
+
 ## Installation
 
 ### TMT module (macOS)
