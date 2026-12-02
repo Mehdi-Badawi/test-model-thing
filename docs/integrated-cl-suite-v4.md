@@ -25,7 +25,9 @@ The matrix keeps v3's causal byte documents, 32-update warmup, eight nights, and
 - **Decoupled EWC.** Fit the diagonal empirical Fisher as the mean of squared per-document CE gradients on the 64 warmup documents. After each AdamW step, pull each coordinate toward the warmup reference by the step's learning rate times the Fisher times 50,000, capped at one.
 - **Modular Adapter.** Optimize a rank-eight decoder residual while keeping the base weights and base optimizer step frozen. The nightly runtime guard compares detached logits with the warmup logits and raises `RuntimeError` on any nonzero delta, base parameter change, or base optimizer-step change.
 - **Selective Rolling LwF.** Port the VPS `replay12-strong` settings from freeze `fa48a20`, confirmed at `a590dd7`. KL weight is 2, opposition-mask gamma is 2, and the origin teacher gets 10% of the KL after night 1. The frozen source reserved 12 of 64 single-target slots for replay and selected rare observed targets. This matrix uses the same fraction at matched updates, with three replay lanes out of 16. It uses whole-document replay from six history documents selected by their rarest observed targets. The warmup prefills the pool, and later arrivals replace matching single-token revisions at the buffer boundary. The epoch-matched cycle rounds replay up to 16 lanes per 64 incoming documents so all optimizer windows remain full and shift exposure is exact.
-- **Token-ID-Agnostic Salience Micro-Replay.** The Wave 18 TemporalWiki freeze `1fa8e1f9` defined salience in `temporal_wiki_micro_replay.py` with fixed offsets. The Wave 20 freeze `5057e4b` moved adaptive offsets into `temporal_wiki_adaptive_salience.py`. V4 transfers pooled contextual association and removes both kinds of offsets. It leaves out the scored document from contextual pair and marginal counts, pools support over every observed context token, and subtracts marginal prevalence. The whole-document score uses the strongest next-target contribution. Admission keeps up to five salience-ranked documents plus seeded background fill in a six-document buffer. Historical lanes use fourfold CE weight, as in the TemporalWiki replay configuration. Admission uses opaque token equality and observed context/target pairs. The vocabulary relabeling test covers scorer input IDs including the stop ID, and a second check verifies identical replay selection after relabeling the byte documents. This transfer uses the v3 byte corpus and evaluates recall.
+- **Token-ID-Agnostic Salience Micro-Replay.** The Wave 18 TemporalWiki freeze `1fa8e1f9` defined salience in `temporal_wiki_micro_replay.py` with fixed offsets. The Wave 20 freeze `5057e4b` moved adaptive offsets into `temporal_wiki_adaptive_salience.py`. V4 transfers pooled contextual association and removes both kinds of offsets. The scorer subtracts `1` from the contextual pair and target-marginal counts for the scored document. The denominator `contexts[token] + 3` still includes that document in the per-context-token document count. The scorer pools support over every observed context token and subtracts marginal prevalence. The whole-document score uses the strongest next-target contribution. Admission keeps up to five salience-ranked documents plus seeded background fill in a six-document buffer. Historical lanes use fourfold CE weight, as in the TemporalWiki replay configuration. Admission uses opaque token equality and observed context/target pairs. The vocabulary relabeling test covers scorer input IDs including the stop ID, and a second check verifies identical replay selection after relabeling the byte documents. This transfer uses the v3 byte corpus and evaluates recall.
+
+The cited commits `fa48a20`, `a590dd7`, `1fa8e1f9`, and `5057e4b` reside on sibling swarm branches outside this branch's Git object graph.
 
 ### Budget per night
 
@@ -180,6 +182,10 @@ Retained bytes count the logical tensor and replay payload at the end of each ni
 
 The tables report night-8 means across architectures and seeds for each budget. The final column sums materialized wake or teacher recurrent tensors separately from across-night retention.
 
+Salience Micro-Replay's auxiliary byte ratio of 5.67% (200 B / 3,528 B) reflects CE Replay's 2,504 B of Mersenne Twister RNG state and arrival-count bookkeeping, as well as the six-document Salience buffer versus the 64-document CE Replay reservoir. The ratio describes these measured configurations.
+
+The budget schedules leave different recurrent state layouts across the final lanes. This accounts for the small changes in total retained bytes across budgets (1,377,992 / 1,375,704 / 1,375,184 B for Salience and 2,188,476 / 2,185,668 / 2,185,668 B for Rolling). Auxiliary bytes stay constant for each method.
+
 ### 16 updates/night
 
 | Method | Total B | Total / Online | Auxiliary B | Aux / CE | Aux / Full Sleep | Temporary tensor B |
@@ -218,10 +224,14 @@ The tables report night-8 means across architectures and seeds for each budget. 
 
 ## Reproduction and artifact hashes
 
-On Host R at the clean frozen commit, invoke the PowerShell launcher once. It compares the full HEAD SHA and checks the clean tree before starting and again after merge. It reserves the ignored run directory and starts one WSL1 CPU process per seed. The tracked CLI verifies protocol equality and full seed coverage, recomputes the parameter gap and endpoint summaries, and writes the reports atomically.
+The PowerShell launcher targets Windows hosts with WSL. For a new run, invoke it once from a clean checkout that contains the parameterized launcher and pass that checkout's full HEAD SHA as `-Freeze`. It checks the SHA and clean tree before starting and again after merge. It reserves the ignored run directory and starts one WSL CPU process per seed. The tracked CLI verifies protocol equality and full seed coverage, recomputes the parameter gap and endpoint summaries, and writes the reports atomically.
+
+Set `TMT_PYTHON` to the Python executable, `TMT_GXX_BIN` to the compiler bin directory, `MLX_CPU_CACHE_DIR` to the MLX CPU cache location, and `TMT_TMPDIR` to a writable temporary directory. All four values must be absolute paths in the default WSL distribution. The launcher reads these variables by default. The corresponding parameters take precedence when supplied.
 
 ```powershell
-./scripts/run-cl-suite-v4.ps1 -Freeze 61527b1a0fbdc6e1ba543683ee470064c9f56e4e
+./scripts/run-cl-suite-v4.ps1 -Freeze (git rev-parse HEAD) `
+    -Python $env:TMT_PYTHON -GxxBin $env:TMT_GXX_BIN `
+    -MlxCpuCacheDir $env:MLX_CPU_CACHE_DIR -TmpDir $env:TMT_TMPDIR
 ```
 
 To recompute the merged report from existing shards without training, invoke `cl-suite-v4 merge` with the five shard paths and a new output path.
@@ -234,7 +244,7 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=./src python -m tmt cl-suite-v4 merge \
 
 The summary SHA-256 hashes the canonical JSON endpoint summaries. The content SHA-256 also covers all nightly scientific rows, the freeze, and the protocol. Both omit wall time. Merging the archived shards in reverse order reproduced the JSON byte for byte. The batch duration measures elapsed time across the concurrent processes, while the merged timing field sums their individually measured runtimes.
 
-All files below are under the ignored directory `runs/cl-suite-v4-held-out/`. Their SHA-256 hashes identify the files from the recorded execution.
+All files below are under the ignored directory `runs/cl-suite-v4-held-out/`. Their SHA-256 hashes identify the files from the recorded Host R WSL1 execution at `61527b1a0fbdc6e1ba543683ee470064c9f56e4e`, including the original generated `launch.sh`.
 
 | Artifact | SHA-256 |
 | --- | --- |
@@ -253,3 +263,7 @@ All files below are under the ignored directory `runs/cl-suite-v4-held-out/`. Th
 | `seed-528.log` | `409af9795b02593a25421b00a936084aa920541e37facda2dcb44bc9f532ab7e` |
 | `seed-539.json` | `6ad92058b419d654ba58037b5806a13f54d85416a76ae41df6e94c89308f6c83` |
 | `seed-539.log` | `0529e2df9681b2a19f8ab0d12a50de4eda68de20140ce543f1787f97f1e60f80` |
+
+## Audit provenance
+
+Claude audit `R-AUDIT-CLAUDE-UNIFIED-CL-SUITE-V4` reviewed results commit `6edf1684c229713087709dd4d891c9979097524d` and issued **APPROVED WITH RESERVATIONS**, with zero Critical or High findings, one Medium finding (`M1`), and four Low findings (`L1`–`L4`). Its Host R WSL1 CPU pytest run reported `269 passed in 547.24s`.

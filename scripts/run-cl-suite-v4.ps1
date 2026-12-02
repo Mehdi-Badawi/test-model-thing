@@ -1,10 +1,30 @@
 param(
     [Parameter(Mandatory = $true)]
     [ValidatePattern('^[0-9a-f]{40}$')]
-    [string]$Freeze
+    [string]$Freeze,
+    [string]$Python = $env:TMT_PYTHON,
+    [string]$GxxBin = $env:TMT_GXX_BIN,
+    [string]$MlxCpuCacheDir = $env:MLX_CPU_CACHE_DIR,
+    [string]$TmpDir = $env:TMT_TMPDIR
 )
 
 $ErrorActionPreference = 'Stop'
+
+$paths = [ordered]@{
+    TMT_PYTHON = $Python
+    TMT_GXX_BIN = $GxxBin
+    MLX_CPU_CACHE_DIR = $MlxCpuCacheDir
+    TMT_TMPDIR = $TmpDir
+}
+foreach ($name in $paths.Keys) {
+    $path = $paths[$name]
+    if ([string]::IsNullOrWhiteSpace($path)) {
+        throw "Required WSL path $name is unset. Set the environment variable or pass its launcher parameter."
+    }
+    if (-not $path.StartsWith('/')) {
+        throw "Required WSL path $name must be an absolute Linux path."
+    }
+}
 
 function Assert-Freeze {
     $headCommit = git rev-parse HEAD
@@ -32,16 +52,27 @@ try {
     $runner = 'runs/cl-suite-v4-held-out/launch.sh'
     $program = @'
 set -euo pipefail
-export PATH=/var/tmp/tmt-gated-gxx-74c392b3/bin:$PATH
-export MLX_CPU_CACHE_DIR=/var/tmp/tmt-mlx-cache
-export TMPDIR=/var/tmp
+python=${TMT_PYTHON:?Set TMT_PYTHON to the WSL Python executable}
+if [[ ! -f "$python" || ! -x "$python" ]]; then
+    printf '%s\n' 'TMT_PYTHON must point to an executable file in WSL.' >&2
+    exit 1
+fi
+if [[ ! -d "$TMT_GXX_BIN" ]]; then
+    printf '%s\n' 'TMT_GXX_BIN must point to the WSL compiler bin directory.' >&2
+    exit 1
+fi
+if [[ ! -d "$TMT_TMPDIR" || ! -w "$TMT_TMPDIR" ]]; then
+    printf '%s\n' 'TMT_TMPDIR must point to a writable directory in WSL.' >&2
+    exit 1
+fi
+export PATH="$TMT_GXX_BIN:$PATH"
+export MLX_CPU_CACHE_DIR
+export TMPDIR="$TMT_TMPDIR"
 export PYTHONPATH=./src PYTHONDONTWRITEBYTECODE=1
 export PYTHONHASHSEED=0 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 
 freeze=$1
 folder=runs/cl-suite-v4-held-out
-python=~/tmt-venv-cpu/bin/python
-test -x "$python"
 start=$SECONDS
 pids=()
 shards=()
@@ -62,13 +93,27 @@ test "$status" -eq 0
     > "$folder/merge.log" 2>&1
 '@
     [IO.File]::WriteAllText((Join-Path (Get-Location).Path $runner), $program.Replace("`r", '') + "`n")
+    # WSLENV passes the Linux paths as-is, including paths containing spaces.
+    $previousWslEnv = $env:WSLENV
+    $previousPaths = @{}
+    $wslEntries = @($previousWslEnv -split ':' | Where-Object { $_ -and ($_ -split '/', 2)[0] -notin $paths.Keys })
     try {
+        foreach ($name in $paths.Keys) {
+            $previousPaths[$name] = [Environment]::GetEnvironmentVariable($name)
+            [Environment]::SetEnvironmentVariable($name, $paths[$name])
+            $wslEntries += "$name/u"
+        }
+        $env:WSLENV = $wslEntries -join ':'
         Write-Output "Frozen HEAD verified before held-out evaluation ($Freeze)."
         wsl.exe --exec bash $runner $Freeze
         if ($LASTEXITCODE -ne 0) {
             throw 'The held-out batch failed. Inspect its logs and preserve its launch directory.'
         }
     } finally {
+        $env:WSLENV = $previousWslEnv
+        foreach ($name in $previousPaths.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $previousPaths[$name])
+        }
         Assert-Freeze
         Write-Output "Frozen HEAD verified after held-out evaluation ($Freeze)."
     }
