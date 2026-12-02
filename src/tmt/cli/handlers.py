@@ -122,7 +122,8 @@ def handle_train(args: argparse.Namespace, parser: argparse.ArgumentParser) -> N
         (args.log_interval, args.save_interval, args.eval_interval, args.sample_interval),
         (args.sample_prompt, args.sample_seed, args.sample_length),
 
-        args.resume, args.max_bytes, new
+        args.resume, args.max_bytes, new,
+        batch_size = args.batch_size, seq_len = args.seq_len
     ).run()
 
 def handle_evaluate(args: argparse.Namespace, _: argparse.ArgumentParser) -> None:

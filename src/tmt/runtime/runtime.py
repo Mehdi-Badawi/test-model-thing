@@ -52,7 +52,7 @@ def sample(model: model.Model, prompt: str, steps: int, seed: int):
 def generate(model: model.Model, prompt: str, steps: int, seed: int, temp: float = -1.0):
     validation.seed(seed)
     validation.finite(temp, 'temperature')
-    validation.positive(temp, 'temperature', strict = False)
+    if temp != -1.0: validation.positive(temp, 'temperature', strict = False)
 
     validation.require(prompt, 'prompt cannot be empty')
     validation.require(steps >= 0, 'cannot have negative generation length')
@@ -144,7 +144,8 @@ class TrainingRun:
             path: validation.FilePath, data: validation.FilePath, eval_data: validation.FilePath,
             config: blocks.Config | None, merges: tokenizers.Merges | None, seed: int, updates: int,
             intervals: tuple[int, int, int, int], sampling: tuple[str, int, int],
-            resume: bool = False, max_bytes: int = -1, new: bool = False
+            resume: bool = False, max_bytes: int = -1, new: bool = False,
+            *, batch_size: int | None = None, seq_len: int | None = None,
         ):
         TrainingRun.validate(seed, updates, intervals, sampling)
 
@@ -165,9 +166,10 @@ class TrainingRun:
         self.files = checkpoint.ByteFiles(data).shuffle(self.seed)
         self.eval_files = checkpoint.ByteFiles(eval_data).validate(self.max_bytes)
 
-        if resume: self.model, self.config = checkpoint.load(self.path)
+        if resume: self.model, self.config = checkpoint.load(self.path, batch_size = batch_size, seq_len = seq_len)
         else:
             validation.require(config is not None, 'empty config upon initializing new model')
+            config = checkpoint.window_config(config, batch_size, seq_len)
             checkpoint.validate_config(config)
 
             with checkpoint.preserve_seed():
@@ -308,6 +310,10 @@ class TrainingRun:
         if self.completed % self.save_interval == 0: self.save()
 
     def single_pass(self) -> None:
+        if (self.model.batch_size, self.model.seq_len) != (1, 1):
+            self.windowed_pass()
+            return
+
         start = self.completed
 
         for data in self.files.get():
@@ -325,21 +331,12 @@ class TrainingRun:
                 target = 256 if end else data[index + 1]
                 loss, (_, _) = self.model.train_step((data[index], target, end), components)
 
-                self.completed += 1
-
-                self.loss = float(loss.item())
-                self.loss_sum += self.loss
-
-                for name, value in components.items():
-                    total = self.loss_components.get(name, 0.0)
-                    self.loss_components[name] = total + value
-
                 name = self.model.loss.nll
+                nll, scored_bytes = 0.0, 0
                 if name is not None and target != 256 and name in components:
-                    self.nll_sum += components[name]
-                    self.nll_bytes += len(self.model.tokenizer.decode(target))
-
-                self.check_intervals()
+                    nll = components[name]
+                    scored_bytes = len(self.model.tokenizer.decode(target))
+                self.record_update(loss, components, nll, scored_bytes)
 
                 if self.completed >= self.updates: break
                 
@@ -347,6 +344,52 @@ class TrainingRun:
 
         self.check_interrupt()
         validation.require(self.completed != start, 'failed to locate valid training targets')        
+
+    def record_update(self, loss: mx.array, components: dict[str, float], nll: float, scored_bytes: int) -> None:
+        self.completed += 1
+        self.loss = float(loss.item())
+        self.loss_sum += self.loss
+        for name, value in components.items():
+            self.loss_components[name] = self.loss_components.get(name, 0.0) + value
+        self.nll_sum += nll
+        self.nll_bytes += scored_bytes
+        self.check_intervals()
+
+    def windowed_pass(self) -> None:
+        start = self.completed
+        batch_size, seq_len = self.model.batch_size, self.model.seq_len
+        tokenizer = self.model.tokenizer
+        documents = (tokens for data in self.files.get() if (tokens := tokenizer.encode(data)))
+        lanes = [()] * batch_size
+        offsets = [0] * batch_size
+        self.model.reset(batch_size = batch_size)
+
+        while self.completed < self.updates:
+            self.check_interrupt()
+            current, target, reset = [], [], []
+            for lane, tokens in enumerate(lanes):
+                offset = offsets[lane]
+                fresh = offset == len(tokens)
+                if fresh:
+                    tokens = lanes[lane] = next(documents, ())
+                    offset = 0
+
+                end = min(offset + seq_len, len(tokens))
+                current.append(tokens[offset:end])
+                targets = list(tokens[offset + 1:end + 1])
+                if end == len(tokens) and end > offset: targets.append(256)
+                target.append(targets)
+                reset.append(fresh)
+                offsets[lane] = end
+
+            if not any(current): break
+            metrics = model.WindowMetrics()
+            loss, _ = self.model.train_window(current, target, metrics, reset = reset)
+            scored_bytes = sum(len(tokenizer.decode(token)) for lane in target for token in lane if token != 256)
+            self.record_update(loss, metrics.components, metrics.nll_sum, scored_bytes if self.model.loss.nll else 0)
+
+        self.check_interrupt()
+        validation.require(self.completed != start, 'failed to locate valid training targets')
 
     def run(self) -> model.Model:
         def interrupt(*_): self.interrupted = True

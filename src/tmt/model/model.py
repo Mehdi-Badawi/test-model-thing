@@ -9,9 +9,15 @@ import tmt.model.blocks as blocks
 import tmt.model.tokenizers as tokenizers
 import tmt.util.validation as validation
 
-from typing import Any
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 
 type ModelInputs = tuple[int, int, bool]
+
+@dataclass
+class WindowMetrics:
+    components: dict[str, float] = field(default_factory = dict)
+    nll_sum: float = 0.0
 
 class Encoder(nn.Module):
     def __init__(self, config: blocks.Config, aux: blocks.Config) -> None:
@@ -27,7 +33,7 @@ class Decoder(nn.Module):
 
     def __call__(self, x: mx.array) -> tuple[mx.array, mx.array]:
         logits = self.decode(x)
-        return logits, mx.softmax(logits)[256:257]
+        return logits, mx.softmax(logits, axis = -1)[..., 256:257]
 
 class Optimizer:
     def __init__(self, config: blocks.Config, aux: blocks.Config) -> None:
@@ -49,15 +55,17 @@ class Optimizer:
         if self.compiled is None:
             self.opt.update(model, grads)
             self.evaluate(model)
-
-            def update(params, gradients):
-                return self.opt.apply_gradients(gradients, params)
-
-            self.compiled = mx.compile(update, inputs = [self.opt.state], outputs = [self.opt.state])
+            self.compile_update()
 
         else:
             model.update(self.compiled(model.trainable_parameters(), grads))
             self.evaluate(model)
+
+    def compile_update(self) -> None:
+        def update(params, gradients):
+            return self.opt.apply_gradients(gradients, params)
+
+        self.compiled = mx.compile(update, inputs = [self.opt.state], outputs = [self.opt.state])
 
     def evaluate(self, model: Model) -> None: mx.eval(model.parameters(), self.opt.state)
 
@@ -67,6 +75,7 @@ class Model(nn.Module):
 
         self.tokenizer = tokenizers.Tokenizer() if merges is None else tokenizers.BPE(merges)
         self.config = config
+        blocks.window_sizes(config)
 
         self.aux: blocks.Config = {'vocab': self.tokenizer.size}
 
@@ -97,8 +106,14 @@ class Model(nn.Module):
     def evaluate(self) -> None:
         for block in self.blocks: block.evaluate()
 
-    def reset(self) -> None:
-        for block in self.blocks: block.reset()
+    @property
+    def batch_size(self) -> int: return blocks.window_sizes(self.config)[0]
+
+    @property
+    def seq_len(self) -> int: return blocks.window_sizes(self.config)[1]
+
+    def reset(self, *, batch_size: int = 1) -> None:
+        for block in self.blocks: block.reset_batch(batch_size)
         self.evaluate()
 
     def snapshot(self) -> list[blocks.Fields]:
@@ -107,9 +122,12 @@ class Model(nn.Module):
     def restore(self, snapshot: list[blocks.Fields]):
         validation.iterable_length(snapshot, self.blocks, 'model snapshot')
 
+        lane_counts = set()
         for block, fields in zip(self.blocks, snapshot):
-            block.validate(block.fields(), fields)
+            batch_size = block.validate_snapshot(fields)
+            if block.batchfields: lane_counts.add(batch_size)
             block.validate_runtime(fields)
+        validation.require(len(lane_counts) <= 1, 'model snapshot has inconsistent batch dimensions')
         for block, fields in zip(self.blocks, snapshot): block.restore(fields)
 
     # train and inference
@@ -122,6 +140,7 @@ class Model(nn.Module):
         return mx.random.categorical(output / temp, key = key)
 
     def step(self, byte: mx.array, probes: list[mx.array] = [], frozen: bool = False) -> tuple[blocks.FwdOutput, tuple[mx.array, mx.array]]:
+        validation.require(all(block.batch_size == 1 for block in self.blocks), 'reset to one lane before a scalar step')
         x = enc = self.encoder(byte)
         states, auxiliary = [], []
 
@@ -136,6 +155,23 @@ class Model(nn.Module):
             auxiliary.append(aux)
 
         return (x, states, auxiliary), self.decoder(x)
+
+    def merge_gradients(self, grads: blocks.GradTree, index: int, adjusted: blocks.GradTree, aux: blocks.Fields, templates) -> None:
+        validation.arrays_match(dict(util.tree_flatten(adjusted)), templates, 'adjusted gradient')
+        grads['blocks'][index] = adjusted
+
+        if aux.get('encoder') is not None:
+            validation.array_match(aux['encoder'], grads['encoder']['embed']['weight'], 'encoder gradient')
+            grads['encoder']['embed']['weight'] += aux['encoder']
+
+        ids, rows = aux.get('encoder_ids'), aux.get('encoder_rows')
+        if ids is not None or rows is not None:
+            weight = grads['encoder']['embed']['weight']
+            validation.array(ids)
+            validation.array(rows)
+            validation.require(ids.ndim == 1 and ids.dtype == mx.int32, 'sparse encoder gradient ids should be a 1D int32 array')
+            validation.array_shape(rows, (ids.shape[0], weight.shape[1]), weight.dtype, 'sparse encoder gradient rows')
+            grads['encoder']['embed']['weight'] = weight.at[ids].add(rows)
 
     def train_step(self, inputs: ModelInputs, metrics: dict[str, float] | None = None) -> tuple[mx.array, ...]:
         current, target, _ = inputs
@@ -170,25 +206,7 @@ class Model(nn.Module):
             templates = dict(util.tree_flatten(grad))
 
             adjusted, traces, aux = block.grads((byte, states[i], auxiliary[i]), grad, probegrads[i])
-            validation.arrays_match(dict(util.tree_flatten(adjusted)), templates, 'adjusted gradient')
-
-            grads['blocks'][i] = adjusted
-
-            if aux.get('encoder') is not None:
-                validation.array_match(aux['encoder'], grads['encoder']['embed']['weight'], 'encoder gradient')
-                grads['encoder']['embed']['weight'] += aux['encoder']
-
-            ids, rows = aux.get('encoder_ids'), aux.get('encoder_rows')
-            if ids is not None or rows is not None:
-                weight = grads['encoder']['embed']['weight']
-
-                validation.array(ids)
-                validation.array(rows)
-                validation.require(ids.ndim == 1 and ids.dtype == mx.int32, 'sparse encoder gradient ids should be a 1D int32 array')
-                validation.array_shape(rows, (ids.shape[0], weight.shape[1]), weight.dtype, 'sparse encoder gradient rows')
-
-                grads['encoder']['embed']['weight'] = weight.at[ids].add(rows)
-
+            self.merge_gradients(grads, i, adjusted, aux, templates)
             block.commit(states[i], traces)
 
         self.evaluate()
@@ -197,6 +215,110 @@ class Model(nn.Module):
         if metrics is not None: metrics.update({name: float(value.item()) for name, value in terms.items()})
 
         self.optimizer.apply(self, grads)
+        return loss, (output, stop)
+
+    def train_window(
+        self, current: Sequence[Sequence[int]], target: Sequence[Sequence[int]],
+        metrics: WindowMetrics | None = None, *, reset: Sequence[bool] | None = None,
+    ) -> tuple[mx.array, tuple[mx.array, mx.array]]:
+        """Train on B lanes with up to seq_len tokens each, right-padding short lanes.
+
+        Return a mean over real tokens and arrays shaped (B, T, vocab) and (B, T, 1),
+        where T is the longest lane in this window. A true reset starts a fresh lane.
+        """
+        batch_size, seq_len = blocks.window_sizes(self.config)
+        validation.require(len(current) == len(target) == batch_size, 'window must have batch_size lanes')
+        lengths = [len(lane) for lane in current]
+        width = max(lengths)
+        validation.require(0 < width <= seq_len, 'window length must be between 1 and seq_len')
+        validation.require(lengths == [len(lane) for lane in target], 'window input and target lengths differ')
+        vocab = self.aux['vocab']
+        validation.require(all(type(token) is int and 0 <= token < vocab
+                               for batch in (current, target) for lane in batch for token in lane),
+                           'window token outside vocabulary')
+        if reset is None: reset = (False,) * batch_size
+        validation.require(len(reset) == batch_size and all(type(flag) is bool for flag in reset),
+                           'window reset must have one boolean per lane')
+
+        if batch_size == seq_len == 1:
+            if reset[0] or any(block.batch_size > 1 for block in self.blocks): self.reset()
+            end = target[0][0] == 256
+            loss, (output, stop) = self.train_step(
+                (current[0][0], target[0][0], end), None if metrics is None else metrics.components
+            )
+            if metrics is not None: metrics.nll_sum = 0.0 if end else metrics.components.get(self.loss.nll, 0.0)
+            return loss, (output[None, None], stop[None, None])
+
+        validation.require(all(block.supports_windows for block in self.blocks), 'block does not support batched windows')
+        validation.require(type(self.loss).token_losses is not blocks.Loss.token_losses, 'loss does not support batched windows')
+        for block in self.blocks:
+            if block.batch_size != batch_size: block.reset_batch(batch_size)
+
+        def padded(tokens: Sequence[Sequence[int]]) -> mx.array:
+            return mx.array([list(lane) + [0] * (width - len(lane)) for lane in tokens])
+
+        source, dest = padded(current), padded(target)
+        encoded = self.encoder(source)
+        target_emb = mx.stop_gradient(self.encoder(dest))
+        counts = mx.array(lengths)
+        window = blocks.Window(current, reset, ~mx.array(reset)[:, None], counts, mx.arange(width) < counts[:, None])
+        count = sum(lengths)
+        params = self.trainable_parameters()
+
+        def fwd(params, probes, enc):
+            self.update(params)
+            x = enc
+            states, auxiliary = [], []
+            for block, probe in zip(self.blocks, probes):
+                x, state, aux = block.forward_window({'enc': enc, 'x': x}, probe, window)
+                block.validate_output(x, enc, state)
+                states.append(state)
+                auxiliary.append(aux)
+
+            output, stop = self.decoder(x)
+            terms = {}
+            losses = self.loss.token_losses({
+                'x': x, 'output': output,
+                'target': dest, 'target_emb': target_emb
+            }, terms)
+            loss = mx.sum(mx.where(window.valid, losses, 0.0)) / count
+            return loss, (states, auxiliary, output, stop, terms)
+
+        probes = [block.probe() for block in self.blocks]
+        try:
+            (loss, (states, auxiliary, output, stop, terms)), (grads, probegrads, encgrad) = mx.value_and_grad(
+                fwd, argnums = (0, 1, 2)
+            )(params, probes, encoded)
+        finally:
+            self.update(params)
+
+        # Reduce repeated embedding lookups before the scatter. The default
+        # gather VJP would use unordered floating-point atomics on CUDA.
+        token_ids = [token for lane in current for token in lane]
+        positions = mx.array([lane * width + pos for lane, length in enumerate(lengths) for pos in range(length)])
+        ids, rows = blocks.sum_sparse_rows(token_ids, encgrad.flatten(0, 1)[positions])
+        weight = grads['encoder']['embed']['weight']
+        grads['encoder']['embed']['weight'] = weight.at[ids].add(rows)
+
+        for index, block in enumerate(self.blocks):
+            grad = grads['blocks'][index]
+            templates = dict(util.tree_flatten(grad))
+            adjusted, traces, aux = block.window_grads((source, states[index], auxiliary[index]), grad, probegrads[index], window)
+            self.merge_gradients(grads, index, adjusted, aux, templates)
+            block.commit(states[index], traces)
+
+        summaries = None
+        if metrics is not None:
+            summaries = [mx.sum(mx.where(window.valid, term, 0.0)) / count for term in terms.values()]
+            nll = terms.get(self.loss.nll)
+            nll_sum = mx.sum(mx.where(window.valid & (dest != 256), nll, 0.0)) if nll is not None else mx.array(0.0)
+            summaries = mx.stack([*summaries, nll_sum])
+        mx.async_eval(loss, output, stop, [] if summaries is None else [summaries])
+        self.optimizer.apply(self, grads)
+        if metrics is not None:
+            values = summaries.tolist()
+            metrics.components.update(zip(terms, values[:-1]))
+            metrics.nll_sum = values[-1]
         return loss, (output, stop)
 
     def __call__(self, inputs: ModelInputs, frozen: bool) -> tuple[mx.array, ...]:
