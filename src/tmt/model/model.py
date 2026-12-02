@@ -14,7 +14,7 @@ from typing import Any
 
 type ModelInputs = tuple[int, int, bool]
 
-TIED_HEAD_MODES: tuple[str, ...] = ('plain', 'rmsnorm_scale', 'lowrank_proj')
+TIED_HEAD_MODES: tuple[str, ...] = ('plain', 'rmsnorm_scale', 'lowrank_proj', 'grad_decoupled')
 
 class Encoder(nn.Module):
     def __init__(self, config: blocks.Config, aux: blocks.Config) -> None:
@@ -45,20 +45,34 @@ class Decoder(nn.Module):
             elif mode == 'lowrank_proj':
                 rank = int(config.get('tied_head_rank', 4))
                 init_scale = float(config.get('tied_head_init_scale', 0.05))
-                self.proj_a = mx.random.normal(shape = (dim, rank), scale = 1.0 / math.sqrt(float(dim)))
-                self.proj_b = (
-                    mx.zeros((rank, dim))
-                    if init_scale == 0.0
-                    else mx.random.normal(shape = (rank, dim), scale = init_scale / math.sqrt(float(rank)))
-                )
+                self._init_residual_factors(dim, rank, init_scale)
                 self.bias = mx.zeros((vocab,))
                 self.decode = self._tied_lowrank_decode
+            elif mode == 'grad_decoupled':
+                # Python float, not an array: alpha scales the LM-head backward into the shared
+                # embedding and must not become its own parameter.
+                self.grad_alpha = float(config['tied_head_alpha'])
+                rank = int(config.get('tied_head_rank', 0))
+                self.adapter_rank = rank
+                if rank > 0:
+                    init_scale = float(config.get('tied_head_init_scale', 0.05))
+                    self._init_residual_factors(dim, rank, init_scale)
+                self.bias = mx.zeros((vocab,))
+                self.decode = self._tied_grad_decoupled_decode
             else:
                 raise validation.ValidationError(f'unknown tied_head_mode {mode!r}')
         else:
             self._tied = None
             self.tied_mode = None
             self.decode = nn.Linear(dim, vocab)
+
+    def _init_residual_factors(self, dim: int, rank: int, init_scale: float) -> None:
+        self.proj_a = mx.random.normal(shape = (dim, rank), scale = 1.0 / math.sqrt(float(dim)))
+        self.proj_b = (
+            mx.zeros((rank, dim))
+            if init_scale == 0.0
+            else mx.random.normal(shape = (rank, dim), scale = init_scale / math.sqrt(float(rank)))
+        )
 
     def _tied_decode(self, x: mx.array) -> mx.array:
         assert self._tied is not None
@@ -68,10 +82,28 @@ class Decoder(nn.Module):
         assert self._tied is not None
         return self._tied[0].as_linear(self.norm(x)) + self.bias
 
+    def _residual_hidden(self, x: mx.array) -> mx.array:
+        return x + mx.matmul(mx.matmul(x, self.proj_a), self.proj_b)
+
     def _tied_lowrank_decode(self, x: mx.array) -> mx.array:
         assert self._tied is not None
-        decoupled = x + mx.matmul(mx.matmul(x, self.proj_a), self.proj_b)
-        return self._tied[0].as_linear(decoupled) + self.bias
+        return self._tied[0].as_linear(self._residual_hidden(x)) + self.bias
+
+    def _grad_decoupled_weight(self) -> mx.array:
+        assert self._tied is not None
+        weight = self._tied[0].weight
+        alpha = float(self.grad_alpha)
+        # Forward value is exactly `weight` for every alpha. Backward into the shared
+        # embedding from the LM head is scaled by alpha; (1 - alpha) is detached.
+        if alpha == 1.0:
+            return weight
+        if alpha == 0.0:
+            return mx.stop_gradient(weight)
+        return alpha * weight + (1.0 - alpha) * mx.stop_gradient(weight)
+
+    def _tied_grad_decoupled_decode(self, x: mx.array) -> mx.array:
+        hidden = self._residual_hidden(x) if int(self.adapter_rank) > 0 else x
+        return mx.matmul(hidden, self._grad_decoupled_weight().T) + self.bias
 
     def __call__(self, x: mx.array) -> tuple[mx.array, mx.array]:
         logits = self.decode(x)
@@ -172,6 +204,20 @@ class Model(nn.Module):
                 init_scale,
                 "config key 'tied_head_init_scale'",
                 strict = (self.tied_head_mode == 'rmsnorm_scale'),
+            )
+
+        if 'tied_head_alpha' in config:
+            alpha = config['tied_head_alpha']
+            validation.require(not isinstance(alpha, bool), "config key 'tied_head_alpha' cannot be boolean")
+            validation.finite(alpha, "config key 'tied_head_alpha'")
+            validation.require(
+                0.0 <= float(alpha) <= 1.0,
+                f"tied_head_alpha ({alpha}) must be in [0, 1]"
+            )
+        if self.tied_head_mode == 'grad_decoupled':
+            validation.require(
+                'tied_head_alpha' in config,
+                "tied_head_mode 'grad_decoupled' requires config key 'tied_head_alpha'"
             )
 
         self.tokenizer = tokenizers.Tokenizer() if merges is None else tokenizers.BPE(merges)
