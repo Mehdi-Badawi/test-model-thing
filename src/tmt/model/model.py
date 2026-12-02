@@ -62,11 +62,17 @@ class Optimizer:
     def evaluate(self, model: Model) -> None: mx.eval(model.parameters(), self.opt.state)
 
 class Model(nn.Module):
-    def __init__(self, config: blocks.Config, merges: tokenizers.Merges | None = None) -> None:
+    def __init__(
+        self,
+        config: blocks.Config,
+        merges: tokenizers.Merges | None = None,
+        ops_backend: str | Any | None = None,
+    ) -> None:
         super().__init__()
 
         self.tokenizer = tokenizers.Tokenizer() if merges is None else tokenizers.BPE(merges)
         self.config = config
+        self.ops_backend = ops_backend if ops_backend is not None else config.get('ops_backend', None)
 
         self.aux: blocks.Config = {'vocab': self.tokenizer.size}
 
@@ -147,7 +153,20 @@ class Model(nn.Module):
             states.append(state)
             auxiliary.append(aux)
 
-        return (x, states, auxiliary), self.decoder(x)
+        if self.ops_backend is None:
+            return (x, states, auxiliary), self.decoder(x)
+
+        from tmt.ops.registry import dispatch_batched_lm_head
+
+        bias = getattr(self.decoder.decode, 'bias', None)
+        logits = dispatch_batched_lm_head(self.ops_backend, x, self.decoder.decode.weight, bias = bias)
+        return (x, states, auxiliary), (logits, mx.softmax(logits)[256:257])
+
+    def forward_batched(self, token_ids: mx.array, *, ops_backend: str | Any | None = None) -> mx.array:
+        from tmt.ops.forward import forward_batched_logits_ops
+
+        selected = ops_backend if ops_backend is not None else self.ops_backend
+        return forward_batched_logits_ops(self, token_ids, ops_backend = selected)
 
     def train_step(self, inputs: ModelInputs, metrics: dict[str, float] | None = None) -> tuple[mx.array, ...]:
         current, target, _ = inputs
