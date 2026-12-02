@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +12,7 @@ import pytest
 import tmt.runtime.d51_heavy_rear_k4_eager as w29
 import tmt.runtime.d51_high_power_unequal_123 as w28
 import tmt.runtime.d51_k_scaling_hnet as w26
+import tmt.runtime.d51_local_ce_async_pipeline as pipeline
 import tmt.runtime.d51_unequal_blocks_hnet as w27
 import tmt.util.validation as validation
 from tmt.model.hybrid import CausalSWABlock, build_stack_model
@@ -175,6 +178,71 @@ def test_seed_cohort_freshness_and_exclusive_lock(tmp_path: Path) -> None:
     with pytest.raises(validation.ValidationError, match = 'already exists'):
         run_benchmark(mode = 'held_out', hp = _small_hp(), lock_path = lock)
     assert DEFAULT_HELDOUT_LOCK == Path('runs/held_out_w29_d51_local_ce_async_pipeline.lock')
+
+
+def test_run_benchmark_rejects_existing_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    out = tmp_path / 'result.json'
+    original = b'{"keep": true}\n'
+    out.write_bytes(original)
+
+    def unexpected_work(*args: Any) -> None:
+        pytest.fail('Benchmark work started with an existing output path')
+
+    monkeypatch.setattr(pipeline, 'build_stack_configs', unexpected_work)
+    with pytest.raises(FileExistsError, match = 'Output path already exists:'):
+        run_benchmark(mode = 'dev', out_path = out)
+    assert out.read_bytes() == original
+
+
+def test_cli_rejects_existing_output(tmp_path: Path) -> None:
+    out = tmp_path / 'result.json'
+    original = b'{"keep": true}\n'
+    out.write_bytes(original)
+    repo = Path(__file__).resolve().parents[2]
+    result = subprocess.run(
+        [sys.executable, 'scripts/run_d51_local_ce_async_pipeline.py', '--mode', 'dev', '--out', str(out),
+         '--seeds', '11', '--arches', 'tmt0', '--regimes', 'e2e_k1', '--updates', '1'],
+        cwd = repo,
+        capture_output = True,
+        text = True,
+    )
+    assert result.returncode != 0
+    assert f'FileExistsError: Output path already exists: {out}' in result.stderr
+    assert out.read_bytes() == original
+
+
+@pytest.mark.parametrize('late_collision', [False, True], ids = ['fresh-output', 'late-collision'])
+def test_benchmark_output_write(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, late_collision: bool) -> None:
+    out = tmp_path / 'output' / 'result.json'
+    original = b'{"first_writer": true}\n'
+    if late_collision:
+        summarize = pipeline.summarize_benchmark
+
+        def summarize_with_collision(*args: Any) -> dict[str, Any]:
+            summary = summarize(*args)
+            out.parent.mkdir()
+            out.write_bytes(original)
+            return summary
+
+        monkeypatch.setattr(pipeline, 'summarize_benchmark', summarize_with_collision)
+
+    options = dict(
+        mode = 'dev',
+        seeds = (11,),
+        hp = _small_hp(updates = 1, batch_mult = 1, eval_assoc_count = 2, eval_multihop_count = 2, eval_prose_docs = 1),
+        out_path = out,
+        arches = ('tmt0',),
+        regimes = ('e2e_k1',),
+    )
+    if late_collision:
+        with pytest.raises(FileExistsError):
+            run_benchmark(**options)
+        assert out.read_bytes() == original
+    else:
+        payload = run_benchmark(**options)
+        raw = out.read_bytes()
+        assert raw.endswith(b'\n')
+        assert json.loads(raw.decode('utf-8')) == payload
 
 
 def test_regime_parsing_and_smoke_benchmark_on_tmt0x7_swa() -> None:

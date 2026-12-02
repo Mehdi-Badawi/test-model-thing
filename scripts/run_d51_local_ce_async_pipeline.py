@@ -45,6 +45,10 @@ def _csv(value: str | None, default: Sequence[str]) -> tuple[str, ...]:
 
 def main(argv: Sequence[str] | None = None) -> None:
     args = parse_args(argv)
+    out_path = Path(args.out)
+    if out_path.exists():
+        raise FileExistsError(f'Output path already exists: {out_path}')
+
     overrides = {
         'updates': args.updates,
         'lr': args.lr,
@@ -73,7 +77,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         mode = args.mode,
         seeds = seeds,
         hp = hp,
-        out_path = args.out,
+        out_path = out_path,
         lock_path = args.lock,
         workers = args.workers,
         arches = arches,

@@ -28,6 +28,7 @@ from __future__ import annotations
 import json
 import math
 import multiprocessing
+import os
 import time
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass
@@ -841,6 +842,11 @@ def run_benchmark(
     regimes: Sequence[str] = REGIME_ORDER,
     verbose: bool = False,
 ) -> dict[str, Any]:
+    if out_path is not None:
+        out_path = Path(out_path)
+        if out_path.exists():
+            raise FileExistsError(f'Output path already exists: {out_path}')
+
     hp = hp if hp is not None else LocalCEAsyncHyperparams()
     if seeds is None:
         seeds = DEV_SEEDS if mode == 'dev' else HELDOUT_SEEDS
@@ -892,7 +898,9 @@ def run_benchmark(
         'summary': summary,
     }
     if out_path is not None:
-        out_path = Path(out_path)
+        output_json = json.dumps(payload, indent = 2) + '\n'
         out_path.parent.mkdir(parents = True, exist_ok = True)
-        out_path.write_text(json.dumps(payload, indent = 2) + '\n', encoding = 'utf-8')
+        fd = os.open(out_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        with os.fdopen(fd, 'w', encoding = 'utf-8') as output:
+            output.write(output_json)
     return payload

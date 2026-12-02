@@ -101,7 +101,9 @@ Follow-up to Wave 29 `D#51` (`1ed10eb2`). Builds on frozen Wave 26/27/28/29 modu
 | `tmt0x7+swa` | Prose BPB | `ce: [1,1,2,4] − [1,2,2,3]` | **−0.347** | `[−0.507, −0.188]` | `[−0.650, −0.045]` | −6.05 | 0.00377 | **0.03018** | **Yes** | 0/5/0 |
 | `tmt0x7+swa` | Prose BPB | `distill: [1,1,2,4] − [1,2,2,3]` | **−0.280** | `[−0.338, −0.222]` | `[−0.394, −0.166]` | −13.39 | 0.00018 | **0.00162** | **Yes** | 0/5/0 |
 
-### Family C — `tmt0x7+swa` (`W = 24`) gap to `e2e_k1` on prose BPB and live/1-hop/2-hop recall (`m = 9`)
+### Family C — Selected `tmt0x7+swa` (`W = 24`) contrasts against `e2e_k1`
+
+The table shows a subset of the Family C tests and includes prose BPB and live recall. The full family also tests 1-hop and 2-hop recall, with `m = 9` comparisons per metric and architecture.
 
 | Metric | Contrast | Mean diff | 95% CI | Holm CI | `t_4` | `p_raw` | `p_Holm` | Sig | W/L/T |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | :---: | :---: |
@@ -138,7 +140,9 @@ Follow-up to Wave 29 `D#51` (`1ed10eb2`). Builds on frozen Wave 26/27/28/29 modu
 1. **Decoupled pipelines hurt hybrid `tmt0x7+swa` associative recall (`−7.7%` to `−10.6%` live recall, `45/45` seed-cell losses).** Even when heavy-rear `[1,1,2,4]` closes `tmt0x7+swa`'s prose BPB gap to within `+0.421` BPB of `e2e_k1`, cutting cross-stage gradients prevents early `tmt0` stages from co-adapting representations for the final `W = 24` SWA layer.
 2. **Stop-gradient rear-teacher KL distillation (`local_ce_boundary_distill`) does NOT beat plain `local_ce` in short 120-step from-scratch runs.** High weights (`w >= 0.15`) or `T >= 1.5` severely harm BPB (`3.716 -> 10.449` on dev) because the rear teacher is initially random; lightweight `w = 0.02, T = 1.0` preserves BPB within `+0.005` to `+0.190` of `local_ce` without closing the `e2e_k1` gap, while adding a `359.8 KB` full-logit (or `22.4 KB` top-8) transfer payload and `~10–20%` single-process CPU overhead. (Warmup-gated distillation or longer pretraining horizons remain open future work.)
 3. **`< 320 KB` full-inventory peak stage memory boundary:** At `tau = 1`, `local_ce` and `local_ce_boundary_distill` satisfy `< 320 KB` on `[2,2,2,2]` and `[1,2,2,3]` for `gdn` (`273.0 KB`) and `tmt0x7+swa` (`301.0 KB`), sit slightly above `320 KB` on `tmt0` (`336.0 KB`, `5` units at `dim = 48`), and exceed `320 KB` on `[1,1,2,4]` (`327.6–403.2 KB`, `6` units) because the 4-layer rear stage holds `1 enc + 4 layers + 1 stale ring`.
-4. **No multi-GPU run.** Bubble-free speedups (`sim_*`) are deterministic discrete-event DAG schedule projections; runtime `tok/s` is single-process CPU.
+4. **Throughput and simulated overlap.** Reported `distill` `tok/s` reflects the cost of executing stages sequentially in a single CPU process. Multi-node asynchronous overlap at `tau = 1` is modeled by the discrete-event simulator (`sim_*`).
+
+The reported `273.0–336.0 KB` for `local_ce` and `distill` versus `436.8–537.6 KB` for `diffusion` on `[2,2,2,2]` and `[1,2,2,3]` measures the peak stage hidden-activation inventory. This analytic count excludes `LocalCE` output-logit tensor allocations.
 
 ## Reproducibility
 
