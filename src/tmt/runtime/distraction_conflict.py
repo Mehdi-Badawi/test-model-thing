@@ -82,13 +82,18 @@ def train_cycle(arm, model, scheduler, slots, revisions):
 
 
 def audit_invariance(arm, seed, settings, state, teacher, corpus):
+    return audit_schedule(arm, seed, settings, state, corpus,
+                          train_cycle, lambda: scheduler_for(arm, teacher, corpus.focus, seed))
+
+
+def audit_schedule(arm, seed, settings, state, corpus, cycle_trainer, new_scheduler):
     end = AUDIT_CYCLES * CYCLE_RECORDS
 
     def schedule(model, slots):
-        scheduler = scheduler_for(arm, teacher, corpus.focus, seed)
+        scheduler = new_scheduler()
         return tuple(
-            train_cycle(arm, model, scheduler, slots[start:start + CYCLE_RECORDS],
-                        corpus.revisions[start:start + CYCLE_RECORDS])
+            cycle_trainer(arm, model, scheduler, slots[start:start + CYCLE_RECORDS],
+                          corpus.revisions[start:start + CYCLE_RECORDS])
             for start in range(0, len(slots), CYCLE_RECORDS)
         )
 
@@ -97,6 +102,14 @@ def audit_invariance(arm, seed, settings, state, teacher, corpus):
 
 def run_seed(split, seed, progress):
     validate_seed(split, seed)
+    cases = {regime: ARMS for regime in WAVE_REGIMES}
+    return {
+        **run_matrix(seed, progress, cases, make_conflict_corpus, scheduler_for, train_cycle),
+        'split': split, 'minimum_support': MINIMUM_SUPPORT,
+    }
+
+
+def run_matrix(seed, progress, cases, make_corpus, make_scheduler, cycle_trainer, *, partitions=PARTITIONS):
     started = perf_counter()
     settings = BaseSettings()
     reference = make_prose_corpus(seed, 'standard', settings.warmup_epochs, stream=False)
@@ -110,25 +123,29 @@ def run_seed(split, seed, progress):
     progress(f'seed {seed} focus complete in {base_seconds:.1f}s')
     rows = []
     invariance = {}
-    for regime in WAVE_REGIMES:
-        corpus = make_conflict_corpus(seed, regime, settings.warmup_epochs)
+    for regime, arms in cases.items():
+        corpus = make_corpus(seed, regime, settings.warmup_epochs)
         state.restore(model)
         baseline = evaluate_panels(model, corpus, regime)
         invariance[regime] = {}
-        for arm in ARMS:
+        for arm in arms:
             arm_started = perf_counter()
-            invariance[regime][arm] = audit_invariance(arm, seed, settings, state, teacher, corpus)
+            def new_scheduler():
+                return make_scheduler(arm, teacher, corpus.focus, seed)
+
+            invariance[regime][arm] = audit_schedule(arm, seed, settings, state, corpus,
+                                                    cycle_trainer, new_scheduler)
             state.restore(model)
-            scheduler = scheduler_for(arm, teacher, corpus.focus, seed)
-            audit = SleepAudit(PARTITIONS)
-            arrivals = Counter(dict.fromkeys(PARTITIONS, 0))
+            scheduler = new_scheduler()
+            audit = SleepAudit(partitions)
+            arrivals = Counter(dict.fromkeys(partitions, 0))
             writes = arrivals.copy()
             updates = 0
             for cycle, (slots, revisions) in enumerate(batches(corpus), 1):
-                plan, wake, sleep = train_cycle(arm, model, scheduler, slots, revisions)
+                plan, wake, sleep = cycle_trainer(arm, model, scheduler, slots, revisions)
                 audit.add(slots, plan, wake, sleep)
                 if wake != sleep or wake + sleep != sum(slot.incoming.target_tokens for slot in slots):
-                    raise RuntimeError('Wave 22 wake/sleep budget mismatch')
+                    raise RuntimeError('wake/sleep budget mismatch')
                 updates += wake + sleep
                 arrivals.update(slot.partition for slot in slots)
                 writes.update(slots[index].partition for index in set(plan.wake).union(plan.recent))
@@ -137,7 +154,7 @@ def run_seed(split, seed, progress):
                 multiple = cycle * CYCLE_RECORDS // len(corpus.focus)
                 optimizer_step = int(model.optimizer.opt.step.item())
                 if updates != multiple * sum(record.target_tokens for record in corpus.focus) or optimizer_step != focus_step + updates:
-                    raise RuntimeError('Wave 22 optimizer budget mismatch')
+                    raise RuntimeError('optimizer budget mismatch')
                 panels = evaluate_panels(model, corpus, regime)
                 rows.append({
                     'regime': regime, 'arm': arm, 'multiple': multiple, 'panels': panels,
@@ -146,7 +163,7 @@ def run_seed(split, seed, progress):
                 })
             progress(f'seed {seed} {regime} {arm}: {updates} updates in {perf_counter() - arm_started:.1f}s')
     return {
-        'seed': seed, 'split': split, 'settings': asdict(settings), 'minimum_support': MINIMUM_SUPPORT,
+        'seed': seed, 'settings': asdict(settings),
         'parameters': model.count(), 'vocabulary': prose_tokenizer().size, 'focus_step': focus_step,
         'base_seconds': base_seconds, 'rows': rows, 'invariance': invariance, 'seconds': perf_counter() - started,
     }

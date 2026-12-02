@@ -31,7 +31,7 @@ class RecurrenceGate:
 
     def __init__(self, settings: RecurrenceSettings = R8_SETTINGS):
         self.settings = settings
-        self.arrivals: deque[Pair] = deque()
+        self.arrivals: deque[Pair | None] = deque()
         self.prompts: Counter[Prompt] = Counter()
         self.pairs: Counter[Pair] = Counter()
         self.feedback: dict[Pair, tuple[int, bool]] = {}
@@ -48,20 +48,23 @@ class RecurrenceGate:
             if self.cycle - outcome[0] < self.settings.retry_cycles
         }
 
-    def observe(self, pair: Pair) -> bool:
+    def observe(self, pair: Pair | None) -> bool:
         self.arrivals.append(pair)
-        self.prompts[pair[0]] += 1
-        self.pairs[pair] += 1
+        if pair is not None:
+            self.prompts[pair[0]] += 1
+            self.pairs[pair] += 1
         if len(self.arrivals) > self.settings.window_arrivals:
             old = self.arrivals.popleft()
-            self.pairs[old] -= 1
-            self.prompts[old[0]] -= 1
-            if not self.pairs[old]:
-                del self.pairs[old]
-            if not self.prompts[old[0]]:
-                del self.prompts[old[0]]
+            if old is not None:
+                self.pairs[old] -= 1
+                self.prompts[old[0]] -= 1
+                if not self.pairs[old]:
+                    del self.pairs[old]
+                if not self.prompts[old[0]]:
+                    del self.prompts[old[0]]
         return (
-            self.pairs[pair] >= self.settings.pair_minimum
+            pair is not None
+            and self.pairs[pair] >= self.settings.pair_minimum
             and self.pairs[pair] >= self.settings.pair_share * self.prompts[pair[0]]
         )
 
@@ -89,12 +92,17 @@ class RecurrenceSleep(SleepConsolidation):
         self.gate = RecurrenceGate() if gate is None else gate
         self.answer_nll = answer_nll
 
-    def train_cycle(self, model: Model, incoming: tuple[Record, ...]) -> tuple[SleepPlan, int, int]:
+    def train_cycle(
+        self, model: Model, incoming: tuple[Record, ...], *, visible: tuple[int, ...] | None = None,
+    ) -> tuple[SleepPlan, int, int]:
         if len(incoming) != CYCLE_RECORDS:
             raise ValueError(f'sleep requires {CYCLE_RECORDS} incoming records per cycle')
         self.gate.begin_cycle()
         keys = tuple(self.gate.key(record) for record in incoming)
-        recurrent = tuple(index for index, pair in enumerate(keys) if self.gate.observe(pair))
+        recurrent = tuple(
+            index for index, pair in enumerate(keys)
+            if self.gate.observe(pair if visible is None or index in visible else None)
+        )
         eligible = tuple(index for index in recurrent if self.gate.wake_allowed(keys[index]))
         plan, ranked, focus_draw = self.draw_plan(eligible, gate_wake=True)
 

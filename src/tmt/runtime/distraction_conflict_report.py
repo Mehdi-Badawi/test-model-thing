@@ -70,18 +70,21 @@ def wrong_count(row, field):
     return sum(row[field][partition] for partition in WRONG)
 
 
-def validate_run(result):
+def validate_run(result, *, cases=None, partitions=PARTITIONS):
+    if cases is None:
+        cases = dict.fromkeys(WAVE_REGIMES, ARMS)
     rows = {(row['regime'], row['arm'], row['multiple']): row for row in result['rows']}
-    if len(rows) != len(result['rows']) or set(rows) != set(product(WAVE_REGIMES, ARMS, BUDGETS)):
-        raise ValueError('missing, duplicate or unexpected Wave 22 cells')
+    expected = {(regime, arm, budget) for regime, arms in cases.items() for arm, budget in product(arms, BUDGETS)}
+    if len(rows) != len(result['rows']) or set(rows) != expected:
+        raise ValueError('missing, duplicate or unexpected experiment cells')
     for (regime, arm, multiple), row in rows.items():
         if not all(isfinite(row[name]) for name in ('ifr', 'log_ifr')) or row['ifr'] != exp(row['log_ifr']):
             raise ValueError('invalid IFR')
         if row['updates'] != 960 * multiple or row['optimizer_step'] != result['focus_step'] + row['updates']:
             raise ValueError('incorrect optimizer budget')
         if sum(row['arrivals'].values()) != 192 * multiple or any(
-            set(row[field]) != set(PARTITIONS) for field in ('writes', 'arrivals')
-        ) or any(not 0 <= row['writes'][part] <= row['arrivals'][part] for part in PARTITIONS):
+            set(row[field]) != set(partitions) for field in ('writes', 'arrivals')
+        ) or any(not 0 <= row['writes'][part] <= row['arrivals'][part] for part in partitions):
             raise ValueError('invalid arrival counts')
         invariance = result['invariance'][regime][arm]
         if invariance['cycles'] != AUDIT_CYCLES or invariance['changed_labels'] < 1:

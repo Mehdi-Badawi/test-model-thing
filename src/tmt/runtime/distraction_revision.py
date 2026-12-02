@@ -24,43 +24,51 @@ class Observation:
 class RevisionGate:
     """Admit the newest corroborated revision and fence a disputed revision."""
 
-    def __init__(self, focus: tuple[Record, ...], minimum_support: int):
+    def __init__(
+        self, focus: tuple[Record, ...], minimum_support: int, *, max_advance: int | None = None,
+    ):
         if minimum_support < 1:
             raise ValueError('minimum support must be positive')
+        if max_advance is not None and (type(max_advance) is not int or max_advance < 1):
+            raise ValueError('maximum revision advance must be a positive integer')
         self.minimum_support = minimum_support
+        self.max_advance = max_advance
         self.focus = {record.prompt: record.answer for record in focus}
         self.heads: dict[Prompt, tuple[int, tuple[int, ...] | None]] = {
             prompt: (0, answer) for prompt, answer in self.focus.items()
         }
-        self.arrivals: deque[Observation] = deque()
+        self.arrivals: deque[Observation | None] = deque()
         self.support: Counter[Observation] = Counter()
 
-    def observe(self, item: Observation) -> None:
-        self.arrivals.append(item)
+    def observe(self, item: Observation) -> bool:
+        record = item.record
+        head = self.heads.get(record.prompt)
+        accepted = item.revision is not None and (
+            self.max_advance is None or item.revision <= (head[0] if head else 0) + self.max_advance
+        )
+        self.arrivals.append(item if accepted else None)
         if len(self.arrivals) > R8_SETTINGS.window_arrivals:
             expired = self.arrivals.popleft()
-            if expired.revision is not None:
+            if expired is not None:
                 self.support[expired] -= 1
                 if not self.support[expired]:
                     del self.support[expired]
-        if item.revision is None:
-            return
+        if not accepted:
+            return False
         self.support[item] += 1
-        record = item.record
-        head = self.heads.get(record.prompt)
         if head is None or item.revision > head[0]:
             self.heads[record.prompt] = item.revision, record.answer
         elif item.revision == head[0] and record.answer != head[1]:
             self.heads[record.prompt] = item.revision, None
+        return True
 
     def select(self, batch: tuple[Observation, ...]) -> tuple[int, ...]:
         # The full cycle arrives before its paid wake phase, as in R8. Decide
         # after processing that cycle so a later conflict also fences earlier rows.
-        for item in batch:
-            self.observe(item)
+        accepted = tuple(self.observe(item) for item in batch)
         return tuple(
             index for index, item in enumerate(batch)
-            if item.revision is not None
+            if accepted[index]
             and (item.revision, item.record.answer) == self.heads[item.record.prompt]
             and (item.revision != 0 or item.record.prompt not in self.focus)
             and self.support[item] >= self.minimum_support
@@ -68,9 +76,9 @@ class RevisionGate:
 
 
 class RevisionSleep(SleepConsolidation):
-    def __init__(self, teacher, focus, seed, minimum_support):
+    def __init__(self, teacher, focus, seed, minimum_support, *, max_advance=None):
         super().__init__(teacher, focus, seed, gated=False)
-        self.gate = RevisionGate(self.focus, minimum_support)
+        self.gate = RevisionGate(self.focus, minimum_support, max_advance=max_advance)
 
     def train_cycle(self, model, observations: tuple[Observation, ...]):
         if len(observations) != CYCLE_RECORDS:
