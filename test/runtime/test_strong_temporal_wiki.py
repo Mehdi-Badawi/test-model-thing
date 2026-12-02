@@ -34,9 +34,12 @@ def test_held_out_seeds_are_globally_fresh():
 
 def test_held_out_marker_rejects_a_second_attempt(tmp_path, monkeypatch):
     import sys
+    from pathlib import Path
     from types import SimpleNamespace
 
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(mx, 'default_device', lambda: mx.gpu)
+    monkeypatch.setattr(mx.metal, 'is_available', lambda: True)
     monkeypatch.setattr(strong.wiki, 'check_freeze', lambda value: 'f' * 40)
     monkeypatch.setattr(strong.subprocess, 'run', lambda *args, **kwargs: SimpleNamespace(returncode=0))
     monkeypatch.setattr(strong, 'HELD_CONFIGS', ((256, 'tmt0'),))
@@ -45,5 +48,6 @@ def test_held_out_marker_rejects_a_second_attempt(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, 'argv', ['experiment', '--output', 'runs/strong-t0/a', '--freeze', 'HEAD'])
     strong.main()
     monkeypatch.setattr(sys, 'argv', ['experiment', '--output', 'runs/strong-t0/b', '--freeze', 'HEAD'])
-    with pytest.raises(FileExistsError):
+    with pytest.raises(FileExistsError) as exc_info:
         strong.main()
+    assert Path(exc_info.value.filename) == Path('runs/strong-t0/heldout-started')

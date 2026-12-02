@@ -42,6 +42,10 @@ Micro buffer sizes estimate Python objects and owned packed 32-bit token arrays;
 
 Each held-out metric is mean ± sample SD [seed 308, 319, 330]. T1 revised values score the old answer; T2 revised values score the new answer. BPB is reported separately on unseen prose and previously trained background prose.
 
+T2 replay-method comparisons across all three held-out seeds are exploratory. Held-out T1 accuracy fell to 25%–53.125% on the 16-fact cohorts, near the 25% chance floor for four answers. The weak T1 baseline limits what T2 differences can establish about retention.
+
+T1 mean BPB values across unseen and learned prose range from about 7 to 41 bits per byte, with individual unseen runs reaching about 55. Most T1 scores exceed the 8 bits/byte uniform-byte baseline, indicating severely miscalibrated token distributions under weighted fact training.
+
 ## Held-out T1
 
 | Dim | Arch | Unchanged % | Revised-old % | Unseen BPB | Learned BPB |
@@ -132,11 +136,17 @@ Each held-out metric is mean ± sample SD [seed 308, 319, 330]. T1 revised value
 
 During held-out execution, a one-second process-name sampler recorded 496 samples: 496 included another Python-named process, and 145 included a Metal/MTL-named process. Names do not show GPU usage or establish whether the other processes competed for the GPU; wall times are not isolated throughput measurements.
 
-Full Metal pytest: 294 passed, 0 failed, 0 skipped in 66.44 seconds. Three ancestor commits (`e50a855`, `f9e217d`, `84cfb17`) contain local-address author metadata; squash or otherwise clean the ancestry before an upstream PR. The sprint commits use the requested noreply identity.
+Full Metal pytest: 294 passed, 0 failed, 0 skipped in 66.44 seconds. Three ancestor commits (`e50a855`, `f9e217d`, `84cfb17`) contain `.local` author metadata and require an owner-authorized squash before an upstream PR. The sprint commits use the requested noreply identity.
+
+Claude audit `R-AUDIT-CLAUDE-MLX-STRONG-T0-TEMPORAL-WIKI` reviewed `045fb0266cd9689a65d6f95c1e30a4bb5c49ba95` and returned `NEEDS FIXES` (0 critical or high, 1 medium, 3 low). Its Host R WSL1 CPU run reported `1 failed, 293 passed in 296.43s`. The held-out marker test now simulates Metal availability at the CLI gate so it can exercise the second-attempt rejection on CPU.
 
 ## Artifacts and reproduction
 
-The held-out command checked that HEAD equaled the freeze and the tracked tree was clean before and after evaluation. An ignored marker prevents a second attempt in the same worktree. The artifacts are git-ignored. SHA-256:
+The held-out command checked that HEAD equaled the freeze and the tracked tree was clean before and after evaluation. An ignored marker prevents a second attempt in the same worktree. The artifacts are untracked under git-ignored `runs/`.
+
+The calibration commands used `tee` to copy their JSONL output to the corresponding `.log` files. Each of the `calibration-1536` and `calibration-lr-001` pairs therefore contains identical bytes and shares a SHA-256 digest.
+
+SHA-256:
 
 - `benchmark-pid.txt`: `2f3c3019c1b44cf8b97b34faa9121ae6d503532df9c12066ff12e0b63dc06f60`
 - `calibration-1536.jsonl`: `6a50e98b347a7bb0f357303c4f3822f20a4b1098600981979fa55dd3f589b761`
