@@ -192,13 +192,14 @@ Sub-metric hybrid-vs-pure Holm results confirm both components independently:
 
 - **Freeze commit SHA:** `271cb14c45320ab88227beefa7d211c365bba27d`
 - **Post-freeze code/test diff:** `git diff 271cb14c45320ab88227beefa7d211c365bba27d..HEAD -- src/ test/` is `0` bytes.
+- **Digest convention:** Source/test digests below are LF-normalized git-blob SHA-256s matching freeze commit `271cb14c45320ab88227beefa7d211c365bba27d`.
 
 | File / Artifact | SHA-256 Digest |
 | --- | --- |
-| `src/tmt/model/blocks.py` | `36468dfff89beccfb0211ef03088acee449e7f9ead9b3a01c8f17442ba3ffefd` |
+| `src/tmt/model/blocks.py` | `9b2fdf53c176d4b44c3511f7bcc3b1fa756eaf77933fafd8aa896f0ff443da8d` |
 | `src/tmt/model/hybrid.py` | `937699a17256d6b1e6c484dc808e74c53c544bfa52c52182ae0b9b2086824097` |
-| `src/tmt/model/model.py` | `27bcb74a5ca0b1b82a8b1c9a5d44552c5e7a78c32042e7e409cb301582e1576a` |
-| `src/tmt/runtime/checkpoint.py` | `b3ca9bfdfe9a6626fb0586b2eea0d251e0b5e477da3c08bfeeda538559c10019` |
+| `src/tmt/model/model.py` | `d172ca9cc6dbe7e783845e7f5cb92298240797e52a44b51f4afa5a93a88eceb9` |
+| `src/tmt/runtime/checkpoint.py` | `5957cd244d4097255490db2b8df90b904a3dd693aaf5f3830aec922197f37bf1` |
 | `src/tmt/runtime/i48_benchmark.py` | `218afc82d65983d3856b9b5dc50d7b6355d924941f05493bb468df1f9c594992` |
 | `test/model/test_hybrid_swa.py` | `db37259551003df152704cf963904e5e739f64b5b9f2dd8afbbe928b27abd914` |
 | `runs/held_out_w25_i48_271cb14.json` *(gitignored)* | `5e5e15f768e735812f637975147461a718d67666293d15fc8dc5996f85b8cb9f` |
