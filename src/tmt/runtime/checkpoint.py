@@ -94,6 +94,8 @@ def validate_config(config: blocks.Config, *, check_registry: bool = True) -> No
         for name in stack:
             if check_registry: validation.key_exists(name, BLOCKS)
             else: validation.instance(name, str, 'block_stack entry')
+    if 'tie_weights' in config:
+        validation.instance(config['tie_weights'], bool, "config key 'tie_weights'")
     validation.positive(config['temp'], 'config key \'temp\'', strict = False)
 
     for value in config['lr']: validation.positive(value, 'config learning rate key', strict = False)
@@ -243,8 +245,18 @@ def unflatten(tensors: dict[str, Any], key: str) -> Any:
 def save(path: validation.FilePath, m: model.Model, config: blocks.Config, merges: tokenizers.Merges | None):
     import mlx.core as mx
 
-    validate_config(config)
-    meta = dump_headers(config, merges)
+    saved_config = (
+        {**config, 'tie_weights': True}
+        if (m.tie_weights and 'tie_weights' not in config)
+        else config
+    )
+    validate_config(saved_config)
+    if 'tie_weights' in saved_config:
+        validation.require(
+            bool(saved_config['tie_weights']) == m.tie_weights,
+            'checkpoint config tie_weights does not match model.tie_weights'
+        )
+    meta = dump_headers(saved_config, merges)
 
     m.optimizer.opt.init(m.trainable_parameters())
     parameters = flatten(m.parameters(), 'm')

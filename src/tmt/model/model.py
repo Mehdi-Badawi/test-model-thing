@@ -27,9 +27,19 @@ class Encoder(nn.Module):
     def __call__(self, x: mx.array) -> mx.array: return self.embed(x)
 
 class Decoder(nn.Module):
-    def __init__(self, config: blocks.Config, aux: blocks.Config) -> None:
+    def __init__(self, config: blocks.Config, aux: blocks.Config, tied_embed: nn.Embedding | None = None) -> None:
         super().__init__()
-        self.decode = nn.Linear(config['dim'], aux['vocab'])
+        if tied_embed is not None:
+            # Store in a tuple so MLX Module parameter traversal does not double-count or double-update embed.weight.
+            self._tied = (tied_embed,)
+            self.decode = self._tied_decode
+        else:
+            self._tied = None
+            self.decode = nn.Linear(config['dim'], aux['vocab'])
+
+    def _tied_decode(self, x: mx.array) -> mx.array:
+        assert self._tied is not None
+        return self._tied[0].as_linear(x)
 
     def __call__(self, x: mx.array) -> tuple[mx.array, mx.array]:
         logits = self.decode(x)
@@ -70,37 +80,59 @@ class Optimizer:
     def evaluate(self, model: Model) -> None: mx.eval(model.parameters(), self.opt.state)
 
 class Model(nn.Module):
-    def __init__(self, config: blocks.Config, merges: tokenizers.Merges | None = None) -> None:
+    def __init__(
+        self,
+        config: blocks.Config,
+        merges: tokenizers.Merges | None = None,
+        tie_weights: bool = False,
+    ) -> None:
         super().__init__()
 
+        validation.instance(tie_weights, bool, 'tie_weights')
+        if 'tie_weights' in config:
+            validation.instance(config['tie_weights'], bool, "config key 'tie_weights'")
+            validation.require(
+                not (tie_weights and not config['tie_weights']),
+                'tie_weights=True conflicts with config[\'tie_weights\']=False'
+            )
+
+        self.tie_weights = bool(tie_weights or config.get('tie_weights', False))
         self.tokenizer = tokenizers.Tokenizer() if merges is None else tokenizers.BPE(merges)
-        self.config = config
-        blocks.window_sizes(config)
+        self.config = (
+            {**config, 'tie_weights': True}
+            if (self.tie_weights and 'tie_weights' not in config)
+            else config
+        )
+        blocks.window_sizes(self.config)
 
         self.aux: blocks.Config = {'vocab': self.tokenizer.size}
 
-        validation.key_exists(config['block'], blocks.BLOCKS)
-        validation.key_exists(config['loss'], blocks.LOSSES)
+        validation.key_exists(self.config['block'], blocks.BLOCKS)
+        validation.key_exists(self.config['loss'], blocks.LOSSES)
 
-        if 'block_stack' in config:
-            raw_stack = config['block_stack']
+        if 'block_stack' in self.config:
+            raw_stack = self.config['block_stack']
             validation.instance(raw_stack, tuple, 'config key \'block_stack\'')
             validation.require(
-                len(raw_stack) == config['layers'],
-                f'block_stack length ({len(raw_stack)}) must match layers ({config["layers"]})'
+                len(raw_stack) == self.config['layers'],
+                f'block_stack length ({len(raw_stack)}) must match layers ({self.config["layers"]})'
             )
             for name in raw_stack: validation.key_exists(name, blocks.BLOCKS)
             stack = raw_stack
         else:
-            stack = tuple(config['block'] for _ in range(config['layers']))
+            stack = tuple(self.config['block'] for _ in range(self.config['layers']))
 
-        self.encoder = Encoder(config, self.aux)
-        self.decoder = Decoder(config, self.aux)
+        self.encoder = Encoder(self.config, self.aux)
+        self.decoder = Decoder(
+            self.config,
+            self.aux,
+            tied_embed = self.encoder.embed if self.tie_weights else None,
+        )
 
-        self.optimizer = Optimizer(config, self.aux)
+        self.optimizer = Optimizer(self.config, self.aux)
 
-        self.blocks: list[blocks.Block] = [blocks.BLOCKS[name](config, self.aux) for name in stack]
-        self.loss: blocks.Loss = blocks.LOSSES[config['loss']](config, self.aux)
+        self.blocks: list[blocks.Block] = [blocks.BLOCKS[name](self.config, self.aux) for name in stack]
+        self.loss: blocks.Loss = blocks.LOSSES[self.config['loss']](self.config, self.aux)
 
         for block in self.blocks:
             validation.instance(block, blocks.Block, 'block')
@@ -114,6 +146,21 @@ class Model(nn.Module):
 
     def count(self) -> int:
         return sum(value.size for _, value in util.tree_flatten(self.trainable_parameters()))
+
+    def param_breakdown(self) -> dict[str, int]:
+        total = self.count()
+        embed = int(self.encoder.embed.weight.size)
+        head = 0 if self.tie_weights else sum(
+            value.size for _, value in util.tree_flatten(self.decoder.trainable_parameters())
+        )
+        enc_dec = embed + head
+        return {
+            'total': total,
+            'embed': embed,
+            'head': head,
+            'enc_dec': enc_dec,
+            'trunk': total - enc_dec,
+        }
 
     def evaluate(self) -> None:
         for block in self.blocks: block.evaluate()

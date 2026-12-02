@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from typing import Any
 
 import mlx.core as mx
 import mlx.nn as nn
@@ -191,7 +192,8 @@ def estimate_block_params(kind: str, config: Config) -> int:
 def estimate_stack_params(config: Config, vocab: int = 257) -> int:
     dim = int(config['dim'])
     stack = validate_block_stack(config)
-    enc_dec = 2 * vocab * dim + vocab
+    tied = bool(config.get('tie_weights', False))
+    enc_dec = vocab * dim if tied else (2 * vocab * dim + vocab)
     return enc_dec + sum(estimate_block_params(kind, config) for kind in stack)
 
 def build_matched_stack_configs(
@@ -281,14 +283,14 @@ def build_matched_stack_configs(
     )
     return configs
 
-def build_stack_model(config: Config, model_seed: int = 11):
+def build_stack_model(config: Config, model_seed: int = 11, merges: Any = None):
     from tmt.model.model import Model
     from tmt.runtime.checkpoint import preserve_seed, seed, validate_config
 
     validate_config(config)
     with preserve_seed():
         seed(model_seed)
-        return Model(config)
+        return Model(config, merges)
 
 def _register() -> None:
     from tmt.model.blocks import BLOCKS
