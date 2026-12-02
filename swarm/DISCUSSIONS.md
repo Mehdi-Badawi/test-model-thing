@@ -1,6 +1,6 @@
 # Upstream TMT GitHub Discussions & Partner Ideas Log (`jrz97619761/test-model-thing`)
 
-> **Last Checked:** `2026-12-01T23:54Z` (`2026-12-01 17:54 CST`) via read-only GitHub GraphQL query on `jrz97619761/test-model-thing` (`0` new updates since `2026-12-01T23:18Z`).
+> **Last Checked:** `2026-12-02T00:09Z` (`2026-12-01 18:09 CST`) via read-only GitHub GraphQL query on `jrz97619761/test-model-thing` (`0` new updates since `2026-12-01T23:18Z`).
 > **Policy:** **Strictly Read-Only Monitoring.** Never post comments, open discussions, open PRs, or push to `upstream` (`jrz97619761/test-model-thing`) without explicit owner approval. All continual-learning and architecture work we developed is unrestricted TMT work and is actively directed to test and advance our partners' ideas across the swarm.
 
 ---
@@ -9,11 +9,12 @@
 
 | Upstream Thread | Partner(s) | Core Question / Hypothesis | Swarm Thread & Branch | Environment / Status |
 |---|---|---|---|---|
-| **D#51** | `koda-dernet`, `jrz97619761`, `reyvvon` | Does `SakanaAI/DiffusionBlocks` (`arXiv:2506.14202`) + DiLoCo work on **non-transformer** architectures without inter-block backprop? | `VPS-W23-CODEX-DIFFUSION-BLOCKS-NON-TRANSFORMER` (`feat/diffusion-blocks-recurrent-tmt`) | VPS CPU (`gpt-6.2-sol`, `ultrafast`, `full-access`), `e7e14c5` frozen & `287 passed`; resumed (`ordinal: 2`) on globally unused held-out cohort `(2001, 2012, 2023, 2034, 2045)` |
-| **D#49** | `Goshujinsama`, `jrz97619761` | Does strong local recurrence (`gdn`/Mamba-like) **starve Titans core memory**, and do **CMS-FFN** & **Self-Modifying Titans (SMT)** mitigate it? | `VPS-W23-CODEX-RECURRENCE-STARVATION-SMT-CMS` (`feat/recurrence-starvation-smt-cms`) | VPS CPU (`gpt-6.2-sol`, `ultrafast`, `full-access`), **RUNNING** |
-| **D#52** | `jnh08xx`, `reyvvon`, `jrz97619761` | Multi-seed **made-up function definition recall** over long distractor spans: base model alone vs raw-text index vs hierarchical summary tree vs **internal "Robin" module** at matched retrieval budget. | `MAC-W23-CODEX-MLX-ROBIN-FUNCTION-RECALL` (`feat/mlx-robin-function-recall`) | MacBook Air Metal GPU (`gpt-6.1-terra`, `full-access`), **RUNNING** |
-| **D#41** (+ `D#49`) | `reyvvon`, `jrz97619761`, `Goshujinsama` | Vectorized sparse **"MoE for traces"** (`B=1/16/64` scaling), **output grammar/coherence**, **synthetic code writing/AST validity**, and `CMS-FFN`. | `MAC-W23-CODEX-MLX-MOE-TRACES-COHERENCE` (`feat/mlx-moe-traces-coherence`) | MacBook Air Metal GPU (`gpt-6.1-terra`, `full-access`), **RUNNING** |
+| **D#51** | `koda-dernet`, `jrz97619761`, `reyvvon` | Does `SakanaAI/DiffusionBlocks` (`arXiv:2506.14202`) + DiLoCo work on **non-transformer** architectures without inter-block backprop? | `VPS-W23-CODEX-DIFFUSION-BLOCKS-NON-TRANSFORMER` (`feat/diffusion-blocks-recurrent-tmt`) | **COMPLETED (`7bad9133`, `287 passed`, `240` runs)** -> **UNDER CLAUDE AUDIT** (`VPS-AUDIT-CLAUDE-DIFFUSION-BLOCKS-D51`) |
+| **D#49** | `Goshujinsama`, `jrz97619761` | Does strong local recurrence (`gdn`/Mamba-like) **starve Titans core memory**, and do **CMS-FFN** & **Self-Modifying Titans (SMT)** mitigate it? | `VPS-W23-CODEX-RECURRENCE-STARVATION-SMT-CMS` -> `VPS-W24-CODEX-NONDEGEN-STARVATION-SMT-D49` (`feat/nondegen-starvation-smt-d49`) | v1 **COMPLETED (`96bae674`, `287 passed`, inconclusive `-3.85 pp [-8.06, +0.35]`)** -> **UNDER CLAUDE AUDIT** + Wave 24 `>=75%` non-degenerate follow-up **RUNNING** |
+| **D#52** | `jnh08xx`, `reyvvon`, `jrz97619761` | Multi-seed **made-up function definition recall** over long distractor spans: base model alone vs raw-text index vs hierarchical summary tree vs **internal "Robin" module** at matched retrieval budget. | `MAC-W23-CODEX-MLX-ROBIN-FUNCTION-RECALL` (`feat/mlx-robin-function-recall`) | MacBook Air Metal GPU (`gpt-6.1-terra`, `full-access`), `326` Metal tests; resumed (`ordinal: 3`) on fresh cohort `(2101..2145)` with disclosed latency/compute overhead **RUNNING** |
+| **D#41** (+ `D#49`) | `reyvvon`, `jrz97619761`, `Goshujinsama` | Vectorized sparse **"MoE for traces"** (`B=1/16/64` scaling), **output grammar/coherence**, **synthetic code writing/AST validity**, and `CMS-FFN`. | `MAC-W24-CODEX-MLX-MOE-TRACES-V2` (`feat/mlx-moe-traces-coherence-v2`) | v1 incomplete (`89489232`, `90/108`, UTF-8 seed 1223) -> v2 vectorized Metal MoE + UTF-8 fix + `>=128` updates **RUNNING** |
 | **D#47** | `doctor112-1`, `7Sovaren`, `jrz97619761` | Heterogeneous pipeline layer chaining (`2+4` asymmetric "4060+4090" vs `3+3`), inter-node activation compression (`int8`/`int4`/top-k), and distinguishing hardware FP nondeterminism from malicious peers. | `VPS-W23-CODEX-DILOCO-HETEROGENEOUS-CHAIN` (`feat/diloco-heterogeneous-chain`) | VPS CPU (`gpt-6.2-sol`, `ultrafast`, `full-access`), **RUNNING** |
+| **I#48 / I#7** | `ShadowKingYT444`, `jrz97619761` | Hybrid recurrent-attention (`gdn`/`tmt0` + sliding-window causal attention) vs pure recurrent stacks at matched parameters on long-span recall, BPB & CL. | `VPS-W24-CODEX-HYBRID-RECURRENT-ATTENTION-I48` (`feat/hybrid-recurrent-attention`) | VPS CPU (`gpt-6.2-sol`, `ultrafast`, `full-access`), **RUNNING** |
 
 ---
 
@@ -55,6 +56,6 @@
 
 ---
 
-## Upstream Open PRs & Relevant Issues Context (`2026-12-01T23:18Z`)
+## Upstream Open PRs & Relevant Issues Context (`2026-12-02T00:09Z`)
 - **Open PRs:** `PR#44` (`reyvvon`: *Test cleanup*, `test-cleanup -> experiments`, `2026-12-01`), `PR#39` (`jrz97619761`: *Code cleanup before final merge*, `experiments -> main`, `2026-11-30`).
-- **Highlighted Open Issues Alignment:** `I#53` (*Reach out for GPUs*), `I#48` (*Consider prioritizing hybrid recurrent-attention architectures*), `I#15` (*Knowledge graph without overcrowding weights*), `I#10` (*structured eligibility traces, multi-timescale complex recurrence, and bounded associative memory*), `I#9` (*Parallel training processes* — addressed in PR Draft `#3`), `I#8` (*Collaborative p2p training* — PR Draft `#6`), `I#7` (*Attention integration*).
+- **Highlighted Open Issues Alignment:** `I#53` (*Reach out for GPUs*), `I#48` (*Consider prioritizing hybrid recurrent-attention architectures* — active in **`VPS-W24-CODEX-HYBRID-RECURRENT-ATTENTION-I48`**), `I#15` (*Knowledge graph without overcrowding weights*), `I#10` (*structured eligibility traces, multi-timescale complex recurrence, and bounded associative memory*), `I#9` (*Parallel training processes* — addressed in PR Draft `#3`), `I#8` (*Collaborative p2p training* — PR Draft `#6` & `D#47`), `I#7` (*Attention integration* — active in `I#48` hybrid sprint).
