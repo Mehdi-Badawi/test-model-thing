@@ -1,12 +1,18 @@
 # Wave 22 general BPE prose conflict gate
 
-R11 wrote **0 of 31,104** wrong chatter arrivals and **0 of 8,064** stale arrivals across the six regimes at 10x. It recalled **158/384** fresh contested revisions and **152/384** revisions preceded by repeated stale mentions. Both R8 and R8-Conflict recalled **0/384** on each contested panel. The paired gains against either baseline were 41.146 percentage points [34.532, 47.759] for fresh edits and 39.583 points [33.304, 45.863] for repeated-stale edits.
+**R11 receives sidecar verified-revision metadata that R8 and R8-Conflict do not see.** The study included no revision-aware R8 control. At 10x, R11 recalled **158/384** fresh contested revisions and **152/384** revisions preceded by repeated stale mentions. Both baselines recalled **0/384** on each contested panel, an outcome that reflects the missing sidecar information as well as the rules under test. The paired gains against either baseline were 41.146 percentage points [34.532, 47.759] for fresh edits and 39.583 points [33.304, 45.863] for repeated-stale edits. These gains measure the combined effect of the source contract and the R11 rule.
 
-The singleton attack exposed a gap in R8-Conflict. Across all six seeds at 10x, it wrote 48 of 960 single-occurrence same-prompt wrong arrivals. R8 wrote 96 and R11 wrote zero. On the original multi-occurrence attack, R8 wrote 1,920 of 3,840 same-prompt wrong arrivals. R8-Conflict and R11 wrote zero. Wrong answers could still surface at inference. R11 predicted 2 of 384 targeted wrong completions on the multi-occurrence panel and 3 of 384 on the singleton panel at 10x.
+R11 wrote **0 of 31,104** wrong chatter arrivals and **0 of 8,064** stale arrivals across the six regimes at 10x. Stale arrivals occurred only in the two contested regimes. The other four regimes each had a stale-write count of `0/0` because there were no stale arrivals.
+
+The singleton attack exposed a gap in R8-Conflict. Across all six seeds at 10x, it wrote 48 of 960 single-occurrence same-prompt wrong arrivals. R8 wrote 96 and R11 wrote zero. On the original multi-occurrence attack, R8 wrote 1,920 of 3,840 same-prompt wrong arrivals. R8-Conflict and R11 wrote zero. Wrong answers could still surface at inference. On the singleton panel, R11 predicted 2/384 targeted wrong completions at 5x and 3/384 at 10x. R8-Conflict predicted 0/384 at both budgets. On the multi-occurrence panel at 10x, R11 predicted 2/384 targeted wrong completions and R8-Conflict predicted 0/384.
 
 R11 gained 0.716 arithmetic IFR [0.547, 0.884] on standard chatter against either baseline at 10x. On repeated-stale edits, the geometric IFR ratio against R8-Conflict was 0.777 [0.620, 0.975]. The arithmetic IFR difference was −0.289 [−0.734, 0.156]. Unchanged-fact recall averaged 93.6% for R11 and 98.2% for R8-Conflict in that regime. R11 still answered with the obsolete value on about half of both contested panels. The gate controls paid writes while the original focus replay continues to carry the old values.
 
-The experiment assumes ingestion supplies the verified revision attached to each authorized observation. The fixtures simulate that metadata and the baselines see the same prose. The results measure that source contract and the R11 rule together. Performance with unsigned genuine edits or false verified revisions remains unmeasured.
+## Limitations
+
+The experiment assumes ingestion supplies the verified revision attached to each authorized observation. The fixtures simulate that sidecar metadata for R11. R8 and R8-Conflict see the same prose without the sidecar, and the study included no revision-aware R8 control. The baselines' 0/384 recall on each contested panel reflects the missing sidecar information as well as the rules under test. The +41.146 pp and +39.583 pp recall gains measure the combined effect of the source contract and the R11 rule.
+
+Deployment requires reliable revision verification. `RevisionGate` retains the highest verified revision monotonically, so an erroneously high verified revision would fence the prompt against lower, genuine revisions. Performance with unsigned genuine edits or false verified revisions remains unmeasured.
 
 ## Held-out results
 
