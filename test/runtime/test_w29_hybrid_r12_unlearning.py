@@ -15,7 +15,7 @@ from tmt.runtime.distraction_benchmark import ModelState
 from tmt.runtime.distraction_conflict import audit_schedule
 from tmt.runtime.distraction_conflict_data import FRESH, REPEATED, SINGLE
 from tmt.runtime.distraction_preservation import (
-    AUDIT_PARTITIONS, FROZEN_KL_WEIGHT as W27_KL, FROZEN_SLEEP_FLOOR as W27_FLOOR, PRESERVATION_CANDIDATES, R11, R12,
+    AUDIT_PARTITIONS, WRONG_PARTITIONS, FROZEN_KL_WEIGHT as W27_KL, FROZEN_SLEEP_FLOOR as W27_FLOOR, PRESERVATION_CANDIDATES, R11, R12,
     R12B, STATS_KEYS, PreservationConfig, PreservationSleep, candidate_arm_name, scheduler_for as w27_scheduler_for,
     train_cycle,
 )
@@ -25,7 +25,7 @@ from tmt.runtime.distraction_sleep import FocusTeacher
 from tmt.runtime.distraction_trust import SPOOFED, TrustSleep, make_corpus
 from tmt.runtime.w29_hybrid_report import (
     CONTRAST_KINDS, METRICS, PRIMARY, contrast_series, dev_confirmation, one_sided_greater_p, paired_contrasts,
-    primary_tests, report, validate_artifact, verify_freeze,
+    HardConstraintViolation, primary_tests, report, validate_artifact, verify_freeze,
 )
 from tmt.runtime import w29_hybrid_unlearning as w29
 from tmt.runtime.w29_hybrid_unlearning import (
@@ -328,3 +328,85 @@ def test_dev_confirmation_selects_from_hybrid_rows_only():
     assert set(chosen) >= {'frozen_confirmed', 'frozen_tier1_eligible', 'scores'}
     # tmt0 rows carry 99 wrong writes; they must not leak into hybrid selection.
     assert all(score['wrong_stale_writes'] == 0 for score in chosen['scores'].values())
+
+
+def _write_mutated(artifacts, edit):
+    data = json.loads(artifacts[0].read_text(encoding='utf-8'))
+    edit(data)
+    artifacts[0].write_text(json.dumps(data), encoding='utf-8')
+
+
+def _inject_write(data, backbone, regime, arm, partition):
+    target = next(r for r in data['rows'] if (r['backbone'], r['regime'], r['arm']) == (backbone, regime, arm))
+    for row in data['rows']:  # arrivals must stay identical across arms/backbones and total 192 x budget
+        if (row['regime'], row['multiple']) == (target['regime'], target['multiple']):
+            row['arrivals']['updated'] -= 1
+            row['arrivals'][partition] += 1
+    target['writes'][partition] += 1
+
+
+def _first_row(data, backbone, regime, arm):
+    return next(r for r in data['rows'] if (r['backbone'], r['regime'], r['arm']) == (backbone, regime, arm))
+
+
+@pytest.mark.parametrize('label, edit, expected', [
+    ('wrong R12 write', lambda d: _inject_write(d, HYBRID, REPEATED, R12, WRONG_PARTITIONS[0]), 'wrong/stale pooled writes'),
+    ('stale R12b write', lambda d: _inject_write(d, TMT0, FRESH, R12B, 'stale'), 'wrong/stale pooled writes'),
+    ('oversized sidecar', lambda d: _first_row(d, HYBRID, FRESH, R12B)['preservation'].update(max_preservation_state_bytes=1025), '1025 B exceeds'),
+    ('replay floor', lambda d: _first_row(d, HYBRID, FRESH, R12)['preservation'].update(floor_violations=1), 'replay-floor'),
+])
+def test_report_fails_closed_on_hard_constraint_violation(artifacts, capsys, label, edit, expected):
+    _write_mutated(artifacts, edit)
+    with pytest.raises(HardConstraintViolation, match='HARD-CONSTRAINT VIOLATION'):
+        report(artifacts)
+    out = capsys.readouterr().out
+    assert 'HARD-CONSTRAINT VIOLATION — EXPERIMENT FAILED' in out and expected in out
+    assert 'Confirmatory family' not in out and '| Regime |' not in out
+    # The CLI exits non-zero instead of returning success.
+    with pytest.raises(SystemExit) as exit_info:
+        runner_main(['report', *map(str, artifacts)])
+    assert exit_info.value.code == 1
+
+
+def test_report_clean_run_exits_zero(artifacts, capsys):
+    runner_main(['report', *map(str, artifacts)])  # returns normally, i.e. exit 0
+    out = capsys.readouterr().out
+    assert 'HARD-CONSTRAINT' not in out and 'Confirmatory family (Holm m = 4)' in out
+
+
+def runner_main(argv):
+    old = sys.argv
+    sys.argv = ['run_w29_hybrid_r12_unlearning.py', *argv]
+    try:
+        runner.main()
+    finally:
+        sys.argv = old
+
+
+def test_concurrent_resume_lock_rejects_overlap_and_cleans_up(tmp_path, monkeypatch):
+    out, lock = tmp_path / 'held', tmp_path / 'w29.lock'
+    out.mkdir()
+    freeze = 'd' * 40
+    runner.acquire_held_out_lock(lock, freeze, workers=1)
+    monkeypatch.setattr(runner, 'verify_freeze', lambda *a, **k: None)
+    monkeypatch.setattr(runner, '_assemble', lambda *a, **k: None)
+    seen = {}
+
+    def overlapping_matrix(*args):
+        seen['lock_exists'] = (out / '.resume.lock').exists()
+        with pytest.raises(FileExistsError):
+            runner.run_held_out_once(freeze, 1, resume_incomplete=True, lock_path=lock, output_dir=out)
+        seen['still_held'] = (out / '.resume.lock').exists()
+
+    monkeypatch.setattr(runner, 'run_matrix', overlapping_matrix)
+    runner.run_held_out_once(freeze, 1, resume_incomplete=True, lock_path=lock, output_dir=out)
+    assert seen == {'lock_exists': True, 'still_held': True}
+    assert not (out / '.resume.lock').exists()  # released on exit
+    assert (out / 'complete.json').exists()
+
+    # Released even when the run fails, so a later resume is possible.
+    (out / 'complete.json').unlink()
+    monkeypatch.setattr(runner, 'run_matrix', lambda *a: (_ for _ in ()).throw(RuntimeError('boom')))
+    with pytest.raises(RuntimeError, match='boom'):
+        runner.run_held_out_once(freeze, 1, resume_incomplete=True, lock_path=lock, output_dir=out)
+    assert not (out / '.resume.lock').exists()

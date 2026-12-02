@@ -71,8 +71,12 @@ def metric_value(name: str, row: dict, regime: str) -> float:
     raise KeyError(name)
 
 
-def validate_artifact(result: dict) -> dict:
-    """Validate one seed artifact; returns {(backbone, regime, arm, budget): row}."""
+def validate_artifact(result: dict, *, strict_safety: bool = True) -> dict:
+    """Validate one seed artifact; returns {(backbone, regime, arm, budget): row}.
+
+    With strict_safety=False the replay-floor and sidecar-size checks are left to hard_constraint_violations so the
+    report can summarise them in one banner instead of aborting on the first.
+    """
     if tuple(result['backbones']) != BACKBONES:
         raise ValueError('artifact must hold exactly the tmt0 and tmt0x3+swa backbones')
     rows: dict[tuple, dict] = {}
@@ -106,9 +110,9 @@ def validate_artifact(result: dict) -> dict:
         pres = row.get('preservation')
         if pres is None or any(key not in pres for key in STATS_KEYS):
             raise ValueError('incomplete preservation counters')
-        if pres['floor_violations'] != 0:
+        if strict_safety and pres['floor_violations'] != 0:
             raise ValueError('replay floor invariant violated')
-        if pres['max_preservation_state_bytes'] > MAX_SIDECAR_BYTES:
+        if strict_safety and pres['max_preservation_state_bytes'] > MAX_SIDECAR_BYTES:
             raise ValueError('sidecar state exceeds the 1 KB cap')
         if pres['replay_pool_bytes'] != reference['preservation']['replay_pool_bytes']:
             raise ValueError('replay pool byte budget differs across arms or backbones')
@@ -221,6 +225,29 @@ def _counts(rows, partitions):
     return f'{writes}/{arrivals}' if arrivals else '—'
 
 
+class HardConstraintViolation(RuntimeError):
+    """A preregistered hard safety constraint failed; the experiment is failed and no pass tables are valid."""
+
+
+def hard_constraint_violations(curves: list[dict]) -> list[str]:
+    """Every violated hard safety constraint across all seeds and cells (empty when the run is clean)."""
+    found = []
+    for seed_index, curve in enumerate(curves):
+        for (backbone, regime, gate, budget), row in curve.items():
+            where = f'seed#{seed_index} {backbone} {regime} {gate} {budget}x'
+            if gate in (R12, R12B):
+                bad = write_count(row, (*WRONG_PARTITIONS, 'stale'))
+                if bad:
+                    found.append(f'{where}: {bad} wrong/stale pooled writes (must be 0 under R12/R12b)')
+            size = row['preservation']['max_preservation_state_bytes']
+            if size > MAX_SIDECAR_BYTES:
+                found.append(f'{where}: sidecar state {size} B exceeds {MAX_SIDECAR_BYTES} B cap')
+            floor = row['preservation']['floor_violations']
+            if floor:
+                found.append(f'{where}: {floor} replay-floor violation(s)')
+    return found
+
+
 def report(paths: list[Path]) -> None:
     payloads = [(path, path.read_bytes()) for path in paths]
     results = sorted((json.loads(payload) for _, payload in payloads), key=lambda result: result['seed'])
@@ -238,7 +265,17 @@ def report(paths: list[Path]) -> None:
     ):
         raise ValueError('inconsistent held-out metadata')
 
-    curves = [validate_artifact(result) for result in results]
+    curves = [validate_artifact(result, strict_safety=False) for result in results]
+    violations = hard_constraint_violations(curves)
+    if violations:
+        banner = (
+            'HARD-CONSTRAINT VIOLATION — EXPERIMENT FAILED\n'
+            f'{len(violations)} violation(s); no confirmatory or exploratory tables are valid.\n'
+            + '\n'.join(f'- {item}' for item in violations[:20])
+            + (f'\n- ... and {len(violations) - 20} more' if len(violations) > 20 else '')
+        )
+        print(banner)
+        raise HardConstraintViolation(banner)
     counts = results[0]['backbones']
     print(f'Freeze commit `{freeze}`.\n')
     print(
@@ -294,4 +331,4 @@ def report(paths: list[Path]) -> None:
         print(f'- `{sha256(payload).hexdigest()}`  `{path.name}`')
 
 
-__all__ = ['verify_freeze', 'validate_artifact', 'dev_confirmation', 'paired_contrasts', 'primary_tests', 'report', 'SPOOF_ROW']
+__all__ = ['HardConstraintViolation', 'hard_constraint_violations', 'verify_freeze', 'validate_artifact', 'dev_confirmation', 'paired_contrasts', 'primary_tests', 'report', 'SPOOF_ROW']

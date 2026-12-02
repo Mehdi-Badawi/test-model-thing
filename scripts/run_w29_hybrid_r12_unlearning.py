@@ -10,6 +10,7 @@ from multiprocessing import get_context
 import os
 from pathlib import Path
 import pickle
+import sys
 
 import mlx.core as mx
 from mlx.utils import tree_map
@@ -18,7 +19,7 @@ from tmt.runtime.distraction_benchmark import ModelState
 from tmt.runtime.distraction_preservation import (
     MAX_PRESERVATION_STATE_BYTES, PRESERVATION_CANDIDATES, R11, R12, R12B, candidate_arm_name,
 )
-from tmt.runtime.w29_hybrid_report import dev_confirmation, report, verify_freeze
+from tmt.runtime.w29_hybrid_report import HardConstraintViolation, dev_confirmation, report, verify_freeze
 from tmt.runtime.w29_hybrid_unlearning import (
     BACKBONES, CASES, DEV_CONTESTED, GATES, HELD_OUT_SEEDS, HYBRID, MAX_SIDECAR_BYTES, SEEDS, TMT0,
     frozen_config, parameter_counts, prepare_focus, run_cell,
@@ -200,24 +201,42 @@ def run_dev(output_dir: Path, workers: int) -> None:
         _assemble('dev', seed, None, cases, progress, output_dir / f'dev-{seed}.json')
 
 
+def acquire_resume_lock(output_dir: Path) -> Path:
+    """Exclusive atomic lock so two concurrent --resume invocations cannot share one output_dir."""
+    path = output_dir / '.resume.lock'
+    fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        os.write(fd, json.dumps({'pid': os.getpid(), 'started_utc': datetime.now(timezone.utc).isoformat()}).encode('utf-8'))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    return path
+
+
 def run_held_out_once(freeze: str, workers: int, *, resume_incomplete: bool = False,
                       lock_path: Path = HELD_OUT_LOCK, output_dir: Path = HELD_OUT_DIR) -> None:
     verify_freeze(freeze, REPOSITORY)
     progress = output_dir / '.progress'
+    resume_lock = None
     if resume_incomplete:
         verify_resume_lock(lock_path, output_dir, freeze)
+        resume_lock = acquire_resume_lock(output_dir)  # raises FileExistsError if another resume is active
     else:
         acquire_held_out_lock(lock_path, freeze, workers)  # atomic: a second held-out run is impossible
         output_dir.mkdir(parents=True, exist_ok=False)
         write_json(output_dir / 'started.json', {'freeze_commit': freeze, 'seeds': list(HELD_OUT_SEEDS), 'workers': workers})
     cases = held_out_cases()
     try:
-        run_matrix('held-out', HELD_OUT_SEEDS, cases, progress, workers)
-        for seed in HELD_OUT_SEEDS:
-            _assemble('held-out', seed, freeze, cases, progress, output_dir / f'held-out-{seed}.json')
+        try:
+            run_matrix('held-out', HELD_OUT_SEEDS, cases, progress, workers)
+            for seed in HELD_OUT_SEEDS:
+                _assemble('held-out', seed, freeze, cases, progress, output_dir / f'held-out-{seed}.json')
+        finally:
+            verify_freeze(freeze, REPOSITORY)
+        write_json(output_dir / 'complete.json', {'freeze_commit': freeze, 'seeds': list(HELD_OUT_SEEDS)})
     finally:
-        verify_freeze(freeze, REPOSITORY)
-    write_json(output_dir / 'complete.json', {'freeze_commit': freeze, 'seeds': list(HELD_OUT_SEEDS)})
+        if resume_lock is not None:
+            resume_lock.unlink(missing_ok=True)
 
 
 def main() -> None:
@@ -249,7 +268,10 @@ def main() -> None:
     elif args.mode == 'held-out':
         run_held_out_once(args.freeze_commit, args.workers, resume_incomplete=args.resume_incomplete)
     else:
-        report(args.raw)
+        try:
+            report(args.raw)
+        except HardConstraintViolation:
+            sys.exit(1)
 
 
 if __name__ == '__main__':
