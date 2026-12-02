@@ -1,0 +1,27 @@
+> **DRAFT FOR OWNER REVIEW — DO NOT OPEN ON `jrz97619761/test-model-thing` WITHOUT EXPLICIT APPROVAL**
+>
+> - **Fork Branch:** `Mehdi-Badawi/test-model-thing:feat/adapter-ood-negative-margin-v2` *(pushed on `origin`)* -> **Target:** `jrz97619761/test-model-thing:experiments`
+> - **Commit SHA:** `5fd388b0f3a7755863962a6981c02dcfb98b44c8` *(report over code+test freeze `d44391dc5079f8bafcdcae5b14af9ac6ec0f461d`, stacked on `23e0cc8` / PR Draft `#89`; `git diff --binary d44391dc5079f8bafcdcae5b14af9ac6ec0f461d..HEAD -- src/ test/` is `0` bytes; post-freeze adds ONLY `docs/adapter-ood-negative-margin-v2.md`)*
+> - **Owner-Action Prerequisite Before Upstream PR:** `5` inherited ancestor commits from earlier Mac-hosted work carry a local-hostname author address (`30b1762`, `7519f31`, `e50a855`, `f9e217d`, `84cfb17`); all Wave 24 commits use `Mehdi-Badawi <313264730+Mehdi-Badawi@users.noreply.github.com>`, and an owner-authorized squash or history rewrite is required before opening on `upstream`.
+> - **Cross-Family Audit Verdict:** **`APPROVED`** (`R-AUDIT-HYDROGEN-ADAPTER-OOD-V2`, `antigravity/gemini-4-hydrogen`, **`0` Critical / `0` High / `0` Medium / `0` Low**, **`326 passed, 19 skipped in 368.35s (0:06:08)`** standalone Host R WSL1 CPU with compiled MLX CPU env vars; author run **`326 passed, 19 skipped in 233.58s`**; all `3` frozen LF SHA-256 digests matched; exact `0.0` detach parity over `448` probes/seed; Student-t `df=2` verified)
+
+# PR Title: IDF Two-Stage OOD Rejection & Fact-Weighted Adapter Recall v2 (`docs/adapter-ood-negative-margin-v2.md`)
+
+## Summary & Held-Out Results (`3` Fresh Seeds: `6601, 6612, 6623`, `dim=256`, `448` Probes/Seed, `32` Updates / `8,192` Targets)
+Both research questions yield honestly negative or mixed results on the Wave 22 contextual byte-key task (`448` probes/seed: `96` enrolled + `352` negative probes across near-collision, background, trained-OOD, and untrained-byte controls):
+
+- **Part A — IDF Two-Stage & Pooled-Context OOD Rejection (Honest Negative / Mixed):**
+  - **`new_contextual` (pooled-context + first-stage floor):** Ranked identically to Wave 22 on every held-out metric (`AUROC` difference `0.0`) and lowered near-collision activation by `-12.5` percentage points (`620/768` vs `716/768`, `df=2` paired 95% CI `[-65.5, +40.5]` points, indistinguishable from zero). It still activated `81%` of near-collision probes, `75%` of trained-OOD probes (`72/96`), and `42.71%` of untrained-byte probes (`41/96`) while routing `66/96` paraphrases (`55` to the correct slot, vs Wave 22's `91/96` and `67` correct).
+  - **`new_read` (Read-matched IDF two-stage):** Did **not** reduce near-collision activations vs plain-cosine control (`193/768 = 25.13%` vs `189/768 = 24.61%`, AUPRC `0.4131` vs `0.4583`, AUPRC note `-0.079`). It improved trained-OOD AUROC (`0.8016` vs `0.6395`) and background AUROC (`0.9709` vs `0.6397`, FPR@99% TPR `22.9%` vs `99.0%`), degraded untrained-byte ranking (`0.8407` vs `0.9092` AUROC, FPR@99% TPR `95.8%` vs `71.9%`), and routed **`0/96` paraphrase probes** (paraphrase recall dropped to the un-updated base `20/96`, `-39.58 pp [-75.44, -3.73]` vs Online).
+- **Part B — Fact-Weighted Routed Readout Adapter vs Online & Selective LwF:**
+  - Under forced gating, **`adapter w=8`** beat `Selective LwF` on updated Read recall (**`80/96` vs `62/96`**, paired difference **`+18.75 pp [+10.99, +26.51]`**), was statistically tied with `Online` (`80/96` vs `75/96`, paired `+5.21 pp [-14.33, +24.74]`), and showed no demonstrated benefit from `w=8` weighting vs `adapter w=1` (`80/96` vs `78/96`, paired `+2.08 pp [-14.08, +18.24]`).
+  - **Exact Isolation & Zero Side Effects:** Detached logits had exact **`0.0`** difference across all `448` probes/seed (`3/3` seeds), unactivated gate residuals were exact **`0.0`** across all `6` rules, and forced gating produced `0/768` near-collision changed predictions (`135/768` under `new_read`, `454/768` under `new_contextual`, vs `591/768` for `Online` and `550/768` for `Selective LwF`).
+
+## Verification & Hygiene
+- **Cross-Family Audit (`R-AUDIT-HYDROGEN-ADAPTER-OOD-V2`):** **`APPROVED` (`0` Critical / `0` High / `0` Medium / `0` Low)**, **`326 passed, 19 skipped in 368.35s (0:06:08)`** on Host R WSL1 CPU (`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=./src /root/tmt-venv-cpu/bin/pytest -q -p no:cacheprovider`); author run **`326 passed, 19 skipped in 233.58s`**.
+- **LF-Normalized Frozen SHA-256 Digests (`d44391dc5079f8bafcdcae5b14af9ac6ec0f461d`):**
+  - `src/tmt/runtime/adapter_ood_negative_margin.py`: `74d92c1ef8af9d13ead048c68ebadb6cca9788dd5f13cbd057cbe524d15bf76f`
+  - `test/runtime/test_adapter_ood_negative_margin.py`: `56cfe8c237cf6a77ad0489d2000e737224940b41bc26f2c8fffdb87fed5b72ca`
+  - `scripts/run_adapter_ood_negative_margin.py`: `8d93f5a4a62c03962eb1d6100fce4695251d71bee0e09565504499ed0ef6704f`
+- **Ignored Receipts:** `runs/wave24-dev.json` (`30665afe12becb977ca5d0fbbbed4bb67bdf0c3157bb04d7c8913d69ca3fbd04`) and `runs/wave24-heldout.json` (`d30634159f8da15a7585e980625847b50b1a714c802583924f8d602c44d02d19`).
+- **Hygiene:** `git diff --binary d44391dc5079f8bafcdcae5b14af9ac6ec0f461d..HEAD -- src/ test/` is `0` bytes; `git ls-files runs` is empty; clean tree, zero PII or local paths. **Owner action required before opening on `upstream`:** squash/rewrite the `5` inherited `.local` ancestor commits (`30b1762`, `7519f31`, `e50a855`, `f9e217d`, `84cfb17`).
