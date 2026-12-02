@@ -3,6 +3,18 @@ import pytest
 from tmt.runtime import coherence
 
 
+def test_invalid_utf8_and_tokenizer_decode_error_are_safe(monkeypatch):
+    text = b'\xff\xe2\x82'.decode('utf-8', errors='replace')
+    assert isinstance(coherence.completion_scores([('def f():\n    ', '', text)])['syntax_valid_rate'], float)
+    assert isinstance(coherence.valid_indentation(text), bool)
+
+    def fail(_):
+        raise UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'invalid byte')
+
+    monkeypatch.setattr(coherence.tokenize, 'generate_tokens', fail)
+    assert coherence.valid_indentation(text) is False
+
+
 def test_completion_exact_and_syntax_are_independent():
     cases = [
         ('def add(a, b):\n', '    return a + b\n', '    return a + b\n'),

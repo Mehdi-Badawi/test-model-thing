@@ -54,6 +54,21 @@ def test_vectorized_dispatch_matches_reference_across_steps(kind):
         assert mx.allclose(mx.sum(load), mx.array(1.)).item()
 
 
+@pytest.mark.parametrize('batch', [1, 16, 64])
+@pytest.mark.parametrize('kind', ['tmt0', 'gdn'])
+def test_vectorized_dispatch_batch_shapes_and_reference(kind, batch):
+    mx.random.seed(22)
+    model = MoETraceBlock(4, kind=kind, rank=2)
+    x = mx.random.normal((batch, 4))
+    state = mx.random.normal(model.initial_state(batch).shape)
+    expected, expected_state = reference_step(model, x, state)
+    output, new_state, _, _ = model.step(x, state)
+    assert output.shape == (batch, 4)
+    assert new_state.shape == state.shape
+    assert mx.allclose(output, expected, atol=1e-5, rtol=1e-5).item()
+    assert mx.allclose(new_state, expected_state, atol=1e-5, rtol=1e-5).item()
+
+
 def test_balancing_loss_has_finite_router_gradients():
     mx.random.seed(22)
     model = MoETraceBlock(5)

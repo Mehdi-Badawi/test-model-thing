@@ -1,7 +1,7 @@
 """Small, synthetic BPE MoE trace study; held-out execution requires a clean freeze.
 
-This is a deliberately short training-budget experiment, not a language model
-leaderboard. Stateful training uses truncated gradients at window boundaries.
+This is a small synthetic experiment, not a language model leaderboard.
+Stateful training uses truncated gradients at window boundaries.
 """
 from __future__ import annotations
 
@@ -25,18 +25,18 @@ from tmt.model.tokenizers import BPE
 from tmt.runtime import checkpoint, coherence, metal_temporal_wiki as wiki, temporal_wiki_data as data
 
 DEV = (11, 22, 33)
-HELD = (1201, 1212, 1223)
+HELD = (2201, 2212, 2223)
 _HELD_PERMIT = object()
 DENSE = ('tmt0', 'tmt1', 'gdn', 'cms')
 VARIANTS = (('moe_trace', 'tmt0'), ('moe_trace_cms', 'tmt0'),
             ('moe_trace', 'gdn'), ('moe_trace_cms', 'gdn'))
-CALIBRATION = ((0.7, 0.001), (0.7, 0.01), (1.3, 0.001), (1.3, 0.01))
-# Filled from dev calibration before the freeze; no held-out feedback is allowed.
+# Router settings were selected on development data in v1 and retained here.
 SELECTED = (1.3, 0.001)
 DIM = 256
 BATCH = 16
 WIDTH = 8
-UPDATES = 8
+UPDATES = 128
+DEV_BUDGETS = (8, 128, 256, 512)
 CODE_TRAIN = (
     'def double(value):\n    return value * 2\n',
     'def first(items):\n    return items[0]\n',
@@ -104,14 +104,14 @@ def match_width(block, target, merges):
     return width, count
 
 
-def train(model, seed):
+def train(model, seed, *, updates=None):
     rng = random.Random(seed)
     tokens = [model.tokenizer.encode(doc) for doc in TRAIN]
     windows = [(row[i:i + WIDTH], (row[1:] + [256])[i:i + WIDTH])
                for row in tokens for i in range(0, len(row), WIDTH)]
     if not windows:
         raise ValueError('training corpus is empty')
-    for _ in range(UPDATES):
+    for _ in range(UPDATES if updates is None else updates):
         rows = [rng.choice(windows) for _ in range(BATCH)]
         loss, _ = model.train_window([source for source, _ in rows], [target for _, target in rows],
                                      reset=(True,) * BATCH, check_finite=True)
@@ -281,18 +281,17 @@ def paired_ci(treatment, baseline):
 
 
 def dev_calibration():
+    """Compare the old and candidate budgets on development data only."""
     merges = tokenizer().mergelist()
     results = []
-    for temperature, coefficient in CALIBRATION:
-        scores = []
+    for updates in DEV_BUDGETS:
         for seed in DEV:
-            model = make_model('moe_trace', seed, merges, router_temperature=temperature, router_aux=coefficient)
-            train(model, seed)
-            scores.append(prose_bpb(model))
+            model = make_model('moe_trace', seed, merges, router_temperature=SELECTED[0], router_aux=SELECTED[1])
+            train(model, seed, updates=updates)
+            results.append({'updates': updates, 'seed': seed, 'prose_bpb': prose_bpb(model),
+                            'generation': generation_metrics(model, seed)})
             del model
             mx.clear_cache()
-        results.append({'temperature': temperature, 'aux': coefficient, 'bpb': scores,
-                        'mean_bpb': sum(scores) / len(scores)})
     return results
 
 
@@ -357,7 +356,7 @@ def heldout(freeze, output):
     if output.exists():
         raise FileExistsError(output)
     common = Path(subprocess.check_output(['git', 'rev-parse', '--git-common-dir'], text=True).strip())
-    marker = common / 'moe-traces-1201-1212-1223.started'
+    marker = common / 'moe-traces-2201-2212-2223.started'
     output.parent.mkdir(parents=True, exist_ok=True)
     with marker.open('x') as file:
         file.write(freeze + '\n')

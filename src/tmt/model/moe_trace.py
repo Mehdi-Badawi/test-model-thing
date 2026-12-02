@@ -15,6 +15,11 @@ from tmt.model.block_base import Block
 import tmt.util.validation as validation
 
 
+@mx.compile
+def _expert_matmul(inputs, weights, indices, lanes):
+    return mx.gather_mm(inputs, weights, lhs_indices=lanes, rhs_indices=indices)
+
+
 class MoETraceBlock(nn.Module):
     """Top-k recurrent experts with per-lane state and a balancing objective.
 
@@ -69,12 +74,13 @@ class MoETraceBlock(nn.Module):
         old = state[lanes, ids]
         retention = mx.sigmoid(self.decay[ids])
         if self.kind == 'tmt0':
-            write = mx.matmul(x[:, None, None, :], self.write[ids])[:, :, 0, :]
+            write = _expert_matmul(x[:, None, :], self.write, ids, lanes)[:, :, 0, :]
             updated = retention[..., None] * old + write
-            result = mx.matmul(updated[:, :, None, :], self.read[ids])[:, :, 0, :]
+            result = _expert_matmul(updated.reshape(-1, 1, self.dim), self.read, ids,
+                                    mx.arange(ids.size).reshape(ids.shape))[:, :, 0, :]
         else:
             def project(weight):
-                return mx.matmul(x[:, None, None, :], weight[ids])[:, :, 0, :]
+                return _expert_matmul(x[:, None, :], weight, ids, lanes)[:, :, 0, :]
             key, value, query = project(self.key), project(self.value), project(self.query)
             key = key / mx.sqrt(mx.maximum(mx.sum(key * key, axis=-1, keepdims=True), 1e-12))
             query = query / mx.sqrt(mx.maximum(mx.sum(query * query, axis=-1, keepdims=True), 1e-12))
@@ -82,7 +88,8 @@ class MoETraceBlock(nn.Module):
             erase = mx.eye(self.rank) - beta * key[..., :, None] * key[..., None, :]
             updated = retention[..., None, None] * mx.matmul(old, erase) + beta * value[..., :, None] * key[..., None, :]
             read = mx.matmul(updated, query[..., None])[..., 0]
-            result = mx.matmul(read[:, :, None, :], self.read[ids])[:, :, 0, :]
+            result = _expert_matmul(read.reshape(-1, 1, self.rank), self.read, ids,
+                                    mx.arange(ids.size).reshape(ids.shape))[:, :, 0, :]
         state = state.at[lanes, ids].add(updated - old)
         output = x + mx.sum(weights[..., None] * result, axis=1)
         if self.cms_ffn:

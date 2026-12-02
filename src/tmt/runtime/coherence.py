@@ -26,11 +26,11 @@ def valid_indentation(source: str) -> bool:
     """
     try:
         list(tokenize.generate_tokens(io.StringIO(source).readline))
-    except (IndentationError, SyntaxError, tokenize.TokenError):
+    except (IndentationError, SyntaxError, tokenize.TokenError, UnicodeError):
         return False
     try:
         ast.parse(source)
-    except IndentationError:
+    except (IndentationError, UnicodeError):
         return False
     except (SyntaxError, ValueError, MemoryError, RecursionError):
         pass
@@ -40,7 +40,7 @@ def valid_indentation(source: str) -> bool:
 def python_syntax_valid(source: str) -> bool:
     try:
         ast.parse(source)
-    except (SyntaxError, ValueError, MemoryError, RecursionError):
+    except (SyntaxError, ValueError, MemoryError, RecursionError, UnicodeError):
         return False
     return True
 

@@ -19,11 +19,13 @@ def test_development_rejects_held_out_seeds(monkeypatch):
 def test_calibration_uses_only_dev_seeds(monkeypatch):
     calls = []
     monkeypatch.setattr(benchmark, 'make_model', lambda block, seed, merges, **opts: (calls.append(seed), seed)[1])
-    monkeypatch.setattr(benchmark, 'train', lambda model, seed: None)
+    monkeypatch.setattr(benchmark, 'train', lambda model, seed, **kw: None)
     monkeypatch.setattr(benchmark, 'prose_bpb', lambda model: float(model))
+    monkeypatch.setattr(benchmark, 'generation_metrics', lambda model, seed: {})
     results = benchmark.dev_calibration()
-    assert calls == list(benchmark.DEV) * len(benchmark.CALIBRATION)
-    assert all(row['bpb'] == list(map(float, benchmark.DEV)) for row in results)
+    assert calls == list(benchmark.DEV) * len(benchmark.DEV_BUDGETS)
+    assert [(row['updates'], row['seed']) for row in results] == [
+        (updates, seed) for updates in benchmark.DEV_BUDGETS for seed in benchmark.DEV]
 
 
 def test_freeze_rejection_precedes_heldout_and_marker(tmp_path, monkeypatch):
@@ -93,3 +95,28 @@ def test_training_includes_end_of_document_target(monkeypatch):
                             train_window=lambda source, target, **kw: (observed.append((source, target)) or mx.array(0.), None))
     benchmark.train(model, 11)
     assert observed == [([[97, 98, 99]], [[98, 99, 256]])]
+
+
+def test_generation_decodes_invalid_and_partial_utf8_for_scoring():
+    import mlx.core as mx
+    from types import SimpleNamespace
+
+    class FakeModel:
+        tokenizer = SimpleNamespace(encode=lambda _: [65], decode=lambda token: {1: b'\xff', 2: b'\xe2\x82'}[token])
+
+        def __init__(self):
+            self.calls = 0
+
+        def reset(self):
+            self.calls = 0
+
+        def rollout_window(self, rows, **kwargs):
+            token = (1, 2, 256)[min(self.calls, 2)]
+            self.calls += 1
+            logits = mx.zeros((1, 1, 257)).at[0, 0, token].add(1)
+            return None, logits
+
+    text = benchmark.generate(FakeModel(), 'prompt', mx.random.key(1), False)
+    assert text == '\ufffd\ufffd'
+    assert isinstance(benchmark.coherence.valid_indentation(text), bool)
+    assert benchmark.coherence.completion_scores([('def f():\n    ', '', text)])['count'] == 1
