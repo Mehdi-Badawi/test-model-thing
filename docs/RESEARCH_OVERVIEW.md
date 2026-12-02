@@ -2,7 +2,7 @@
 
 This is the contributor guide to the `mehdi/research-showcase` branch. It is written for Jack (`jrz97619761`) and everyone in the TMT community who wants to check these results, reproduce them, reuse a piece of the code, or tell me where I got something wrong.
 
-The branch is one runnable tree that combines twelve topic branches. Every topic also exists as its own `feat/*` branch on [my fork](https://github.com/Mehdi-Badawi/test-model-thing), so you can cherry-pick or open a PR for a single feature without taking the rest. Section 7 lists every branch with its link.
+The branch is one runnable tree that combines fifteen topic branches. Every topic also exists as its own `feat/*` branch on [my fork](https://github.com/Mehdi-Badawi/test-model-thing), so you can cherry-pick or open a PR for a single feature without taking the rest. Section 7 lists every branch with its link.
 
 **Scale and scope.** Almost everything here uses very small models (roughly 17K to 66K trainable parameters, one to six layers), byte-level or small BPE vocabularies, synthetic recall tasks and small prose samples, and runs on CPU. The results say something about mechanisms at that scale. They are not language-model benchmarks and I make no claim that they transfer to larger models.
 
@@ -44,6 +44,14 @@ Chance floors, parameter counts, seeds, freeze commits and file digests are in t
 
 **Linux / WSL install and sweep helpers** (`feat/linux-cuda-install`). `scripts/install_linux.sh --auto|--cuda|--cpu` creates the virtualenv, installs `mlx[cuda12]` or `mlx[cpu]`, works around WSL2's small `tmpfs`, stages CUDA headers for NVRTC when no toolkit is installed, and runs a smoke check. `scripts/run_sweep_linux.sh` is a portable multi-seed sweep runner. Both are covered by script-validation tests.
 
+**Opt-in weight tying, D#41** (`feat/w27-d41-weight-tying-batch`, report [`w27-d41-weight-tying-batch.md`](w27-d41-weight-tying-batch.md)). `Model(config, merges, tie_weights=True)` (or `'tie_weights': True` in the config) shares the input embedding with the output head through `nn.Embedding.as_linear`. It is off by default, so existing checkpoints, configs and tests behave exactly as before. The shared matrix is counted once: the decoder keeps a reference in a tuple so MLX's parameter traversal neither double-counts it nor applies the optimizer update twice, and tied checkpoints contain no decoder tensors. I tested `tmt0` and `tmt0x3+swa` at byte (`V = 257`) and BPE (`V = 1,025`) vocabularies with five fresh held-out seeds and Holm correction.
+- Tying at the same width cuts trainable parameters by `30.7%` to `46.0%`.
+- On `bpe1025:tmt0` it raises training throughput by `+56%` at `B = 8` (`p_holm = 0.046`) and `+78%` at `B = 32` (`p_holm = 0.087`, not significant). Peak activation memory barely moves (`0.0-2.4%`) because the `(B, T, V)` logits dominate it.
+- The costs are real. At `V = 257`, tying hurts `tmt0` prose by `+0.894` BPB (`p_holm = 0.027`). On `bpe1025:tmt0x3+swa` live recall drops `21.72 pp` (`77.5%` to `55.8%`, `5 of 5` seeds, but `p_holm = 0.44`, so not established).
+- Spending the saved parameters on a wider trunk (`iso-total`) did not beat the untied model on prose or recall, and it was slower and used more peak memory (`+16.0%` to `+30.6%` at `B = 32`).
+
+This is a parameter-saving option for large vocabularies, not a quality win, and I would leave it off for byte-level models.
+
 **Backward compatibility.** Checkpoints stay at version 2 and batched runs save lane zero's runtime fields in the original single-lane layout, so existing checkpoints load and old tests are unchanged. Heterogeneous stacks use an optional `block_stack` config key that is ignored when absent.
 
 ## 2. Hybrid recurrent-attention (I#48 / I#7) & continual learning
@@ -60,9 +68,9 @@ Reports: [`i48-hybrid-recall-headroom.md`](i48-hybrid-recall-headroom.md), [`w26
 
 `tmt0x3+swa` also reaches `97.5%` on live autoregressive 2-hop recall with no teacher forcing on the bridge, and its training throughput matches pure `tmt0` (`3,718` vs `3,724 tok/s`). Honest trade-offs: pure `gdn` still has the best prose BPB (`1.34`), and with no replay every stack forgets the old facts back to chance after a distribution shift. What survives is the in-context retrieval circuit, not the stored facts.
 
-**Memory-capped continual learning (`<= 25 KB`).** Wave 26 tests six strategies under a hard cap of `25,000 B` of retained state, on both `tmt0` and `tmt0x3+swa`. On `tmt0x3+swa`, a packed replay ledger lifts Domain-A retention from `25.0%` (no replay) to `98.8%` (`+73.75 pp`, `p_holm = 0.00028`, 5 of 5 seeds), and a top-8 logit prose anchor from the pre-shift model gives the best post-shift prose BPB (`1.76`, versus `3.64` with no replay) at `77.5%` retention. The hybrid retains more than `tmt0` under every `<= 25 KB` strategy. A buffer-free int4 LwF teacher cuts prose drift but cannot prevent forgetting the facts (`27.5%` vs `25.0%`).
+**Memory-capped continual learning (`<= 25 KB`).** W26 tests six strategies under a hard cap of `25,000 B` of retained state, on both `tmt0` and `tmt0x3+swa`. On `tmt0x3+swa`, a packed replay ledger lifts Domain-A retention from `25.0%` (no replay) to `98.8%` (`+73.75 pp`, `p_holm = 0.00028`, 5 of 5 seeds), and a top-8 logit prose anchor from the pre-shift model gives the best post-shift prose BPB (`1.76`, versus `3.64` with no replay) at `77.5%` retention. The hybrid retains more than `tmt0` under every `<= 25 KB` strategy. A buffer-free int4 LwF teacher cuts prose drift but cannot prevent forgetting the facts (`27.5%` vs `25.0%`).
 
-**Four-domain eviction pressure (`4 / 10 / 25 KB`).** Wave 26B repeats this over four sequential domains. After the fourth domain, uniform replay packing retains `74.6% / 81.3% / 95.4%` of the earlier domains at `4 / 10 / 25 KB`. At `25 KB`, surprise-weighted (salience) replay retains `83.3%` and the KL anchor `80.8%`, so uniform packing honestly wins on retention (`+12.1 pp` over salience, `p_holm = 0.0067`). The KL anchor's advantage is in prose: `2.34` BPB versus `5.84` with no replay. `tmt0x3+swa` does not beat `tmt0` on fact retention at a matched `10 KB` anchor (`+1.25 pp`, `p_holm = 0.53`) but does on live recall (`95.9%` vs `38.9%`).
+**Four-domain eviction pressure (`4 / 10 / 25 KB`).** W26B repeats this over four sequential domains. After the fourth domain, uniform replay packing retains `74.6% / 81.3% / 95.4%` of the earlier domains at `4 / 10 / 25 KB`. At `25 KB`, surprise-weighted (salience) replay retains `83.3%` and the KL anchor `80.8%`, so uniform packing honestly wins on retention (`+12.1 pp` over salience, `p_holm = 0.0067`). The KL anchor's advantage is in prose: `2.34` BPB versus `5.84` with no replay. `tmt0x3+swa` does not beat `tmt0` on fact retention at a matched `10 KB` anchor (`+1.25 pp`, `p_holm = 0.53`) but does on live recall (`95.9%` vs `38.9%`).
 
 **Caveats.** One task family, one hybrid design, five seeds, models of about 42K parameters. Salience weights here are not tuned beyond a small development grid.
 
@@ -76,7 +84,7 @@ Reports: [`i10-complex-rtrl-traces.md`](i10-complex-rtrl-traces.md), [`w26-i10-i
 
 ## 4. DiffusionBlocks, K-scaling & H-Net symmetrical-I/O workarounds (D#51)
 
-Reports: [`w26-d51-diffusion-blocks-recurrent.md`](w26-d51-diffusion-blocks-recurrent.md), [`w26-d51-k-scaling-hnet.md`](w26-d51-k-scaling-hnet.md). The question from Discussion #51 is whether DiffusionBlocks (arXiv:2506.14202), which was built on transformers, works for non-transformer architectures.
+Reports: [`w26-d51-diffusion-blocks-recurrent.md`](w26-d51-diffusion-blocks-recurrent.md), [`w26-d51-k-scaling-hnet.md`](w26-d51-k-scaling-hnet.md), [`w27-d51-unequal-blocks-hnet.md`](w27-d51-unequal-blocks-hnet.md). The question from Discussion #51 is whether DiffusionBlocks (arXiv:2506.14202), which was built on transformers, works for non-transformer architectures.
 
 **Important scope note.** My `diffusion_blocks_k2` regime is a lightweight per-stage auxiliary denoising-bridge approximation, not the full published noise-level partitioning across blocks. All conclusions below are about this variant.
 
@@ -96,32 +104,44 @@ Reports: [`w26-d51-diffusion-blocks-recurrent.md`](w26-d51-diffusion-blocks-recu
 - `hnet_env_adapter_k3` wraps each compressed stage in a full-resolution `(B, T, D)` envelope. It reduced the analytic activation-memory proxy by `52.7%` at a cost of `+0.52` prose BPB versus end to end, with live recall roughly flat (`31.6%` vs `28.3%`, not significant).
 - `hnet_latent_bridge_k3` denoises inside the downsampled latent trunk. Its bridge MSE is `7.4x` lower than the envelope adapter's, yet its byte BPB is worse (`+0.55` vs the envelope adapter, `+1.07` vs end to end) and recall falls to chance. Low latent MSE did not translate into good byte-level quality.
 
+**Unequal `K = 3` block sizes** (`feat/w27-d51-unequal-blocks-hnet`). A follow-up asks whether giving more layers to a bigger-memory device (`[1, 2, 3]` or `[1, 3, 2]`) keeps quality compared with the symmetric `[2, 2, 2]` split. Parameters differ by `0.0%` across partitions (unit-tested). I used six-layer `tmt0` and `tmt0x5+swa` with five fresh seeds.
+- `[1, 2, 3]` and `[1, 3, 2]` are not worse than `[2, 2, 2]`. `[1, 2, 3]` had lower prose BPB on `5 of 5` `tmt0` seeds (`3.69` vs `4.84`), but after Holm correction that is not significant (`p_holm = 0.070`), so I read it as "preserves quality", not "improves it".
+- Heavy-front `[3, 2, 1]` is the placement to avoid: `+1.645` BPB on `tmt0` (`p_holm = 0.0049`).
+- Unequal sizing does not save memory on equal devices: the analytic peak stage is `1.5x` the symmetric one. End-to-end training is still the quality ceiling.
+- On the H-Net side, my new `hnet_dual_res_bridge_k3` (an extra alignment loss) did not close the latent-bridge gap: `-0.145` BPB versus the latent bridge, not significant, and the sign flipped between development and held-out seeds. Counting the byte-resolution tensors it needs, its analytic stage memory is the highest of all modes (`367.2 KB`). That figure is an analytic inventory, not measured memory.
+
 **Disclosure about the memory numbers.** The `33.3% / 16.7% / -52.7% / -50%` activation-memory figures in `d51_k_scaling_hnet` are **analytic proxy formulas** (`act_mem_proxy_bytes`, roughly `max(stage depth) x batch x sequence x width x 4 bytes`), not measured memory. Measured process RSS was flat at about `85.7 MB` across all settings at this small scale. In addition, the `-52.7%` for `hnet_env_adapter_k3` mixes two effects: its hidden width is `38` versus `48` for end to end (parameter matching, about `0.79x` on its own), plus about `40%` from the structural partitioning. Do not read `-52.7%` as a pure partitioning gain, and please measure real peak memory on a GPU before relying on any of these numbers.
 
 ## 5. Continual-learning unlearning & trust gate (R8-R12)
 
-Reports: [`bpe-unlearning-trust-gate.md`](bpe-unlearning-trust-gate.md) and the preregistrations and earlier reports listed in section 7 (`distraction-*.md`).
+Reports: [`bpe-unlearning-trust-gate.md`](bpe-unlearning-trust-gate.md), [`w27-r12-5x-unchanged-preservation.md`](w27-r12-5x-unchanged-preservation.md) and the preregistrations and earlier reports listed in section 7 (`distraction-*.md`).
 
 This line of work builds a BPE prose distraction suite (matched focus vs distraction streams, an adversarial variant, a general-conflict suite, and a revision-aware control) and then a rollback-safe gate for deciding which facts may be revised.
 
 **R12 (metadata quorum gate plus replay replacement).** Held out on five seeds, seven regimes, six arms, at `5x` and `10x` exposure:
 - Against the previous gate (R11), replacement unlearning cut obsolete answers by `33-52 pp` at `5x` and `38-71 pp` at `10x`, down to `0.0-2.2%` obsolete answers at `10x` in the clean regimes, with `0` wrong or stale writes in every arm, regime and budget row.
 - Revised-fact recall at `10x` on clean regimes rose to `88-96%` (from `33-43%`).
-- The gate fixes the metadata failures of the previous wave: when revision numbers jump, when verification marks are falsely high (spoofed), or when verification is stripped, R12 wrote `100%` of the genuine edits in each of those regimes, where R11-Bounded (jumps) or R11 (false-high marks, stripped verification) wrote none. On clean regimes it matches R11 to the last digit.
+- The gate fixes the metadata failures of the previous round: when revision numbers jump, when verification marks are falsely high (spoofed), or when verification is stripped, R12 wrote `100%` of the genuine edits in each of those regimes, where R11-Bounded (jumps) or R11 (false-high marks, stripped verification) wrote none. On clean regimes it matches R11 to the last digit.
+
+**R12b: preserving unchanged facts at `5x`** (`feat/w27-r12-5x-unchanged-preservation`). This targets the `5x` dip listed below. `PreservationSleep` reserves a floor of replay slots, in both the sleep phase and the online-training phase, for facts that have not been superseded, fills them from causal balanced-coverage queues, and keeps the teacher-KL anchor on both (`kl_weight = 2.0`, chosen on development seeds only). Held out on five fresh seeds, six regimes, four arms:
+- At `5x`, unchanged-fact recall is above R11 in `6 of 6` regimes (`+0.47` to `+5.00 pp`), so the dip is gone on point estimates. None of those contrasts survives Holm correction with five seeds (smallest family `p_holm = 0.42`), so this is a consistent direction, not a proven effect.
+- It misses the `<= 2.0%` obsolete-answer target at `10x`: the mean over the clean and spoofed regimes is `2.56%` (`2.81-3.75%` in three of the five), about the same as R12.
+- It writes nothing wrong: `0` wrong or stale writes in every row, and `100%` of genuine edits handled.
+- The trade-off: early (`5x`) unlearning is slower than R12 (for example `37.5%` vs `21.3%` obsolete in `contested-repeated-stale`), and `10x` revised recall in the stripped-key cohort is `10 pp` lower than R12.
 
 **What did not work or is not established.**
-- Recall of unchanged facts at `5x` exposure dipped by `5.9` to `14.4 pp` versus R11 in three regimes (none survive Holm with five seeds, but the direction is consistent). This misses a preregistered expectation and is the next target.
+- Recall of unchanged facts at `5x` exposure dipped by `5.9` to `14.4 pp` versus R11 in three regimes (none survive Holm with five seeds, but the direction is consistent). This missed a preregistered expectation; R12b above addresses it on point estimates only.
 - Counter-conditioning (`R12-Suppress`) never produced a Holm-significant gain.
 - With stripped keys, only the text-fallback writes are recovered; the unsigned cohort reached just `21-26%` revised recall.
 - The frozen report script had a bug that I could not fix in place; a wrapper added after the freeze is documented in the report. The freeze and all numbers come from the single frozen run.
 
 ## 6. Honest negatives & additional partner diagnostics
 
-**D#49: hard-span recurrence starvation** ([`d49-hard-span-starvation.md`](d49-hard-span-starvation.md)). I tested whether giving more weight to local recurrence starves a memory path (CMS-FFN and a self-modifying Titans memory, `gdn_cms` and `gdn_smt`) in a non-saturating regime (`gdn` at `62.4%` recall, between the `12.5%` chance floor and the ceiling). This was a low-power null: `0 of 14` Holm-corrected contrasts (7 recall, 7 live-minus-reset gap) survive, with Holm intervals extending 27 to 60 pp either side of the estimate, and every point estimate points opposite to starvation (more local recurrence did not hurt). A secondary finding from Wave 24, a span degradation of `gdn/0.5+SMT`, did not replicate. The dominant source of variance is whether a seed's optimization takes off at all.
+**D#49: hard-span recurrence starvation** ([`d49-hard-span-starvation.md`](d49-hard-span-starvation.md)). I tested whether giving more weight to local recurrence starves a memory path (CMS-FFN and a self-modifying Titans memory, `gdn_cms` and `gdn_smt`) in a non-saturating regime (`gdn` at `62.4%` recall, between the `12.5%` chance floor and the ceiling). This was a low-power null: `0 of 14` Holm-corrected contrasts (7 recall, 7 live-minus-reset gap) survive, with Holm intervals extending 27 to 60 pp either side of the estimate, and every point estimate points opposite to starvation (more local recurrence did not hurt). A secondary finding from W24, a span degradation of `gdn/0.5+SMT`, did not replicate. The dominant source of variance is whether a seed's optimization takes off at all.
 
 **I#15: KG-PPR memory routing** ([`kg-ppr-gdn-2hop-i15.md`](kg-ppr-gdn-2hop-i15.md)). A zero-initialized, affine-free LayerNorm residual gate for personalized-PageRank reinjection on `tmt0` and `gdn`, designed so that a closed gate is an exact no-op. The held-out family of 24 paired tests yields `0` Holm wins. 2-hop recall on never-trained chains stays near zero, and TMT0 prose BPB moves about `4.8` the wrong way (interval includes zero). The only nominally significant effect (revised facts on `gdn`) is simply the revised graph being visible to retrieval.
 
-**D#41: vectorized MoE for traces on Apple GPU** (standalone branch [`feat/mlx-moe-traces-coherence-v2`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/mlx-moe-traces-coherence-v2), not merged here). A sparse eight-expert, top-2 recurrent MoE with compiled gather-based expert matmuls reaches `105k tok/s` at batch 64 on Metal, versus `175-247k tok/s` for matched dense models, so the sparse path is slower at this size. At 128 updates, no variant produced a single AST-valid code completion (`0` exact, `0` AST), and BPB was worse than the dense matches. Three seeds, a small synthetic corpus, throughput measured while another job shared the machine, and the expert block uses truncated gradients rather than the exact eligibility-trace contract. I did not merge this branch because its history is not cleanly separable from unrelated work; the report is on that branch at `docs/mlx-moe-traces-coherence-v2.md`.
+**D#41 (earlier, separate topic): vectorized MoE for traces on Apple GPU** (standalone branch [`feat/mlx-moe-traces-coherence-v2`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/mlx-moe-traces-coherence-v2), not merged here). A sparse eight-expert, top-2 recurrent MoE with compiled gather-based expert matmuls reaches `105k tok/s` at batch 64 on Metal, versus `175-247k tok/s` for matched dense models, so the sparse path is slower at this size. At 128 updates, no variant produced a single AST-valid code completion (`0` exact, `0` AST), and BPB was worse than the dense matches. Three seeds, a small synthetic corpus, throughput measured while another job shared the machine, and the expert block uses truncated gradients rather than the exact eligibility-trace contract. I did not merge this branch because its history is not cleanly separable from unrelated work; the report is on that branch at `docs/mlx-moe-traces-coherence-v2.md`.
 
 **Other continual-learning branches** (standalone, not merged here): [`feat/sleep-consolidation-v2`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/sleep-consolidation-v2), [`feat/titans-episodic-meta`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/titans-episodic-meta), [`feat/titans-wake-to-sleep-transfer`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/titans-wake-to-sleep-transfer) and [`feat/integrated-cl-suite-v4-selective-lwf`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/integrated-cl-suite-v4-selective-lwf). They are earlier or parallel explorations and have not been brought up to the standards in this document, so treat their numbers as preliminary.
 
@@ -140,7 +160,7 @@ pip install -e '.[test]'          # macOS; on Linux/WSL use: bash scripts/instal
 pytest -q
 ```
 
-On the branch as published: `482 passed` (CPU MLX).
+On the branch as published: `544 passed` (CPU MLX).
 
 ### Key benchmarks
 
@@ -158,7 +178,7 @@ python scripts/run_complex_rtrl_i10.py --mode dev --arm complex_rtrl_2x2 --out r
 # I#48 / I#7: hybrid recurrent + sliding-window attention
 python -m tmt.runtime.i48_benchmark --mode dev --seeds 11 --output runs/i48_dev.json
 
-# Wave 26: memory-capped CL and four-domain eviction pressure
+# W26: memory-capped CL and four-domain eviction pressure
 python scripts/run_hybrid_swa_cl.py --mode dev --seeds 11 --workers 1 --output runs/w26_cl_dev.json
 python scripts/run_w26b_tight_budget_cl.py --mode dev --seeds 11 --workers 1 --output runs/w26b_dev.json
 
@@ -168,6 +188,11 @@ bash scripts/w26_run.sh dev runs/w26_beyond_window_dev.json   # edit the interpr
 # D#51: DiffusionBlocks, DiLoCo, K-scaling and H-Net workarounds
 python scripts/run_d51_benchmark.py --mode dev --seeds 11 --updates 8 --workers 1 --output runs/d51_dev.json
 python scripts/run_d51_k_scaling_hnet.py --mode dev --seeds 11 --out runs/d51_k_dev.json
+
+# D#41 weight tying, D#51 unequal blocks, R12b preservation
+python -m tmt.runtime.w27_weight_tying_benchmark --mode dev --seeds 11 --output runs/d41_tying_dev.json
+python scripts/run_d51_unequal_blocks_hnet.py --mode dev --seeds 11 --out runs/d51_unequal_dev.json
+python scripts/run_w27_r12_preservation.py dev-sweep --output-dir runs/r12b_dev --workers 3
 
 # D#49 and I#15
 python -m tmt.runtime.span_starvation run --mode dev --out runs/d49_dev --seeds 11 22 33 --workers 3
@@ -189,10 +214,10 @@ Every link below was checked against the fork's branch list.
 | Parallel sweep runtime (I#9) | [`feat/parallel-sweep-runtime`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/parallel-sweep-runtime) | yes |
 | `tmt1` gated trace block | [`feat/gated-trace-block`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/gated-trace-block) | yes |
 | Linux/WSL CUDA install and sweep scripts | [`feat/linux-cuda-install`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/linux-cuda-install) | yes |
-| `gdn` / `cms` blocks | [`feat/gdn-cms-block`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/gdn-cms-block) | yes (via the Wave 26 branch) |
-| I#48 / I#7 hybrid `CausalSWABlock` | [`feat/i48-hybrid-recall-headroom`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/i48-hybrid-recall-headroom) | yes (via the Wave 26 branch) |
-| Wave 26 SWA continual-learning consolidation | [`feat/w26-hybrid-swa-cl-consolidation`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w26-hybrid-swa-cl-consolidation) | yes (via the Wave 26B branch) |
-| Wave 26B four-domain eviction CL (includes the three above) | [`feat/w26-swa-cl-tight-budget-4domain`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w26-swa-cl-tight-budget-4domain) | yes |
+| `gdn` / `cms` blocks | [`feat/gdn-cms-block`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/gdn-cms-block) | yes (via the W26 branch) |
+| I#48 / I#7 hybrid `CausalSWABlock` | [`feat/i48-hybrid-recall-headroom`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/i48-hybrid-recall-headroom) | yes (via the W26 branch) |
+| W26 SWA continual-learning consolidation | [`feat/w26-hybrid-swa-cl-consolidation`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w26-hybrid-swa-cl-consolidation) | yes (via the W26B branch) |
+| W26B four-domain eviction CL (includes the three above) | [`feat/w26-swa-cl-tight-budget-4domain`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w26-swa-cl-tight-budget-4domain) | yes |
 | I#10 strictly-online 2x2 RTRL | [`feat/i10-complex-rtrl-traces`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/i10-complex-rtrl-traces) | yes |
 | I#10 x I#48 beyond-window synthesis | [`feat/w26-i10-i48-complex-swa-hybrid`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w26-i10-i48-complex-swa-hybrid) | yes |
 | D#51 DiffusionBlocks and int8 DiLoCo | [`feat/w26-d51-diffusion-blocks-recurrent`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w26-d51-diffusion-blocks-recurrent) | yes |
@@ -200,6 +225,9 @@ Every link below was checked against the fork's branch list.
 | D#49 hard-span starvation | [`feat/d49-hard-span-starvation`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/d49-hard-span-starvation) | yes |
 | I#15 KG-PPR memory routing | [`feat/kg-ppr-gdn-2hop-i15`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/kg-ppr-gdn-2hop-i15) | yes |
 | R8-R12 BPE suite, trust gate, unlearning | [`feat/bpe-unlearning-trust-gate`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/bpe-unlearning-trust-gate) | yes |
+| D#41 opt-in input/output weight tying and batched throughput | [`feat/w27-d41-weight-tying-batch`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w27-d41-weight-tying-batch) | Yes |
+| D#51 unequal `K = 3` block sizes and dual-resolution H-Net bridge | [`feat/w27-d51-unequal-blocks-hnet`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w27-d51-unequal-blocks-hnet) | Yes |
+| R12b `5x` unchanged-fact preservation | [`feat/w27-r12-5x-unchanged-preservation`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w27-r12-5x-unchanged-preservation) | Yes |
 | D#41 vectorized MoE for traces | [`feat/mlx-moe-traces-coherence-v2`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/mlx-moe-traces-coherence-v2) | no (standalone) |
 | Sleep consolidation v2 | [`feat/sleep-consolidation-v2`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/sleep-consolidation-v2) | no (standalone) |
 | Titans episodic meta-learning | [`feat/titans-episodic-meta`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/titans-episodic-meta) | no (standalone) |
