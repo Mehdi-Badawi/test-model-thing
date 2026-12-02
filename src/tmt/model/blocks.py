@@ -27,11 +27,7 @@ type Config = dict[str, ConfigValue]
 
 type BlockSchema = dict[str, tuple[tuple[int | None, ...], mx.Dtype]]
 
-def window_sizes(config: Config) -> tuple[int, int]:
-    sizes = config.get('batch_size', 1), config.get('seq_len', 1)
-    for name, size in zip(('batch_size', 'seq_len'), sizes):
-        validation.require(type(size) is int and size >= 1, f'{name} must be a positive integer')
-    return sizes
+window_sizes = validation.window_sizes
 
 def sum_sparse_rows(ids: Sequence[int], rows: mx.array) -> tuple[mx.array, mx.array]:
     """Group duplicate ids before scattering, in a fixed order on CPU and CUDA."""
@@ -251,8 +247,8 @@ class Loss:
 
 # implementations
 
-class TMT0Block(Block):
-    supports_windows = True
+class _DiagonalTraceBlock(Block):
+    _block_name: str
 
     def __init__(self, config: Config, aux: Config) -> None:
         super().__init__(config, aux)
@@ -271,8 +267,6 @@ class TMT0Block(Block):
         self._slots: dict[int | tuple[int, int], int] = {}
         self._pending: int | None = None
         self._pending_slots: dict[int | tuple[int, int], int] | None = None
-
-        self.freezeall()
 
         # modules
         self.norm = nn.LayerNorm(config['dim'])
@@ -299,6 +293,101 @@ class TMT0Block(Block):
 
     def features(self, x: mx.array) -> mx.array: return self.states
 
+    def _embedding_grads(
+        self, token: int, retention: mx.array, enc_derivative: mx.array, probegrad: mx.array
+    ) -> tuple[Fields, Fields]:
+        # Updating the sparse rows and emitting their gradients costs O(U * d)
+        # per step, where U is the number of unique tokens seen in the sequence.
+        decayed = self.embedrows * retention
+        # Autodiff already includes the current token's contribution.
+        enc_rows = probegrad * decayed
+
+        slot = self._slots.get(token)
+        if slot is None:
+            ids = mx.concatenate([self.embedids, mx.array([token], dtype = mx.int32)])
+            rows = mx.concatenate([decayed, enc_derivative[None, :]])
+        else:
+            ids = self.embedids
+            rows = decayed.at[slot].add(enc_derivative)
+
+        self._pending = token
+        return (
+            {'embedids': ids, 'embedrows': rows},
+            {'encoder_ids': self.embedids, 'encoder_rows': enc_rows}
+        )
+
+    def commit(self, states: Fields, traces: Fields) -> None:
+        super().commit(states, traces)
+
+        if traces:
+            if self._pending_slots is not None:
+                self._slots, self._pending_slots = self._pending_slots, None
+            token, self._pending = self._pending, None
+            if token is not None and token not in self._slots: self._slots[token] = len(self._slots)
+
+            validation.require(
+                len(self._slots) == self.embedids.shape[0] == self.embedrows.shape[0],
+                f'{self._block_name} embedding trace rows and token slots are out of sync'
+            )
+
+    def reset(self) -> None:
+        super().reset()
+        self._slots = {}
+        self._pending = None
+        self._pending_slots = None
+
+    def validate_runtime(self, fields: Fields) -> None:
+        batch_size = self.validate_snapshot(fields)
+        finite = {name: mx.isfinite(value).all() for name, value in fields.items()}
+        mx.eval(*finite.values())
+        for name, valid in finite.items():
+            validation.require(valid.item(), f'{self._block_name} runtime field {name!r} must be finite')
+
+        ids, rows = fields['embedids'], fields['embedrows']
+        validation.require(
+            ids.shape[0] == rows.shape[0], f'{self._block_name} embedding trace ids and rows differ in length'
+        )
+
+        values = ids.tolist()
+        if batch_size > 1:
+            values = [tuple(pair) for pair in values]
+            validation.require(
+                all(0 <= lane < batch_size for lane, _ in values), f'{self._block_name} embedding trace lane outside batch'
+            )
+        validation.require(len(set(values)) == len(values), f'{self._block_name} embedding trace ids are not unique')
+        tokens = (token for _, token in values) if batch_size > 1 else values
+        validation.require(
+            all(0 <= token < self.aux['vocab'] for token in tokens),
+            f'{self._block_name} embedding trace id outside vocabulary'
+        )
+
+    def restore(self, fields: Fields) -> None:
+        self.validate_runtime(fields)
+
+        super().restore(fields)
+
+        values = self.embedids.tolist()
+        if self._batch_size > 1: values = [tuple(pair) for pair in values]
+        self._slots = {value: index for index, value in enumerate(values)}
+        self._pending = None
+        self._pending_slots = None
+
+    def checkpoint_fields(self) -> Fields:
+        fields = super().checkpoint_fields()
+        if self._batch_size > 1:
+            indices = mx.array([index for (lane, _), index in self._slots.items() if lane == 0], dtype = mx.int32)
+            fields['embedids'] = self.embedids[indices, 1]
+            fields['embedrows'] = self.embedrows[indices]
+        return fields
+
+class TMT0Block(_DiagonalTraceBlock):
+    _block_name = 'tmt0'
+    supports_windows = True
+
+    def __init__(self, config: Config, aux: Config) -> None:
+        super().__init__(config, aux)
+        self.freezeall()
+
     def __call__(self, inputs: Fields, probe: mx.array) -> FwdOutput:
         decay = mx.sigmoid(self.decay)
         state = (decay * self.states) + inputs['enc'] + probe
@@ -307,29 +396,15 @@ class TMT0Block(Block):
         return pred, {'states': state}, {'decay': decay}
 
     def grads(self, output: FwdOutput, grads: GradTree, probegrad: mx.array) -> BwdOutput:
-        token = int(output[0].item())   # output[0] is the input token array built from a Python int: no GPU wait
+        token = int(output[0].item())
         decay = output[2]['decay']
-
-        decayed = self.embedrows * decay
-        enc_rows = probegrad * decayed
-
-        slot = self._slots.get(token)
-        if slot is None:
-            ids = mx.concatenate([self.embedids, mx.array([token], dtype = mx.int32)])
-            rows = mx.concatenate([decayed, mx.ones((1, decayed.shape[1]), dtype = decayed.dtype)])
-        else:
-            ids = self.embedids
-            rows = decayed.at[slot].add(1.0)
+        traces, encoder = self._embedding_grads(token, decay, mx.ones_like(decay), probegrad)
 
         decaytrace = (decay * self.decaytrace) + (decay * (1.0 - decay) * self.states)
         grads['decay'] = probegrad * decaytrace
+        traces['decaytrace'] = decaytrace
 
-        self._pending = token
-        return (
-            grads,
-            {'decaytrace': decaytrace, 'embedids': ids, 'embedrows': rows},
-            {'encoder_ids': self.embedids, 'encoder_rows': enc_rows}
-        )
+        return grads, traces, encoder
 
     def forward_window(self, inputs: Fields, probe: mx.array, window: Window) -> FwdOutput:
         decay = mx.sigmoid(self.decay)
@@ -398,63 +473,56 @@ class TMT0Block(Block):
             {'encoder_ids': encoder_ids, 'encoder_rows': encoder_rows}
         )
 
-    def commit(self, states: Fields, traces: Fields) -> None:
-        super().commit(states, traces)
-
-        if traces:
-            if self._pending_slots is not None:
-                self._slots, self._pending_slots = self._pending_slots, None
-            token, self._pending = self._pending, None
-            if token is not None and token not in self._slots: self._slots[token] = len(self._slots)
-
-            validation.require(
-                len(self._slots) == self.embedids.shape[0] == self.embedrows.shape[0],
-                'tmt0 embedding trace rows and token slots are out of sync'
-            )
-
-    def reset(self) -> None:
-        super().reset()
-        self._slots = {}
-        self._pending = None
-        self._pending_slots = None
-
-    def validate_runtime(self, fields: Fields) -> None:
-        batch_size = self.validate_snapshot(fields)
-        ids, rows = fields['embedids'], fields['embedrows']
-        validation.require(ids.shape[0] == rows.shape[0], 'tmt0 embedding trace ids and rows differ in length')
-
-        values = ids.tolist()
-        if batch_size > 1:
-            values = [tuple(pair) for pair in values]
-            validation.require(all(0 <= lane < batch_size for lane, _ in values), 'tmt0 embedding trace lane outside batch')
-        validation.require(len(set(values)) == len(values), 'tmt0 embedding trace ids are not unique')
-        tokens = (token for _, token in values) if batch_size > 1 else values
-        validation.require(all(0 <= token < self.aux['vocab'] for token in tokens), 'tmt0 embedding trace id outside vocabulary')
-
-    def restore(self, fields: Fields) -> None:
-        self.validate_runtime(fields)
-
-        super().restore(fields)
-
-        values = self.embedids.tolist()
-        if self._batch_size > 1: values = [tuple(pair) for pair in values]
-        self._slots = {value: index for index, value in enumerate(values)}
-        self._pending = None
-        self._pending_slots = None
-
-    def checkpoint_fields(self) -> Fields:
-        fields = super().checkpoint_fields()
-        if self._batch_size > 1:
-            indices = mx.array([index for (lane, _), index in self._slots.items() if lane == 0], dtype = mx.int32)
-            fields['embedids'] = self.embedids[indices, 1]
-            fields['embedrows'] = self.embedrows[indices]
-        return fields
-
     def dense_embedtrace(self) -> mx.array:
         if self._batch_size > 1:
             shape = (self._batch_size, self.aux['vocab'], self.embedrows.shape[1])
             return mx.zeros(shape).at[self.embedids[:, 0], self.embedids[:, 1]].add(self.embedrows)
         return mx.zeros((self.aux['vocab'], self.embedrows.shape[1])).at[self.embedids].add(self.embedrows)
+
+class TMT1Block(_DiagonalTraceBlock):
+    _block_name = 'tmt1'
+
+    # Each gate parameter has one eligibility value per state coordinate.
+    _gate_params = ('decay', 'retention_weight', 'write_bias', 'write_weight')
+    _gate_traces = ('decaytrace', 'retention_weight_trace', 'write_bias_trace', 'write_weight_trace')
+
+    def __init__(self, config: Config, aux: Config) -> None:
+        super().__init__(config, aux)
+        self.retention_weight = mx.full((config['dim'],), 0.5)
+        self.write_bias = mx.zeros_like(self.decay)
+        self.write_weight = mx.full((config['dim'],), 0.5)
+        for field in self._gate_traces[1:]:
+            setattr(self, field, mx.zeros_like(self.decaytrace))
+        self.freezeall()
+
+    @property
+    def tracefields(self) -> FieldNames: return self._gate_traces + self.dynamicfields
+
+    def __call__(self, inputs: Fields, probe: mx.array) -> FwdOutput:
+        # Gating on the shared encoder input keeps the recurrence diagonal even in a stack.
+        enc = inputs['enc']
+        retention = mx.sigmoid(self.decay + self.retention_weight * enc)
+        write = mx.sigmoid(self.write_bias + self.write_weight * enc)
+        state = retention * self.states + write * enc + probe
+        pred = inputs['x'] + self.silu(self.weights(self.norm(state)))
+
+        return pred, {'states': state}, {'enc': enc, 'retention': retention, 'write': write}
+
+    def grads(self, output: FwdOutput, grads: GradTree, probegrad: mx.array) -> BwdOutput:
+        token = int(output[0].item())
+        enc, retention, write = (output[2][name] for name in ('enc', 'retention', 'write'))
+        retention_derivative = retention * (1.0 - retention) * self.states
+        write_derivative = write * (1.0 - write) * enc
+        enc_derivative = write + retention_derivative * self.retention_weight + write_derivative * self.write_weight
+        traces, encoder = self._embedding_grads(token, retention, enc_derivative, probegrad)
+
+        local_derivatives = (retention_derivative, retention_derivative * enc, write_derivative, write_derivative * enc)
+        for param, field, local in zip(self._gate_params, self._gate_traces, local_derivatives):
+            carried = retention * getattr(self, field)
+            grads[param] = grads[param] + probegrad * carried
+            traces[field] = carried + local
+
+        return grads, traces, encoder
 
 class CEOnlyLoss(Loss):
     nll = 'ce'
@@ -505,7 +573,8 @@ class TMT0Loss(Loss):
 # register
 
 BLOCKS: dict[str, Any] = {
-    'tmt0': TMT0Block
+    'tmt0': TMT0Block,
+    'tmt1': TMT1Block
 }
 
 LOSSES: dict[str, Any] = {

@@ -391,7 +391,9 @@ class TrainingRun:
                 offsets[lane] = end
 
             if not any(current): break
-            metrics = model.WindowMetrics()
+            from tmt.model.model import WindowMetrics
+
+            metrics = WindowMetrics()
             loss, _ = self.model.train_window(current, target, metrics, reset = reset)
             scored_bytes = sum(len(tokenizer.decode(token)) for lane in target for token in lane if token != 256)
             self.record_update(loss, metrics.components, metrics.nll_sum, scored_bytes if self.model.loss.nll else 0)

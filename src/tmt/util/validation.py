@@ -17,6 +17,13 @@ class ValidationError(Exception): pass
 def require(cond: Any, msg: str) -> None:
     if not cond: raise ValidationError(msg)
 
+def window_sizes(config: Mapping[str, Any]) -> tuple[int, int]:
+    """Return (batch_size, seq_len) from a model config; kept free of mlx imports so sweep parents can use it."""
+    sizes = config.get('batch_size', 1), config.get('seq_len', 1)
+    for name, size in zip(('batch_size', 'seq_len'), sizes):
+        require(type(size) is int and size >= 1, f'{name} must be a positive integer')
+    return sizes
+
 def convert(tp) -> type | UnionType | tuple:
     while isinstance(tp, (TypeAliasType, NewType)):
         tp = tp.__value__ if isinstance(tp, TypeAliasType) else tp.__supertype__

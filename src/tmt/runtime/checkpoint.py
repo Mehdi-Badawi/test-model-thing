@@ -68,8 +68,8 @@ CONFIG_VERSION = 2
 # config handling
 
 def validate_config(config: blocks.Config, *, check_registry: bool = True) -> None:
-    validation.instance(config, blocks.Config, 'model config')
-    blocks.window_sizes(config)
+    validation.instance(config, dict, 'model config')
+    validation.window_sizes(config)
 
     for key, value in config.items():
         validation.require(
@@ -171,7 +171,7 @@ def window_config(config: blocks.Config, batch_size: int | None, seq_len: int | 
     resolved = dict(config)
     for name, size in (('batch_size', batch_size), ('seq_len', seq_len)):
         if size is not None: resolved[name] = size
-    blocks.window_sizes(resolved)
+    validation.window_sizes(resolved)
     for name in ('batch_size', 'seq_len'):
         if resolved.get(name) == 1: resolved.pop(name)
     return resolved
