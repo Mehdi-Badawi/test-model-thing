@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from tmt.ops.salience import salience_attention, salience_step
+
 import math
 from typing import Any, Literal
 
@@ -218,9 +220,11 @@ class GenericMLXBackend:
     """Pure portable MLX reference backend (CPU/Metal/CUDA)."""
 
     name: str = 'generic_mlx'
+    salience_kv_step = staticmethod(salience_step)
+    salience_kv_attention = staticmethod(salience_attention)
 
     def supports(self, op_name: str, **meta: Any) -> bool:
-        return op_name in ('trace_scan', 'causal_swa_attention', 'batched_lm_head')
+        return op_name in ('trace_scan', 'causal_swa_attention', 'batched_lm_head', 'salience_kv_step', 'salience_kv_attention')
 
     def trace_scan(
         self,

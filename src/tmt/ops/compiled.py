@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 from collections import OrderedDict
+from functools import partial
 from typing import Any, Callable, Literal
 
 import mlx.core as mx
@@ -9,6 +10,7 @@ import mlx.core as mx
 import tmt.util.validation as validation
 from tmt.ops.generic import GENERIC_MLX_BACKEND
 from tmt.ops.protocol import UnsupportedOpError, probe_device
+from tmt.ops.salience import SalienceStep, salience_attention, salience_step
 
 _FLOAT_DTYPES = (mx.float32, mx.float16, mx.bfloat16)
 
@@ -50,6 +52,7 @@ class CompiledChunkedBackend:
         self._gdn_kernels: OrderedDict[int, Callable[..., Any]] = OrderedDict()
         self._swa_whole_kernels: OrderedDict[tuple[int, int, int], Callable[..., Any]] = OrderedDict()
         self._swa_chunk_kernels: OrderedDict[tuple[int, int, int, int, int], Callable[..., Any]] = OrderedDict()
+        self._salience_kernels: OrderedDict[tuple, Callable[..., Any]] = OrderedDict()
         self._lm_bias_kernel: Callable[..., Any] | None = None
         self._lm_nobias_kernel: Callable[..., Any] | None = None
 
@@ -83,6 +86,7 @@ class CompiledChunkedBackend:
         self._gdn_kernels.clear()
         self._swa_whole_kernels.clear()
         self._swa_chunk_kernels.clear()
+        self._salience_kernels.clear()
         self._lm_bias_kernel = None
         self._lm_nobias_kernel = None
 
@@ -100,6 +104,9 @@ class CompiledChunkedBackend:
         dtype = meta.get('dtype')
         if dtype is not None and dtype not in _FLOAT_DTYPES:
             return False
+
+        if op_name in ('salience_kv_step', 'salience_kv_attention'):
+            return True
 
         if op_name == 'trace_scan':
             mode = meta.get('mode', 'tmt0')
@@ -131,6 +138,25 @@ class CompiledChunkedBackend:
         return False
 
     # --- Compiled kernel builders ---
+
+    def salience_kv_step(
+        self, spec: SalienceStep, x: mx.array, probe: mx.array, state: tuple, params: tuple, projected: tuple | None,
+    ) -> tuple:
+        key = ('step', spec, x.shape, x.dtype, None if projected is None else bool(projected))
+        fn = self._cache_lookup(self._salience_kernels, key)
+        if fn is None:
+            fn = self._cache_store(self._salience_kernels, key, mx.compile(partial(salience_step, spec)))
+        return fn(x, probe, state, params, projected)
+
+    def salience_kv_attention(self, q: mx.array, *args: mx.array) -> mx.array:
+        key = ('attention', tuple((a.shape, a.dtype) for a in (q, *args)))
+        fn = self._cache_lookup(self._salience_kernels, key)
+        if fn is None:
+            def attention(query, *operands):
+                return salience_attention(query, *operands)
+
+            fn = self._cache_store(self._salience_kernels, key, mx.compile(attention))
+        return fn(q, *args)
 
     def _get_tmt0_kernel(self, chunk_len: int, dtype: Any) -> Callable[..., Any]:
         key = (chunk_len, dtype)

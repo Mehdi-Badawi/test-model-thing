@@ -38,6 +38,7 @@ def forward_batched_logits_direct(model: Model, token_ids: mx.array) -> mx.array
     from tmt.model.blocks import TMT0Block
     from tmt.model.hybrid import CausalSWABlock
     from tmt.model.modern_blocks import ContinuumMemoryBlock, GatedDeltaNetBlock
+    from tmt.model.salience_kv import SalienceKVSWABlock, batched_forward
 
     bsz, seq_len = int(token_ids.shape[0]), int(token_ids.shape[1])
     enc = model.encoder.embed(token_ids)
@@ -95,6 +96,9 @@ def forward_batched_logits_direct(model: Model, token_ids: mx.array) -> mx.array
             pred = x + readout
             x = pred + block.silu(block.ffn(block.ffn_norm(pred)))
 
+        elif isinstance(block, SalienceKVSWABlock):
+            x = batched_forward(block, x)
+
         elif isinstance(block, CausalSWABlock):
             w = block.window_size
             heads = block.num_heads
@@ -143,6 +147,7 @@ def forward_batched_logits_ops(
     from tmt.model.blocks import TMT0Block
     from tmt.model.hybrid import CausalSWABlock
     from tmt.model.modern_blocks import ContinuumMemoryBlock, GatedDeltaNetBlock
+    from tmt.model.salience_kv import SalienceKVSWABlock, batched_forward
 
     bsz, seq_len = int(token_ids.shape[0]), int(token_ids.shape[1])
     enc = model.encoder.embed(token_ids)
@@ -201,6 +206,10 @@ def forward_batched_logits_ops(
             )
             pred = x + readout
             x = pred + block.silu(block.ffn(block.ffn_norm(pred)))
+
+        elif isinstance(block, SalienceKVSWABlock):
+            use_dispatch = block.fixed_backend is not None or getattr(selected, 'name', selected) == 'compiled_chunked'
+            x = batched_forward(block, x, backend=selected if use_dispatch else None)
 
         elif isinstance(block, CausalSWABlock):
             w = block.window_size
