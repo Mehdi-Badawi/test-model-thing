@@ -309,3 +309,9 @@ if _loading is None or hasattr(_loading, 'GatedDeltaNetBlock'):
 
     BLOCKS['gdn'] = GatedDeltaNetBlock
     BLOCKS['cms'] = ContinuumMemoryBlock
+
+_loading_hybrid = _sys.modules.get('tmt.model.hybrid')
+if _loading_hybrid is None or hasattr(_loading_hybrid, 'CausalSWABlock'):
+    from tmt.model.hybrid import CausalSWABlock
+
+    BLOCKS['swa'] = CausalSWABlock

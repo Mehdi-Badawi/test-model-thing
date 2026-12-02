@@ -73,12 +73,24 @@ class Model(nn.Module):
         validation.key_exists(config['block'], blocks.BLOCKS)
         validation.key_exists(config['loss'], blocks.LOSSES)
 
+        if 'block_stack' in config:
+            raw_stack = config['block_stack']
+            validation.instance(raw_stack, tuple, 'config key \'block_stack\'')
+            validation.require(
+                len(raw_stack) == config['layers'],
+                f'block_stack length ({len(raw_stack)}) must match layers ({config["layers"]})'
+            )
+            for name in raw_stack: validation.key_exists(name, blocks.BLOCKS)
+            stack = raw_stack
+        else:
+            stack = tuple(config['block'] for _ in range(config['layers']))
+
         self.encoder = Encoder(config, self.aux)
         self.decoder = Decoder(config, self.aux)
 
         self.optimizer = Optimizer(config, self.aux)
 
-        self.blocks: list[blocks.Block] = [blocks.BLOCKS[config['block']](config, self.aux) for _ in range(config['layers'])]
+        self.blocks: list[blocks.Block] = [blocks.BLOCKS[name](config, self.aux) for name in stack]
         self.loss: blocks.Loss = blocks.LOSSES[config['loss']](config, self.aux)
 
         for block in self.blocks:
