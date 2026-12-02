@@ -68,7 +68,51 @@ python3 -m tmt
 ```
 
 ### TMT module (Linux/WSL)
-Instructions WIP. Main difference is that the installation of MLX is slightly more complicated, especially for CUDA.
+
+First clone the repo via git. Python 3.12 to 3.14 are supported.
+
+#### Quick install (recommended)
+
+Run the Linux/WSL installer script, which auto-detects `nvidia-smi` (or accepts `--cuda` / `--cpu`), handles WSL2 `TMPDIR` limits, stages CUDA headers if needed, installs `.[test]`, and runs a smoke check:
+
+```bash
+bash scripts/install_linux.sh --auto
+source .venv/bin/activate
+tmt --version
+```
+
+You can also force a specific backend:
+```bash
+bash scripts/install_linux.sh --cuda   # NVIDIA CUDA 12
+bash scripts/install_linux.sh --cpu    # CPU-only
+```
+
+#### Manual install & Linux/WSL notes
+
+1. **WSL2 `TMPDIR` space limit:** On WSL2, `/tmp` is often a small `tmpfs` (~1.5 GB), which can fail `pip install mlx[cuda12]` with `No space left on device`. Point `TMPDIR` to a disk-backed directory first:
+   ```bash
+   export TMPDIR=/var/tmp/tmt-pip-tmp
+   mkdir -p "$TMPDIR"
+   ```
+2. **Do not install bare `mlx` on Linux:** Bare `pip install mlx` omits `libmlx.so` on Linux (`ImportError: libmlx.so: cannot open shared object file`). Always install `mlx[cuda12]` (or `mlx[cpu]`):
+   ```bash
+   python3 -m venv .venv
+   source .venv/bin/activate
+   pip install --upgrade pip setuptools wheel
+
+   # For CUDA 12:
+   pip install "mlx[cuda12]"
+   # Or for CPU-only:
+   # pip install "mlx[cpu]"
+
+   pip install -e ".[test]"
+   ```
+3. **`CUDA_HOME` headers for NVRTC:** `mlx[cuda12]` does not bundle CUDA headers (`cuda_runtime.h`, `cuda_fp16.h`), so NVRTC kernel compilation requires `CUDA_HOME` (or `CUDA_PATH`) pointing to a directory containing `include/cuda_runtime.h` and `include/cuda_fp16.h`. If you do not have a system CUDA toolkit installed (e.g. `/usr/local/cuda`), `scripts/install_linux.sh --cuda` installs `nvidia-cuda-runtime-cu12` and `nvidia-cuda-cccl-cu12`, stages their `include/` headers into `.venv/cuda_home/include`, and exports `CUDA_HOME` in `.venv/bin/activate`.
+
+For multi-seed sweeps on Linux/WSL, you can use the portable helper script:
+```bash
+bash scripts/run_sweep_linux.sh --grid grid.json --config model.json --seeds 325,326 --output runs/sweep
+```
 
 ### Workspace initialiation
 
