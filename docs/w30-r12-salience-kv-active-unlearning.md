@@ -1,20 +1,24 @@
 # Wave 30 results for trust-gated salience KV supersession
 
-Trust-gated eviction removed 39 obsolete KV slots across six of 15 intervention trajectories. It did not improve revised recall at 5x under repeated stale arrivals. The eviction arm reached 25.0% revised recall, matching the KV R12b control. Obsolete recall was 12.5% with eviction and 10.0% with KV R12b, a paired difference of +2.50 percentage points (95% Paired CI [−4.44, +9.44], `p_holm = 0.8713`). The slot operation worked when the obsolete fact was resident. Nine intervention trajectories had no resident slot to evict.
+The committed table records 39 obsolete KV slot evictions, with 13 in each of the three regimes at the cumulative 10x cadence. Trust-gated eviction did not improve revised recall at 5x under repeated stale arrivals. The eviction arm reached 25.0% revised recall, matching the KV R12b control. Obsolete recall was 12.5% with eviction and 10.0% with KV R12b, a paired difference of +2.50 percentage points (95% Paired CI [−4.44, +9.44], `p_holm = 0.8713`). The untracked Host R `runs/` log shows that 6 of 15 intervention trajectories had an eviction and 9 of 15 had no resident slot to evict. The committed table aggregates across seeds, so the trajectory split requires the log. The null result for revised recall applies to this low-baseline KV setting.
 
 ## Recall and filtering
 
-- At repeated-stale 5x, all three KV arms reached 25.0% revised recall. Both TMT0 arms reached 57.5%. KV R12b's lower obsolete rate than KV R12 (10.0% versus 15.0%) came with unchanged recall of 30.0% versus 38.75%. Lower obsolete recall alone gives an incomplete account of unlearning when revised and unchanged recall are also low.
+- At repeated-stale 5x, all three KV arms reached 25.0% revised recall. Both TMT0 arms reached 57.5%. KV R12b's lower obsolete rate than KV R12 (10.0% versus 15.0%) came with unchanged-panel recall of 30.0% versus 38.75%. Lower obsolete recall alone gives an incomplete account of unlearning when revised and unchanged recall are also low.
 - At repeated-stale 10x, eviction versus KV R12b changed revised recall from 42.5% to 40.0% and obsolete recall from 2.5% to 5.0%. Unchanged recall was 43.75% in both arms. TMT0 R12b reached 92.5% revised and 100% unchanged recall. The arithmetic IFR at 10x was 0.794 for eviction, 0.787 for KV R12b and 0.767 for TMT0 R12b. IFR measures retention and chatter uptake relative to each backbone's own focus checkpoint.
 - None of the four confirmatory tests met the 0.05 Holm threshold. The lower end of P3's 95% Paired CI for unchanged recall crossed the −2 pp non-inferiority margin. All 22 exploratory adjusted p-values were 1. The five paired seeds and eight revised probes per seed limit the precision of these estimates.
 
 ## Protocol and audits
 
-The [preregistration](w30-r12-salience-kv-active-unlearning-prereg.md) froze the compact 24-fact corpus, width-48 backbones, five arms, three regimes and cumulative 5x/10x scoring. The reduced corpus and model width qualified the timing target on dev seeds. These decisions also make the result specific to this experiment. Wave 29 used a larger corpus and a different backbone.
+The [preregistration](w30-r12-salience-kv-active-unlearning-prereg.md) froze the compact 24-fact corpus, width-48 backbones, five arms, three regimes and cumulative 5x/10x scoring. The reduced corpus and model width qualified the timing target on dev seeds. Across the width-48, 24-fact matrix, the `salience_kv` arms trailed `tmt0` by a wide margin. Under repeated stale arrivals, revised recall was 25.0% versus 57.5% at 5x and 40.0–47.5% versus 92.5–95.0% at 10x. Across regimes, unchanged-panel recall was about 29–50% for KV, and most `tmt0` rows were in the 87–100% range. The experiment did not test the cause of the gap, including whether it came from the roughly 16-slot bank, 4-dimensional heads, or other capacity limits at width 48. Wave 29 used a larger corpus and a different backbone.
 
 Host R WSL1 `Ubuntu` executed the held-out matrix once with `--workers 4` at `nice -n 10`, behind `runs/held_out_w30_r12_salience_kv.lock`. The five held-out seeds were `(28501, 28512, 28523, 28534, 28545)`. The 75 trajectories produced 150 cadence observations in 11m 05s, below the 25-minute target. The dev projection was 20m 32s. The full pre-freeze `pytest -q` passed 723 tests in 1,814.40 s.
 
 Both cadences had zero wrong or stale pooled writes in every trajectory. At 10x, all 7,100 genuine arrival slots across the matrix were selected for wake or recent replay. All trajectories used the same paid-token budget within each cadence, split evenly between wake and sleep. The peak preservation sidecar was 222 B, including 128 B for the KV tags, against the 1,024 B cap. Parameter counts differed by 1.873%. Causality and partition-label permutation deltas were exactly 0.0.
+
+## Post-Audit Disclosure Note
+
+The binary diff against freeze `9f56206b` is 0 B across `src/`, `test/`, `scripts/`, and the [preregistration](w30-r12-salience-kv-active-unlearning-prereg.md).
 
 ## Held-out tables
 
