@@ -207,6 +207,16 @@ def estimate_stack_params(config: Config, vocab: int = 257) -> int:
         elif mode == 'grad_decoupled':
             rank = int(config.get('tied_head_rank', 0))
             head = vocab + 2 * dim * rank
+        elif mode == 'partial_vocab':
+            validation.require(
+                'untied_vocab_prefix' in config,
+                "tied_head_mode 'partial_vocab' requires config key 'untied_vocab_prefix'",
+            )
+            prefix_k = int(config['untied_vocab_prefix'])
+            rank = int(config.get('tied_head_rank', 0))
+            # Untied prefix output rows plus an optional residual adapter.
+            # The shared tail is the embedding slice and is not added again.
+            head = prefix_k * dim + 2 * dim * rank
         else:
             raise validation.ValidationError(f'unknown tied_head_mode {mode!r}')
         enc_dec = vocab * dim + head

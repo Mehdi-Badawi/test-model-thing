@@ -14,7 +14,9 @@ from typing import Any
 
 type ModelInputs = tuple[int, int, bool]
 
-TIED_HEAD_MODES: tuple[str, ...] = ('plain', 'rmsnorm_scale', 'lowrank_proj', 'grad_decoupled')
+TIED_HEAD_MODES: tuple[str, ...] = (
+    'plain', 'rmsnorm_scale', 'lowrank_proj', 'grad_decoupled', 'partial_vocab',
+)
 
 class Encoder(nn.Module):
     def __init__(self, config: blocks.Config, aux: blocks.Config) -> None:
@@ -59,6 +61,25 @@ class Decoder(nn.Module):
                     self._init_residual_factors(dim, rank, init_scale)
                 self.bias = mx.zeros((vocab,))
                 self.decode = self._tied_grad_decoupled_decode
+            elif mode == 'partial_vocab':
+                # Prefix rows [0, K) are a dedicated output matrix. Tail rows [K, V) stay shared
+                # with the embedding. Optional alpha scales only the tail's LM-head backward.
+                k = int(config['untied_vocab_prefix'])
+                validation.require(
+                    1 <= k < vocab,
+                    f'untied_vocab_prefix ({k}) must satisfy 1 <= K < vocab ({vocab})',
+                )
+                self.untied_k = k
+                self.grad_alpha = float(config['tied_head_alpha']) if 'tied_head_alpha' in config else 1.0
+                rank = int(config.get('tied_head_rank', 0))
+                self.adapter_rank = rank
+                if rank > 0:
+                    init_scale = float(config.get('tied_head_init_scale', 0.05))
+                    self._init_residual_factors(dim, rank, init_scale)
+                cloned = mx.stop_gradient(tied_embed.weight[:k])
+                mx.eval(cloned)
+                self.untied_prefix = cloned + mx.zeros(cloned.shape, dtype = cloned.dtype)
+                self.decode = self._tied_partial_vocab_decode
             else:
                 raise validation.ValidationError(f'unknown tied_head_mode {mode!r}')
         else:
@@ -104,6 +125,25 @@ class Decoder(nn.Module):
     def _tied_grad_decoupled_decode(self, x: mx.array) -> mx.array:
         hidden = self._residual_hidden(x) if int(self.adapter_rank) > 0 else x
         return mx.matmul(hidden, self._grad_decoupled_weight().T) + self.bias
+
+    def _scale_tail_backward(self, tail: mx.array) -> mx.array:
+        alpha = float(self.grad_alpha)
+        # Forward value is exactly `tail` for every alpha. Backward into the shared
+        # tail rows is scaled by alpha; (1 - alpha) is detached.
+        if alpha == 1.0:
+            return tail
+        if alpha == 0.0:
+            return mx.stop_gradient(tail)
+        return alpha * tail + (1.0 - alpha) * mx.stop_gradient(tail)
+
+    def _tied_partial_vocab_decode(self, x: mx.array) -> mx.array:
+        assert self._tied is not None
+        hidden = self._residual_hidden(x) if int(self.adapter_rank) > 0 else x
+        k = int(self.untied_k)
+        tail = self._scale_tail_backward(self._tied[0].weight[k:])
+        prefix_logits = mx.matmul(hidden, self.untied_prefix.T)
+        tail_logits = mx.matmul(hidden, tail.T)
+        return mx.concatenate([prefix_logits, tail_logits], axis = -1)
 
     def __call__(self, x: mx.array) -> tuple[mx.array, mx.array]:
         logits = self.decode(x)
@@ -218,6 +258,21 @@ class Model(nn.Module):
             validation.require(
                 'tied_head_alpha' in config,
                 "tied_head_mode 'grad_decoupled' requires config key 'tied_head_alpha'"
+            )
+
+        if 'untied_vocab_prefix' in config:
+            prefix_k = config['untied_vocab_prefix']
+            validation.instance(prefix_k, int, "config key 'untied_vocab_prefix'")
+            validation.require(not isinstance(prefix_k, bool), "config key 'untied_vocab_prefix' cannot be boolean")
+            validation.positive(prefix_k, "config key 'untied_vocab_prefix'")
+            validation.require(
+                self.tied_head_mode == 'partial_vocab',
+                "config key 'untied_vocab_prefix' requires tied_head_mode='partial_vocab'",
+            )
+        if self.tied_head_mode == 'partial_vocab':
+            validation.require(
+                'untied_vocab_prefix' in config,
+                "tied_head_mode 'partial_vocab' requires config key 'untied_vocab_prefix'",
             )
 
         self.tokenizer = tokenizers.Tokenizer() if merges is None else tokenizers.BPE(merges)
