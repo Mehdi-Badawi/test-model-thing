@@ -1,6 +1,6 @@
 # Upstream TMT GitHub Discussions & Partner Ideas Log (`jrz97619761/test-model-thing`)
 
-> **Last Checked:** `2026-12-02T20:42Z` (`2026-12-02 14:42 CST`) via strictly read-only GitHub GraphQL query on `jrz97619761/test-model-thing` (`DISCUSSIONS=8`, `OPEN_ISSUES=18`, `OPEN_PRS=2`; **`0` new external replies, issues, or PR changes since Wake #67 (`19:57Z`)**; latest external reply remains `ProfessionalBeginner` `15:21:11Z` on `D#47`).
+> **Last Checked:** `2026-12-02T21:27Z` (`2026-12-02 15:27 CST`) via strictly read-only GitHub GraphQL query on `jrz97619761/test-model-thing` (`DISCUSSIONS=8`, `OPEN_ISSUES=18`, `OPEN_PRS=2`; **`0` new external replies, issues, or PR changes since Wake #68 (`20:42Z`)**; latest external reply remains `ProfessionalBeginner` `15:21:11Z` on `D#47`).
 > **Policy:** **Strictly Read-Only Monitoring (Restored for Future Wakes).** Never post comments, open discussions, open PRs, or push to `upstream` (`jrz97619761/test-model-thing`) without explicit owner approval (the `2026-12-02T15:38:41Z–44Z` updates on `D#45`, `D#51`, and `D#41` were explicitly authorized by Mehdi). All continual-learning and architecture work we developed is unrestricted TMT work and is actively directed to test and advance our partners' ideas across the swarm.
 
 ---
@@ -76,6 +76,6 @@
 
 ---
 
-## Upstream Open PRs & Relevant Issues Context (`2026-12-02T20:42Z`)
+## Upstream Open PRs & Relevant Issues Context (`2026-12-02T21:27Z`)
 - **Open PRs:** `PR#44` (`reyvvon`: *Test cleanup*, `test-cleanup -> experiments`, updated `2026-12-02T14:05:09Z`, `comments=10`; `0` code PRs opened by us so nothing collides with `PR#44`, and we remain **strictly read-only**), `PR#39` (`jrz97619761`: *Code cleanup before final merge*, `experiments -> main`, `2026-11-30`).
 - **Highlighted Open Issues & Showcase Alignment:** `I#53` (*Reach out for GPUs*), `I#48` (*Hybrid recurrent-attention* — **PR Drafts `#101`, `#103`, `#105`, `#107`, `#112`, `#114`, `#116`, `#117`** + `R-SHOWCASE-REFRESH-W29` `35c8e37e` [`713 passed`] + Wave 29 `R-W29-CLAUDE-R12-HYBRID-SWA-ACTIVE-UNLEARNING` [`dfa4ea3e` -> VPS Codex audit active] + Wave 30 `D52-OVERLOAD`, `SALIENCE-KV-CL`, `COMPILED-SALIENCE-KV-BACKEND`, `D51-D52-PIPELINE-RECALL`, & `R12-SALIENCE-KV-EVICT` active), `I#15` (*KG* — **PR Draft `#98`**), `I#10` (*structured eligibility traces & bounded associative memory* — **PR Drafts `#100`, `#105`, `#112`, `#116`** + Wave 30 active), `I#9` (*Parallel training* — PR Draft `#3`), `I#8` (*Collaborative p2p* — **PR Drafts `#104`, `#106`, `#110`, `#111`, `#113`, `#115`** + Wave 29 `f17275b5` `0/0/1/3` M1 queued for W69 Codex fix + Wave 30 `COMPILED-SALIENCE-KV-BACKEND` & `D51-D52-PIPELINE-RECALL` active), `I#7` (*Attention integration*), `R12`/`R12b` **PR Drafts `#99`, `#108`** (+ `dfa4ea3e` under VPS audit & Wave 30 `R12-SALIENCE-KV-EVICT` active), `D#41` **PR Drafts `#91`, `#109`, `#114`, `#117`** (+ Wave 30 `PARTIAL-VOCAB-SPLIT-TYING-V2` active), and `D#49` **PR Draft `#102`**.
