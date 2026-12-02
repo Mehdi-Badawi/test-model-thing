@@ -182,3 +182,15 @@ Held-out wall clock: `3,248.6 s` (`54.1 min`, `workers = 3`, `nice -n 10`, `150`
 | `runs/held_out_w29_d51_local_ce_async_pipeline_382917e.json` *(gitignored)* | `218a79f1d2d5df0a6487b5064d151c896a2be256205f5a650fa526bcba8875cd` |
 | `runs/held_out_w29_d51_local_ce_async_pipeline.lock` *(gitignored)* | `3e7de7d46bdaea9cc26eaa36d45bd336996358e22fc9ede7801d6b45b1dff610` |
 | `runs/dev_w29_d51_local_ce_async_pipeline.json` *(gitignored)* | `00166bb9534ef37bfd8717c90ad2eb0ff1b6a307f354fa3bb4639e1a2c81ddce` |
+
+## Post-Audit Remediation Note
+
+Commit `bc551ad286079b757a6b8f8b63d6751d5e2ffe47` addresses M1 and L1–L3 from `VPS-AUDIT-CLAUDE-W29-D51-LOCAL-CE-ASYNC`. The remediation changes output-file handling, regression coverage, and report wording. It makes zero changes to `docs/w29-d51-local-ce-async-pipeline-scaling-prereg.md`, model/training/evaluation math, held-out metrics, or results tables.
+
+LF SHA-256 digests come from `git cat-file blob bc551ad286079b757a6b8f8b63d6751d5e2ffe47:<path> | sha256sum`. The report digest covers the committed version before this note was added.
+
+- `src/tmt/runtime/d51_local_ce_async_pipeline.py` — `fb359d51c6f41a550d3babe228dea7f4d23abc0bfe8018c06d7fab8da02f3caf`
+- `scripts/run_d51_local_ce_async_pipeline.py` — `7dfe776c0f0c8a8d1b302fcca188b5149b9e0a8710002ec8386dddd44f548a18`
+- `test/runtime/test_d51_local_ce_async_pipeline.py` — `7a1c5bdc3fae0da17f43f44d9becf9c4ece8f8f20414ab60dac6f61fa1a24faa`
+- `docs/w29-d51-local-ce-async-pipeline-scaling.md` — `a17642159a95bdb9771c1c63b2c10613c4a9119adbf7e3d93515619536cf8998`
+- `docs/w29-d51-local-ce-async-pipeline-scaling-prereg.md` — `d24bee6cd1f1ce581255eb781c668cb3e027bc7b647f2780123851d768c98815`
