@@ -52,7 +52,7 @@ def render(payload: dict, per_seed: bool) -> str:
     lines += [
         f'#### Aggregate (mean ± SD over {len(payload["seeds"])} seeds)', '',
         f'| Arm | {head} | in-window | beyond-window | 257-way exact {exact_head} | Prose BPB | Train tok/s | Eval tok/s |',
-        '| --- ' + '| ---: ' * (len(spans) + 5) + '|',
+        '| --- ' + '| ---: ' * (len(spans) + 6) + '|',
     ]
     for arm, info in arms.items():
         m = info['metrics']
