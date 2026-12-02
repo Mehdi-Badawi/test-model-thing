@@ -7,14 +7,15 @@ import random
 import stat
 import tempfile
 
-from typing import Any, Generator, Iterator, Literal
+from typing import TYPE_CHECKING, Any, Generator, Iterator, Literal
 from pathlib import Path
 from contextlib import contextmanager
 
 import tmt.util.validation as validation
-import tmt.model.model as model
-import tmt.model.blocks as blocks
-import tmt.model.tokenizers as tokenizers
+if TYPE_CHECKING:
+    import tmt.model.model as model
+    import tmt.model.blocks as blocks
+    import tmt.model.tokenizers as tokenizers
 
 # seed
 
@@ -66,7 +67,7 @@ CONFIG_VERSION = 2
 
 # config handling
 
-def validate_config(config: blocks.Config) -> None:
+def validate_config(config: blocks.Config, *, check_registry: bool = True) -> None:
     validation.instance(config, blocks.Config, 'model config')
     blocks.window_sizes(config)
 
@@ -76,7 +77,12 @@ def validate_config(config: blocks.Config) -> None:
             f'model config has type mismatch at key \'{key}\''
         ) # custom blocks and losses can have custom config params
 
-    for key, registry in zip(('block', 'loss'), (blocks.BLOCKS, blocks.LOSSES)): validation.key_exists(config[key], registry)
+    if check_registry:
+        from tmt.model.blocks import BLOCKS, LOSSES
+
+        for key, registry in zip(('block', 'loss'), (BLOCKS, LOSSES)): validation.key_exists(config[key], registry)
+    else:
+        for key in ('block', 'loss'): validation.instance(config[key], str, key)
     for key in ('dim', 'layers', 'spread'): validation.positive(config[key], f'config key \'{key}\'')
     validation.positive(config['temp'], 'config key \'temp\'', strict = False)
 
@@ -135,8 +141,8 @@ def validate_headers(path: validation.FilePath) -> tuple[blocks.Config, tokenize
 def dump_headers(config: blocks.Config, merges: tokenizers.Merges | None):
     return json.dumps({'version': CONFIG_VERSION, 'model': config, 'tokenizer': {'merges': merges}})
 
-def group_config(config: blocks.Config) -> dict[str, Any]:
-    validate_config(config)
+def group_config(config: blocks.Config, *, check_registry: bool = True) -> dict[str, Any]:
+    validate_config(config, check_registry = check_registry)
 
     return {
         'core': {
@@ -198,12 +204,12 @@ def ungroup_config(config: dict[str, Any]) -> blocks.Config:
 
     return flattened
 
-def load_config(path: validation.FilePath) -> blocks.Config:
+def load_config(path: validation.FilePath, *, check_registry: bool = True) -> blocks.Config:
     data = read_json(path)
     validation.instance(data, dict, 'config json')
 
     config = {**DEFAULT_CONFIG, **ungroup_config(data)}
-    validate_config(config)
+    validate_config(config, check_registry = check_registry)
 
     return config
 
@@ -261,6 +267,7 @@ def load(
     path: validation.FilePath, *, batch_size: int | None = None, seq_len: int | None = None
 ) -> tuple[model.Model, blocks.Config]:
     import mlx.core as mx
+    from tmt.model.model import Model
 
     config, merges = validate_headers(path)
     validate_config(config)
@@ -269,7 +276,7 @@ def load(
 
     with preserve_seed():
         seed(0)
-        m = model.Model(config, merges)
+        m = Model(config, merges)
         m.optimizer.opt.init(m.trainable_parameters())
 
         expected = flatten(m.parameters(), 'm')
@@ -324,6 +331,22 @@ def append_jsonl(path: validation.FilePath, row: Any) -> Any:
         file.write(json.dumps(row) + '\n')
 
     return row
+
+def write_atomic_text(path: Path, content: str) -> None:
+    """Publish a complete file snapshot with a same-directory rename."""
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode = 'w', encoding = 'utf-8', dir = path.parent,
+            prefix = f'.{path.name}.', delete = False
+        ) as file:
+            temp = Path(file.name)
+            file.write(content)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temp, path)
+    finally:
+        if temp is not None: temp.unlink(missing_ok = True)
 
 # byte data handling
 
