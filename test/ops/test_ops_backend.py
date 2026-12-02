@@ -18,10 +18,12 @@ from tmt.ops import (
     dispatch_trace_scan,
     forward_batched_logits_ops,
     get_backend,
+    get_dispatch_stats,
     has_backend,
     list_backends,
     probe_device,
     register_backend,
+    reset_dispatch_stats,
     resolve_backend,
     unregister_backend,
 )
@@ -177,6 +179,238 @@ def test_compiled_chunked_graceful_fallback_edge_cases():
     # Empty sequence T=0 falls back cleanly without crashing
     empty_out = backend.trace_scan(mx.zeros((2, 0, 16)), decay, mode = 'tmt0')
     assert empty_out.shape == (2, 0, 16)
+
+
+def _assert_dispatch_stats_zero() -> None:
+    stats = get_dispatch_stats()
+    assert stats['fallback_count'] == 0
+    assert stats['by_op'] == {
+        'trace_scan': 0,
+        'causal_swa_attention': 0,
+        'batched_lm_head': 0,
+    }
+    assert stats['by_reason'] == {
+        'supports_false': 0,
+        'UnsupportedOpError': 0,
+        'NotImplementedError': 0,
+    }
+
+
+def test_dispatch_stats_supported_batched_ops_stay_zero():
+    reset_dispatch_stats()
+    mx.random.seed(41)
+    x = mx.random.normal((2, 8, 12))
+    decay = mx.sigmoid(mx.random.normal((12,)))
+    q = mx.random.normal((2, 2, 6, 4))
+    k = mx.random.normal((2, 2, 6, 4))
+    v = mx.random.normal((2, 2, 6, 4))
+    rb = mx.random.normal((2, 8))
+    weight = mx.random.normal((32, 12))
+
+    y = dispatch_trace_scan('compiled_chunked', x, decay, mode = 'tmt0')
+    y_inst = dispatch_trace_scan(COMPILED_CHUNKED_BACKEND, x, decay, mode = 'tmt0')
+    y_gen = dispatch_trace_scan('generic_mlx', x, decay, mode = 'tmt0')
+    swa = dispatch_causal_swa_attention('compiled_chunked', q, k, v, rb, window = 8)
+    lm = dispatch_batched_lm_head('compiled_chunked', x, weight)
+    mx.eval(y, y_inst, y_gen, swa, lm)
+    _assert_dispatch_stats_zero()
+    reset_dispatch_stats()
+
+
+def test_dispatch_stats_unsupported_routes_and_reset():
+    reset_dispatch_stats()
+
+    class PartialBackend:
+        name = 'partial_obs'
+
+        def supports(self, op_name: str, **meta) -> bool:
+            if op_name == 'trace_scan' and meta.get('mode') == 'gdn':
+                return False
+            if op_name == 'batched_lm_head':
+                return False
+            return True
+
+        def trace_scan(self, inputs, decay, *, init_state = None, mode = 'tmt0', key = None, query = None, beta = None):
+            raise NotImplementedError('partial backend has no trace_scan kernel')
+
+        def causal_swa_attention(self, q, k, v, rel_bias, *, window, valid_mask = None):
+            raise UnsupportedOpError('partial backend has no attention kernel')
+
+        def batched_lm_head(self, x, weight, bias = None):
+            raise AssertionError('supports() is false; dispatch must not call batched_lm_head')
+
+    plugin = PartialBackend()
+    register_backend('partial_obs', plugin)
+    compiled_before = COMPILED_CHUNKED_BACKEND.fallback_count
+    try:
+        configs = build_matched_stack_configs(base_dim = 24, swa_window = 8, swa_heads = 2, swa_head_dim = 4)
+        model = build_stack_model(configs['tmt0'], model_seed = 5)
+        model.ops_backend = 'compiled_chunked'
+        (hidden, _, _), (logits, stop) = model.step(mx.array(65))
+        ref_logits = GENERIC_MLX_BACKEND.batched_lm_head(
+            hidden,
+            model.decoder.decode.weight,
+            bias = getattr(model.decoder.decode, 'bias', None),
+        )
+        mx.eval(logits, stop, ref_logits)
+        assert logits.ndim == 1
+        assert float(mx.max(mx.abs(logits - ref_logits)).item()) == 0.0
+        assert COMPILED_CHUNKED_BACKEND.fallback_count == compiled_before
+
+        q1 = mx.random.normal((1, 2, 1, 4))
+        kw = mx.random.normal((1, 2, 6, 4))
+        vw = mx.random.normal((1, 2, 6, 4))
+        rb = mx.random.normal((2, 6))
+        vm = mx.array([0.0, 0.0, 1.0, 1.0, 1.0, 1.0])
+        swa = dispatch_causal_swa_attention(
+            'compiled_chunked', q1, kw, vw, rb, window = 6, valid_mask = vm,
+        )
+        swa_ref = GENERIC_MLX_BACKEND.causal_swa_attention(q1, kw, vw, rb, window = 6, valid_mask = vm)
+        mx.eval(swa, swa_ref)
+        assert float(mx.max(mx.abs(swa - swa_ref)).item()) == 0.0
+        assert COMPILED_CHUNKED_BACKEND.fallback_count == compiled_before
+
+        x = mx.random.normal((2, 6, 8))
+        decay = mx.sigmoid(mx.random.normal((8,)))
+        scan = dispatch_trace_scan('partial_obs', x, decay, mode = 'tmt0')
+        scan_ref = GENERIC_MLX_BACKEND.trace_scan(x, decay, mode = 'tmt0')
+
+        v_gdn = mx.random.normal((1, 4, 1, 2))
+        q_gdn = _unit(mx.random.normal((1, 4, 1, 2)))
+        k_gdn = _unit(mx.random.normal((1, 4, 1, 2)))
+        beta = mx.sigmoid(mx.random.normal((1, 4, 1)))
+        g_decay = mx.sigmoid(mx.random.normal((1,)))
+        gdn = dispatch_trace_scan(
+            plugin, v_gdn, g_decay, mode = 'gdn', key = k_gdn, query = q_gdn, beta = beta,
+        )
+        gdn_ref = GENERIC_MLX_BACKEND.trace_scan(
+            v_gdn, g_decay, mode = 'gdn', key = k_gdn, query = q_gdn, beta = beta,
+        )
+
+        q = mx.random.normal((2, 2, 6, 4))
+        k = mx.random.normal((2, 2, 6, 4))
+        v = mx.random.normal((2, 2, 6, 4))
+        attn_bias = mx.random.normal((2, 8))
+        attn = dispatch_causal_swa_attention(plugin, q, k, v, attn_bias, window = 8)
+        attn_ref = GENERIC_MLX_BACKEND.causal_swa_attention(q, k, v, attn_bias, window = 8)
+
+        weight = mx.random.normal((16, 8))
+        lm = dispatch_batched_lm_head(plugin, x, weight)
+        lm_ref = GENERIC_MLX_BACKEND.batched_lm_head(x, weight)
+        mx.eval(scan, scan_ref, gdn, gdn_ref, attn, attn_ref, lm, lm_ref)
+        assert float(mx.max(mx.abs(scan - scan_ref)).item()) == 0.0
+        assert float(mx.max(mx.abs(gdn - gdn_ref)).item()) == 0.0
+        assert float(mx.max(mx.abs(attn - attn_ref)).item()) == 0.0
+        assert float(mx.max(mx.abs(lm - lm_ref)).item()) == 0.0
+
+        stats = get_dispatch_stats()
+        assert stats['fallback_count'] == 6
+        assert stats['by_op'] == {
+            'trace_scan': 2,
+            'causal_swa_attention': 2,
+            'batched_lm_head': 2,
+        }
+        assert stats['by_reason']['supports_false'] == 4
+        assert stats['by_reason']['NotImplementedError'] == 1
+        assert stats['by_reason']['UnsupportedOpError'] == 1
+    finally:
+        unregister_backend('partial_obs')
+        reset_dispatch_stats()
+        _assert_dispatch_stats_zero()
+
+
+def test_compiled_cache_lru_eviction_clear_and_reset():
+    mx.random.seed(77)
+    backend = CompiledChunkedBackend(
+        tmt0_chunk_size = 32,
+        gdn_chunk_size = 8,
+        swa_chunk_size = 2,
+        lm_chunk_tokens = 32,
+        max_cache_size = 2,
+    )
+    assert COMPILED_CHUNKED_BACKEND.max_cache_size == 64
+    dim = 8
+    decay = mx.sigmoid(mx.random.normal((dim,)))
+
+    for n in range(1, 6):
+        y = backend.trace_scan(mx.random.normal((2, n, dim)), decay, mode = 'tmt0')
+        mx.eval(y)
+    assert len(backend._tmt0_kernels) <= backend.max_cache_size
+
+    for n in range(1, 4):
+        v = mx.random.normal((1, n, 1, 2))
+        q = _unit(mx.random.normal((1, n, 1, 2)))
+        k = _unit(mx.random.normal((1, n, 1, 2)))
+        beta = mx.sigmoid(mx.random.normal((1, n, 1)))
+        g_decay = mx.sigmoid(mx.random.normal((1,)))
+        yg = backend.trace_scan(v, g_decay, mode = 'gdn', key = k, query = q, beta = beta)
+        mx.eval(yg)
+    assert len(backend._gdn_kernels) <= backend.max_cache_size
+
+    for t in range(1, 5):
+        q = mx.random.normal((1, 2, t, 4))
+        k = mx.random.normal((1, 2, t, 4))
+        v = mx.random.normal((1, 2, t, 4))
+        rb = mx.random.normal((2, 8))
+        ys = backend.causal_swa_attention(q, k, v, rb, window = 8)
+        mx.eval(ys)
+    assert len(backend._swa_whole_kernels) <= backend.max_cache_size
+
+    for t in (6, 8, 10, 12):
+        q = mx.random.normal((1, 1, t, 4))
+        k = mx.random.normal((1, 1, t, 4))
+        v = mx.random.normal((1, 1, t, 4))
+        rb = mx.random.normal((1, 4))
+        ys = backend.causal_swa_attention(q, k, v, rb, window = 4)
+        mx.eval(ys)
+    assert len(backend._swa_chunk_kernels) <= backend.max_cache_size
+
+    x = mx.random.normal((2, 5, dim))
+    y = backend.trace_scan(x, decay, mode = 'tmt0')
+    y_ref = GENERIC_MLX_BACKEND.trace_scan(x, decay, mode = 'tmt0')
+    seq = mx.random.normal((2, 8, dim))
+    future = mx.random.normal((2, 3, dim))
+    alt = mx.concatenate([seq[:, :5, :], future], axis = 1)
+    ya = backend.trace_scan(seq, decay, mode = 'tmt0')
+    yb = backend.trace_scan(alt, decay, mode = 'tmt0')
+    mx.eval(y, y_ref, ya, yb)
+    assert float(mx.max(mx.abs(y - y_ref)).item()) <= 1e-5
+    assert float(mx.max(mx.abs(ya[:, :5, :] - yb[:, :5, :])).item()) == 0.0
+
+    backend.trace_scan(mx.zeros((2, 0, dim)), decay, mode = 'tmt0')
+    assert backend.fallback_count >= 1
+    assert backend.last_fallback_reason is not None
+    backend.clear_cache()
+    assert len(backend._tmt0_kernels) == 0
+    assert len(backend._gdn_kernels) == 0
+    assert len(backend._swa_whole_kernels) == 0
+    assert len(backend._swa_chunk_kernels) == 0
+    assert backend._lm_bias_kernel is None
+    assert backend.fallback_count >= 1
+
+    backend.reset_state()
+    assert backend.fallback_count == 0
+    assert backend.last_fallback_reason is None
+    assert len(backend._tmt0_kernels) == 0
+
+    y2 = backend.trace_scan(x, decay, mode = 'tmt0')
+    ya2 = backend.trace_scan(seq, decay, mode = 'tmt0')
+    yb2 = backend.trace_scan(alt, decay, mode = 'tmt0')
+    mx.eval(y2, ya2, yb2)
+    assert float(mx.max(mx.abs(y2 - y_ref)).item()) <= 1e-5
+    assert float(mx.max(mx.abs(ya2[:, :5, :] - yb2[:, :5, :])).item()) == 0.0
+
+    configs = build_matched_stack_configs(base_dim = 24, swa_window = 8, swa_heads = 2, swa_head_dim = 4)
+    model = build_stack_model(configs['tmt0'], model_seed = 9)
+    tokens_a = mx.array([[65, 66, 67, 68, 69, 70, 71, 72]], dtype = mx.int32)
+    tokens_b = mx.array([[65, 66, 67, 68, 90, 91, 92, 93]], dtype = mx.int32)
+    backend.reset_state()
+    out_a = forward_batched_logits_ops(model, tokens_a, ops_backend = backend)
+    out_b = forward_batched_logits_ops(model, tokens_b, ops_backend = backend)
+    out_ref = forward_batched_logits_ops(model, tokens_a, ops_backend = 'generic_mlx')
+    mx.eval(out_a, out_b, out_ref)
+    assert float(mx.max(mx.abs(out_a - out_ref)).item()) <= 1e-5
+    assert float(mx.max(mx.abs(out_a[:, :4, :] - out_b[:, :4, :])).item()) == 0.0
 
 
 @pytest.mark.parametrize('seq_len', [7, 16, 19, 32])

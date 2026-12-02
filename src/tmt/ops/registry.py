@@ -18,6 +18,13 @@ _REGISTRY: dict[str, BackendOps] = {
 
 _BUILTIN_NAMES: frozenset[str] = frozenset(_REGISTRY.keys())
 
+_DISPATCH_OPS: tuple[str, ...] = ('trace_scan', 'causal_swa_attention', 'batched_lm_head')
+_DISPATCH_REASONS: tuple[str, ...] = ('supports_false', 'UnsupportedOpError', 'NotImplementedError')
+
+_dispatch_fallback_count: int = 0
+_dispatch_by_op: dict[str, int] = {op: 0 for op in _DISPATCH_OPS}
+_dispatch_by_reason: dict[str, int] = {reason: 0 for reason in _DISPATCH_REASONS}
+
 
 def _validate_backend(backend: Any) -> None:
     validation.require(
@@ -87,6 +94,49 @@ def get_backend(name: str | None = None, *, fallback: bool = True) -> BackendOps
     return resolved
 
 
+def _record_dispatch_fallback(op_name: str, reason: str) -> None:
+    global _dispatch_fallback_count
+    _dispatch_fallback_count += 1
+    _dispatch_by_op[op_name] = _dispatch_by_op.get(op_name, 0) + 1
+    _dispatch_by_reason[reason] = _dispatch_by_reason.get(reason, 0) + 1
+
+
+def get_dispatch_stats() -> dict[str, Any]:
+    """Return dispatch fallback totals plus per-op and per-reason counts.
+
+    Counts every `dispatch_*` route to `generic_mlx` caused by `supports(...)`
+    returning `False` or by `UnsupportedOpError` / `NotImplementedError`.
+    Direct `generic_mlx` calls are not fallbacks. This is the registry-level
+    record for routes that never enter the selected backend (1D `Model.step`
+    `batched_lm_head`, masked sliding-window attention).
+    """
+
+    by_op = {op: int(_dispatch_by_op.get(op, 0)) for op in _DISPATCH_OPS}
+    for key, value in _dispatch_by_op.items():
+        if key not in by_op:
+            by_op[key] = int(value)
+
+    by_reason = {reason: int(_dispatch_by_reason.get(reason, 0)) for reason in _DISPATCH_REASONS}
+    for key, value in _dispatch_by_reason.items():
+        if key not in by_reason:
+            by_reason[key] = int(value)
+
+    return {
+        'fallback_count': int(_dispatch_fallback_count),
+        'by_op': by_op,
+        'by_reason': by_reason,
+    }
+
+
+def reset_dispatch_stats() -> None:
+    """Zero dispatch-level fallback counters."""
+
+    global _dispatch_fallback_count, _dispatch_by_op, _dispatch_by_reason
+    _dispatch_fallback_count = 0
+    _dispatch_by_op = {op: 0 for op in _DISPATCH_OPS}
+    _dispatch_by_reason = {reason: 0 for reason in _DISPATCH_REASONS}
+
+
 def dispatch_trace_scan(
     backend: str | BackendOps | None,
     inputs: mx.array,
@@ -107,6 +157,7 @@ def dispatch_trace_scan(
         )
 
     if not ops.supports('trace_scan', mode = mode, shape = inputs.shape, dtype = inputs.dtype):
+        _record_dispatch_fallback('trace_scan', 'supports_false')
         return GENERIC_MLX_BACKEND.trace_scan(
             inputs, decay, init_state = init_state, mode = mode, key = key, query = query, beta = beta,
         )
@@ -115,7 +166,8 @@ def dispatch_trace_scan(
         return ops.trace_scan(
             inputs, decay, init_state = init_state, mode = mode, key = key, query = query, beta = beta,
         )
-    except (NotImplementedError, UnsupportedOpError):
+    except (NotImplementedError, UnsupportedOpError) as exc:
+        _record_dispatch_fallback('trace_scan', type(exc).__name__)
         return GENERIC_MLX_BACKEND.trace_scan(
             inputs, decay, init_state = init_state, mode = mode, key = key, query = query, beta = beta,
         )
@@ -146,6 +198,7 @@ def dispatch_causal_swa_attention(
         window = window,
         has_valid_mask = (valid_mask is not None),
     ):
+        _record_dispatch_fallback('causal_swa_attention', 'supports_false')
         return GENERIC_MLX_BACKEND.causal_swa_attention(
             q, k, v, rel_bias, window = window, valid_mask = valid_mask,
         )
@@ -154,7 +207,8 @@ def dispatch_causal_swa_attention(
         return ops.causal_swa_attention(
             q, k, v, rel_bias, window = window, valid_mask = valid_mask,
         )
-    except (NotImplementedError, UnsupportedOpError):
+    except (NotImplementedError, UnsupportedOpError) as exc:
+        _record_dispatch_fallback('causal_swa_attention', type(exc).__name__)
         return GENERIC_MLX_BACKEND.causal_swa_attention(
             q, k, v, rel_bias, window = window, valid_mask = valid_mask,
         )
@@ -173,9 +227,11 @@ def dispatch_batched_lm_head(
         return GENERIC_MLX_BACKEND.batched_lm_head(x, weight, bias = bias)
 
     if not ops.supports('batched_lm_head', shape = x.shape, dtype = x.dtype):
+        _record_dispatch_fallback('batched_lm_head', 'supports_false')
         return GENERIC_MLX_BACKEND.batched_lm_head(x, weight, bias = bias)
 
     try:
         return ops.batched_lm_head(x, weight, bias = bias)
-    except (NotImplementedError, UnsupportedOpError):
+    except (NotImplementedError, UnsupportedOpError) as exc:
+        _record_dispatch_fallback('batched_lm_head', type(exc).__name__)
         return GENERIC_MLX_BACKEND.batched_lm_head(x, weight, bias = bias)

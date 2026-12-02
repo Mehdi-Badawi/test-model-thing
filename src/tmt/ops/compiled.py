@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from collections import OrderedDict
 from typing import Any, Callable, Literal
 
 import mlx.core as mx
@@ -13,7 +14,11 @@ _FLOAT_DTYPES = (mx.float32, mx.float16, mx.bfloat16)
 
 
 class CompiledChunkedBackend:
-    """MLX-compiled chunked/fused operator backend with graceful reference fallback."""
+    """MLX-compiled chunked/fused operator backend with graceful reference fallback.
+
+    Compiled kernels are cached in bounded LRU maps (`max_cache_size`, default 64)
+    so varying shapes cannot grow the cache without limit.
+    """
 
     name: str = 'compiled_chunked'
 
@@ -25,23 +30,26 @@ class CompiledChunkedBackend:
         swa_chunk_size: int = 16,
         lm_chunk_tokens: int = 2048,
         compile_enabled: bool = True,
+        max_cache_size: int = 64,
     ) -> None:
         validation.positive(tmt0_chunk_size, 'tmt0_chunk_size')
         validation.positive(gdn_chunk_size, 'gdn_chunk_size')
         validation.positive(swa_chunk_size, 'swa_chunk_size')
         validation.positive(lm_chunk_tokens, 'lm_chunk_tokens')
+        validation.positive(max_cache_size, 'max_cache_size')
 
         self.tmt0_chunk_size = int(tmt0_chunk_size)
         self.gdn_chunk_size = int(gdn_chunk_size)
         self.swa_chunk_size = int(swa_chunk_size)
         self.lm_chunk_tokens = int(lm_chunk_tokens)
         self.compile_enabled = bool(compile_enabled)
+        self.max_cache_size = int(max_cache_size)
         self._compile_available = probe_device().compile_available
 
-        self._tmt0_kernels: dict[tuple[int, Any], Callable[..., Any]] = {}
-        self._gdn_kernels: dict[int, Callable[..., Any]] = {}
-        self._swa_whole_kernels: dict[tuple[int, int, int], Callable[..., Any]] = {}
-        self._swa_chunk_kernels: dict[tuple[int, int, int, int, int], Callable[..., Any]] = {}
+        self._tmt0_kernels: OrderedDict[tuple[int, Any], Callable[..., Any]] = OrderedDict()
+        self._gdn_kernels: OrderedDict[int, Callable[..., Any]] = OrderedDict()
+        self._swa_whole_kernels: OrderedDict[tuple[int, int, int], Callable[..., Any]] = OrderedDict()
+        self._swa_chunk_kernels: OrderedDict[tuple[int, int, int, int, int], Callable[..., Any]] = OrderedDict()
         self._lm_bias_kernel: Callable[..., Any] | None = None
         self._lm_nobias_kernel: Callable[..., Any] | None = None
 
@@ -55,13 +63,35 @@ class CompiledChunkedBackend:
         self.fallback_count += 1
         self.last_fallback_reason = reason
 
+    def _cache_lookup(self, cache: OrderedDict[Any, Any], key: Any) -> Any | None:
+        fn = cache.get(key)
+        if fn is not None:
+            cache.move_to_end(key)
+        return fn
+
+    def _cache_store(self, cache: OrderedDict[Any, Any], key: Any, fn: Any) -> Any:
+        cache[key] = fn
+        cache.move_to_end(key)
+        while len(cache) > self.max_cache_size:
+            cache.popitem(last = False)
+        return fn
+
     def clear_cache(self) -> None:
+        """Drop every compiled kernel. Fallback counters are left unchanged."""
+
         self._tmt0_kernels.clear()
         self._gdn_kernels.clear()
         self._swa_whole_kernels.clear()
         self._swa_chunk_kernels.clear()
         self._lm_bias_kernel = None
         self._lm_nobias_kernel = None
+
+    def reset_state(self) -> None:
+        """Drop compiled kernels and zero fallback counters."""
+
+        self.clear_cache()
+        self.fallback_count = 0
+        self.last_fallback_reason = None
 
     def supports(self, op_name: str, **meta: Any) -> bool:
         if not self._can_compile():
@@ -104,7 +134,7 @@ class CompiledChunkedBackend:
 
     def _get_tmt0_kernel(self, chunk_len: int, dtype: Any) -> Callable[..., Any]:
         key = (chunk_len, dtype)
-        fn = self._tmt0_kernels.get(key)
+        fn = self._cache_lookup(self._tmt0_kernels, key)
         if fn is None:
             idx = mx.arange(chunk_len, dtype = mx.int32)
             dist = idx[:, None] - idx[None, :]
@@ -124,12 +154,11 @@ class CompiledChunkedBackend:
                 out = local + carry[:, None, :] * carry_decay[None, :, :]
                 return out, out[:, -1, :]
 
-            fn = mx.compile(chunk_fn)
-            self._tmt0_kernels[key] = fn
+            fn = self._cache_store(self._tmt0_kernels, key, mx.compile(chunk_fn))
         return fn
 
     def _get_gdn_kernel(self, chunk_len: int) -> Callable[..., Any]:
-        fn = self._gdn_kernels.get(chunk_len)
+        fn = self._cache_lookup(self._gdn_kernels, chunk_len)
         if fn is None:
             def chunk_fn(
                 q: mx.array,
@@ -155,13 +184,12 @@ class CompiledChunkedBackend:
                     reads.append(read)
                 return mx.stack(reads, axis = 1), memory
 
-            fn = mx.compile(chunk_fn)
-            self._gdn_kernels[chunk_len] = fn
+            fn = self._cache_store(self._gdn_kernels, chunk_len, mx.compile(chunk_fn))
         return fn
 
     def _get_swa_whole_kernel(self, seq_len: int, window: int, head_dim: int) -> Callable[..., Any]:
         key = (seq_len, window, head_dim)
-        fn = self._swa_whole_kernels.get(key)
+        fn = self._cache_lookup(self._swa_whole_kernels, key)
         if fn is None:
             idx = mx.arange(seq_len, dtype = mx.int32)
             dist = idx[:, None] - idx[None, :]
@@ -178,8 +206,7 @@ class CompiledChunkedBackend:
                 weights = weights / mx.maximum(mx.sum(weights, axis = -1, keepdims = True), 1e-12)
                 return mx.transpose(mx.matmul(weights, v), (0, 2, 1, 3)).reshape((bsz, seq_len, heads * head_dim))
 
-            fn = mx.compile(whole_fn)
-            self._swa_whole_kernels[key] = fn
+            fn = self._cache_store(self._swa_whole_kernels, key, mx.compile(whole_fn))
         return fn
 
     def _get_swa_chunk_kernel(
@@ -194,7 +221,7 @@ class CompiledChunkedBackend:
         # Relative geometry depends only on (q_start - k_start, q_len, k_len, window, head_dim)
         offset = q_start - k_start
         key = (offset, q_len, k_len, window, head_dim)
-        fn = self._swa_chunk_kernels.get(key)
+        fn = self._cache_lookup(self._swa_chunk_kernels, key)
         if fn is None:
             q_pos = mx.arange(offset, offset + q_len, dtype = mx.int32)[:, None]
             k_pos = mx.arange(0, k_len, dtype = mx.int32)[None, :]
@@ -212,8 +239,7 @@ class CompiledChunkedBackend:
                 weights = weights / mx.maximum(mx.sum(weights, axis = -1, keepdims = True), 1e-12)
                 return mx.transpose(mx.matmul(weights, vc), (0, 2, 1, 3)).reshape((bsz, q_len, heads * head_dim))
 
-            fn = mx.compile(chunk_fn)
-            self._swa_chunk_kernels[key] = fn
+            fn = self._cache_store(self._swa_chunk_kernels, key, mx.compile(chunk_fn))
         return fn
 
     def _get_lm_kernel(self, has_bias: bool) -> Callable[..., Any]:

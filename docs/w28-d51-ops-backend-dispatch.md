@@ -320,3 +320,23 @@ Per-seed token counts were verified identical across all three architectures and
 | `runs/held_out_w28_d51_ops_dispatch.json` *(gitignored)* | `de7f356e51c810982ef762704bfb06bd324a9cf19bad589c605232ae7761106f` |
 | `runs/held_out_w28_d51_ops_dispatch.lock` *(gitignored)* | `1024fca0c78ffea293c76e4bea1bc48f21f69aded2c09b9c2fe59b6efb3f6a17` |
 | `runs/dev_cal_w28_d51.json` *(gitignored)* | `2ca6d21767d0abc7fc07d406dff8ddc8b77d4f0d5c2305edc5b2321444e1b02e` |
+
+---
+
+## Post-Audit Hardening (Closes M1, M2, L1, L2)
+
+The held-out benchmark tables and the freeze SHA-256 manifest above are unchanged. They were produced on freeze `ccbfc5d1992a6260d1d7c312c980dfe159a27cd4` (`ccbfc5d1`). The post-audit commit does not re-run that benchmark and does not alter any held-out number. It hardens `src/tmt/ops/registry.py` (`M1`), `src/tmt/ops/compiled.py` (`M2`), `src/tmt/ops/__init__.py` (public re-exports), and `test/ops/test_ops_backend.py`.
+
+LF-normalized git-blob SHA-256 of those hardened files (post-audit; not a replacement for the `ccbfc5d1` manifest):
+
+| File | Post-audit LF SHA-256 |
+| --- | --- |
+| `src/tmt/ops/registry.py` | `547d70bfc3898019155cd466976d63be7509c6d520967d543a2c30b0c7a00163` |
+| `src/tmt/ops/compiled.py` | `71990921f90751660c264cb3c36bca8f01d727994250f4bf93358adb06eca074` |
+| `src/tmt/ops/__init__.py` | `e23fd824f199bfeae48be9cbabc09997a3960d869c823655331f634d53af727b` |
+| `test/ops/test_ops_backend.py` | `10c17d25e3e29a761d9b98ae5a0d5ae33fd0e4397b7e2731e23a8db6a28a7781` |
+
+- **M1.** `dispatch_trace_scan`, `dispatch_causal_swa_attention`, and `dispatch_batched_lm_head` record a fallback whenever a non-`generic_mlx` backend's `supports(...)` returns `False` or the call raises `UnsupportedOpError` / `NotImplementedError`, then route to `generic_mlx`. `get_dispatch_stats()` returns `fallback_count` plus `by_op` and `by_reason`. `reset_dispatch_stats()` zeros those counters. Registry short-circuits for unsupported 1D `Model.step` (`batched_lm_head`) and masked `causal_swa_attention` never enter `CompiledChunkedBackend`, so `compiled_chunked.fallback_count` alone stays silent; the dispatch counters are the record of those routes.
+- **M2.** `CompiledChunkedBackend(..., max_cache_size=64)` keeps each `mx.compile` kernel map in an `OrderedDict` and evicts the least-recently-used entry so every map stays `<= max_cache_size`. `clear_cache()` drops the kernels. `reset_state()` drops the kernels and sets `fallback_count` back to `0`. `COMPILED_CHUNKED_BACKEND` is still the default singleton (`max_cache_size=64`).
+- **L1.** `p_holm` values in the Suite A forward-and-backward table were computed from full-precision `p_raw`, not from the 5-decimal `p_raw` printed in that table.
+- **L2.** `ops_backend=None` deliberately bypasses the registry. `forward_batched_logits_ops` calls `forward_batched_logits_direct`, so default `Model` behavior has zero registry coupling.
