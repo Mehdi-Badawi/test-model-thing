@@ -329,6 +329,7 @@ def forward_batched_logits(model: Model, token_ids: mx.array) -> mx.array:
     """Vectorized causal forward over `(B, T)` int32 token IDs -> logits `(B, T, vocab)`."""
 
     from tmt.model.blocks import TMT0Block
+    from tmt.model.complex_rot import ComplexRotBlock, batched_forward as complex_rot_forward
     from tmt.model.hybrid import CausalSWABlock
     from tmt.model.modern_blocks import ContinuumMemoryBlock, GatedDeltaNetBlock
 
@@ -450,6 +451,8 @@ def forward_batched_logits(model: Model, token_ids: mx.array) -> mx.array:
             readout = block.out_proj(ctx)
             pred = x + readout
             x = pred + block.silu(block.ffn(block.ffn_norm(pred)))
+        elif isinstance(block, ComplexRotBlock):
+            x = complex_rot_forward(block, x, enc)
         else:
             raise validation.ValidationError(f'unsupported block type in batched forward: {type(block).__name__}')
 

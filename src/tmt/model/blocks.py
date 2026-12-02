@@ -598,3 +598,9 @@ if _loading_hybrid is None or hasattr(_loading_hybrid, 'CausalSWABlock'):
     from tmt.model.hybrid import CausalSWABlock
 
     BLOCKS['swa'] = CausalSWABlock
+
+_loading_complex = _sys.modules.get('tmt.model.complex_rot')
+if _loading_complex is None or hasattr(_loading_complex, 'ComplexRotBlock'):
+    from tmt.model.complex_rot import ComplexRotBlock
+
+    BLOCKS['complex_rot'] = ComplexRotBlock
