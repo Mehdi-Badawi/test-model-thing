@@ -2,9 +2,9 @@
 
 This is the contributor guide to the `mehdi/research-showcase` branch. It is written for Jack (`jrz97619761`) and everyone in the TMT community who wants to check these results, reproduce them, reuse a piece of the code, or tell me where I got something wrong.
 
-The branch is one runnable tree that combines fifteen topic branches. Every topic also exists as its own `feat/*` branch on [my fork](https://github.com/Mehdi-Badawi/test-model-thing), so you can cherry-pick or open a PR for a single feature without taking the rest. Section 7 lists every branch with its link.
+The branch is one runnable tree that combines 21 audited topic branches. Every topic also exists as its own `feat/*` branch on the fork, so you can cherry-pick or open a PR for a single feature. [Standalone branch directory](#standalone-branch-directory)
 
-**Scale and scope.** Almost everything here uses very small models (roughly 17K to 66K trainable parameters, one to six layers), byte-level or small BPE vocabularies, synthetic recall tasks and small prose samples, and runs on CPU. The results say something about mechanisms at that scale. They are not language-model benchmarks and I make no claim that they transfer to larger models.
+**Scale and scope.** Most experiments use small models, byte-level or small BPE vocabularies, synthetic recall tasks and small prose samples, and run on CPU. The depth experiments extend to eight layers. The results describe behavior on these tasks and at these scales.
 
 ## Contents
 
@@ -15,6 +15,7 @@ The branch is one runnable tree that combines fifteen topic branches. Every topi
 - [4. DiffusionBlocks, K-scaling & H-Net workarounds (D#51)](#4-diffusionblocks-k-scaling--h-net-symmetrical-io-workarounds-d51)
 - [5. Continual-learning unlearning & trust gate (R8-R12)](#5-continual-learning-unlearning--trust-gate-r8r12)
 - [6. Honest negatives & additional partner diagnostics](#6-honest-negatives--additional-partner-diagnostics)
+- [Wave 28 and 29](#wave-28-and-29)
 - [7. Reproducing benchmarks & standalone branch directory](#7-reproducing-benchmarks--standalone-branch-directory)
 
 ## Experimental standards
@@ -22,8 +23,8 @@ The branch is one runnable tree that combines fifteen topic branches. Every topi
 Every benchmark in this branch follows the same protocol. If you add one, please hold it to the same bar.
 
 - **Parameter-matched comparisons.** Architectures are compared at matched trainable-parameter counts (the spread is reported in every doc, typically `<= 3%`, and at most `5%`), with the hidden width adjusted per architecture. Matched update budgets and matched token counts are used throughout.
-- **Disjoint development and held-out seeds.** Hyperparameters are chosen on development seeds `(11, 22, 33)` only. The code and tests are then frozen at a commit, and the held-out run happens once on five fresh seeds that were never used before. The benchmark scripts enforce this with an exclusive lock file so a held-out cohort cannot be run twice by accident.
-- **Paired statistics with multiplicity control.** Comparisons are paired Student-t tests across seeds (`n = 5`, `df = 4`) with Holm-Bonferroni correction inside each pre-declared family of contrasts. Reports give raw and Holm-adjusted `p` values and confidence intervals. With five seeds, intervals are wide, and I say so wherever it matters.
+- **Disjoint development and held-out seeds.** Hyperparameters are chosen on development seeds `(11, 22, 33)`. The code and tests are frozen before the held-out run, which generally uses five fresh seeds. The Wave 28 unequal-depth study uses ten. Canonical benchmark commands use an exclusive lock file to prevent accidental reruns at the same output path.
+- **Paired statistics with multiplicity control.** Comparisons use paired Student-t tests across seeds with Holm-Bonferroni correction within each pre-declared family. Reports give raw and adjusted `p` values and confidence intervals. See each report for its sample size and interval construction.
 - **`FormatControl` baselines.** A control arm trains on a fresh stream from the original task distribution instead of the new domain. It separates "the model forgot" from "the model lost the answer format".
 - **Exact causality checks.** Every sequence model is checked for future-token leakage: changing tokens after position `t` must change the output at `t` by exactly `0.0`, for both the step-by-step path and the vectorized training path. These are unit tests, not approximations.
 - **Honest reporting of null and negative results.** Where a hypothesis failed or a test lacked power, the doc says so in the first paragraph. Sections 3 to 6 contain several such results on purpose.
@@ -145,6 +146,30 @@ This line of work builds a BPE prose distraction suite (matched focus vs distrac
 
 **Other continual-learning branches** (standalone, not merged here): [`feat/sleep-consolidation-v2`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/sleep-consolidation-v2), [`feat/titans-episodic-meta`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/titans-episodic-meta), [`feat/titans-wake-to-sleep-transfer`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/titans-wake-to-sleep-transfer) and [`feat/integrated-cl-suite-v4-selective-lwf`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/integrated-cl-suite-v4-selective-lwf). They are earlier or parallel explorations and have not been brought up to the standards in this document, so treat their numbers as preliminary.
 
+## Wave 28 and 29
+
+### Content-addressed KV memory
+
+Wave 29 (I#48 × I#10 × D#52, `3f988770`) adds a bounded, write-gated KV bank to dense local attention with `W = 24`. The multiscale trunk with `SalienceKVSWABlock` reaches `99.7%` mean recall across lags `48/80/128`, up `47.9 pp` over dense SWA (`p_holm < 0.00001`). Recall at lag `16` is `100%`, and templated prose BPB is `0.454` versus `0.485` for dense SWA. The narrow-trunk variant reaches `97.1%` mean beyond-window recall. Streaming evaluation throughput drops by `40%` and `45%` for the multiscale and narrow variants, respectively. [Wave 29 KV memory report](w29-i48-d52-content-addressed-kv-swa.md)
+
+- **Task capacity.** This is a near-ceiling synthetic four-choice task with four bindings and 16 bank slots. Generalization to natural long-range dependencies remains untested.
+- **Stride control.** Both variants score reads by query–key dot product. The `stride_kv` control writes every eighth position, and all 4,480 queried value positions fall at indices `{1,4,7,10}`. Its zero direct value hits follow from that alignment. Other stride phases and denser write schedules remain open comparisons.
+- **Bank-hit diagnostic.** A hit records whether the queried value position is in the bank at answer time. The salience variants record `85–94%` hits. Higher recall shows that direct hits are unnecessary for some correct answers. Which alternate path supplied those answers, and whether a direct hit suffices, remain open.
+- **Statistical interpretation.** `p_holm` is the Holm-adjusted paired-test p-value and determines significance within the declared comparison family. The displayed `< 0.00001` is a reporting bound. The report's “Holm-Adjusted CI” columns are rank-specific Bonferroni-step intervals. Their coverage is per comparison and they can disagree with the Holm significance decisions.
+- **Selection and training.** The salience variant was selected on development seeds. Its discrete selection sends gradients to the salience scorer only through the gates of selected tokens. One narrow-trunk seed reached just `80.5%` recall at lag `128`. Absolute throughput reflects shared-host load.
+
+### Other Wave 28 and 29 results
+
+**Dilated causal SWA (I#48 × I#10, `f8d34e12`).** Fixed geometric taps reach `52.97%` beyond-window recall on the multiscale trunk versus `52.92%` for dense SWA. The narrow `tmt0x3+dilated_swa` variant loses `41.72 pp` at lag `16` relative to narrow dense SWA. The lack of improvement for the multiscale trunk and the narrow model's in-window loss motivated the Wave 29 bank. [Wave 28 dilated SWA report](w28-i48-beyond-window-landmark-swa.md)
+
+**Hardware-agnostic operator dispatch (D#51, `241724ad`).** The opt-in `BackendOps` interface covers recurrence scans, causal SWA and output projection. Against `generic_mlx`, `compiled_chunked` gives `1.14×–1.46×` forward-only speedups in the 8 of 12 cells with Holm-significant gains. MLX peak memory falls by `25.7%` for `tmt0` forward and backward at `B = 8, T = 32` and by `43.7%` in the `tmt0` training run. Maximum FP32 differences are `1.19e-6` forward and `5.96e-8` for gradients. `generic_mlx` and the direct baseline tie exactly on BPB and recall. There are zero Holm-significant BPB or recall differences between the compiled and generic paths. Small-batch forward and backward throughput falls below the generic path for `tmt0` and `tmt0x3+swa` at `B = 1, T = 16`. [Wave 28 dispatch report](w28-d51-ops-backend-dispatch.md)
+
+**Heavy-rear depth at `K = 4` (D#51, `1ed10eb2`).** All `9/9` preregistered `tmt0` BPB contrasts are Holm-significant. The steep heavy-rear partition `[1,1,2,4]` improves BPB by `2.678` versus `[2,2,2,2]` and still trails end-to-end training by `1.079` BPB. There is no Holm-significant quality loss in the 12 staleness contrasts across the tested `tau` values. Greedy `local_ce` has lower BPB point estimates than `diffusion` in `6/6` cells (`0/6` Holm-significant) and `43%` lower analytic peak stage memory at `tau = 0`. [Wave 29 depth scaling report](w29-d51-heavy-rear-k4-batch-scaling.md)
+
+**Ten-seed unequal-depth study and H-Net (D#51, `2e096553`).** On `tmt0` and `gdn`, `[1,2,3]` beats `[2,2,2]` on `10/10` seeds, with mean BPB changes of `−1.392` and `−0.936` respectively. Wave 27 tested the heavy-front `[3,2,1]` partition. The Wave 28 H-Net envelope adapter reduces byte BPB from `3.970` to `3.268` versus the latent bridge (`−0.702` BPB, `p_holm = 0.00002`), closing about `58%` of the gap from the latent bridge to end-to-end training. The compressed `hnet_bottleneck_env_k3` path leaves that gap open, at `+0.033` BPB versus the latent bridge (`p_holm = 0.80248`). [Wave 28 unequal partitions and H-Net report](w28-d51-high-power-unequal-123.md)
+
+**Decoupled tied heads (D#41, `50d76c0e`).** `rmsnorm_scale` and rank-4 `lowrank_proj` add at most `1.85%` of the untied parameter count. Savings are roughly `34–35%` on byte `tmt0`, `42–45%` on BPE models and `29–30%` on byte `tmt0x3+swa`. Neither adapter closes both the byte BPB and BPE SWA recall gaps. The Wave 29 follow-up is active. [Wave 28 tied-head report](w28-d41-decoupled-tied-head.md)
+
 ## 7. Reproducing benchmarks & standalone branch directory
 
 ### Environment
@@ -160,11 +185,11 @@ pip install -e '.[test]'          # macOS; on Linux/WSL use: bash scripts/instal
 pytest -q
 ```
 
-On the branch as published: `544 passed` (CPU MLX).
+The full compiled MLX CPU run on WSL1 `Ubuntu` completed with `713 passed in 804.63s`, zero failures and zero skips. It includes tied-head dispatch and MLX-free checkpoint validation tests.
 
 ### Key benchmarks
 
-All commands run from the repository root. Use `dev` mode to experiment; `held_out` modes are single-attempt by design and refuse to run twice. Outputs go to the git-ignored `runs/` directory.
+Run commands from the repository root and use `dev` mode to experiment. The canonical `held_out` commands lock their configured output paths. An alternate output path can acquire a fresh lock. Outputs go to the git-ignored `runs/` directory.
 
 ```bash
 # Batched training and parallel sweep
@@ -206,7 +231,7 @@ Each report documents its own frozen commit, held-out seeds and the exact held-o
 
 ### Standalone branch directory
 
-Every link below was checked against the fork's branch list.
+Every link below was checked against the fork's branch list. The W26B consolidation entry includes three nested topic branches in the same row.
 
 | Topic | Branch | Included in showcase |
 | --- | --- | --- |
@@ -214,10 +239,7 @@ Every link below was checked against the fork's branch list.
 | Parallel sweep runtime (I#9) | [`feat/parallel-sweep-runtime`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/parallel-sweep-runtime) | yes |
 | `tmt1` gated trace block | [`feat/gated-trace-block`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/gated-trace-block) | yes |
 | Linux/WSL CUDA install and sweep scripts | [`feat/linux-cuda-install`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/linux-cuda-install) | yes |
-| `gdn` / `cms` blocks | [`feat/gdn-cms-block`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/gdn-cms-block) | yes (via the W26 branch) |
-| I#48 / I#7 hybrid `CausalSWABlock` | [`feat/i48-hybrid-recall-headroom`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/i48-hybrid-recall-headroom) | yes (via the W26 branch) |
-| W26 SWA continual-learning consolidation | [`feat/w26-hybrid-swa-cl-consolidation`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w26-hybrid-swa-cl-consolidation) | yes (via the W26B branch) |
-| W26B four-domain eviction CL (includes the three above) | [`feat/w26-swa-cl-tight-budget-4domain`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w26-swa-cl-tight-budget-4domain) | yes |
+| W26B four-domain eviction CL | [`feat/w26-swa-cl-tight-budget-4domain`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w26-swa-cl-tight-budget-4domain), including [W26 SWA continual learning](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w26-hybrid-swa-cl-consolidation), [I#48 / I#7 hybrid SWA](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/i48-hybrid-recall-headroom) and [`gdn` / `cms` blocks](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/gdn-cms-block) | yes |
 | I#10 strictly-online 2x2 RTRL | [`feat/i10-complex-rtrl-traces`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/i10-complex-rtrl-traces) | yes |
 | I#10 x I#48 beyond-window synthesis | [`feat/w26-i10-i48-complex-swa-hybrid`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w26-i10-i48-complex-swa-hybrid) | yes |
 | D#51 DiffusionBlocks and int8 DiLoCo | [`feat/w26-d51-diffusion-blocks-recurrent`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w26-d51-diffusion-blocks-recurrent) | yes |
@@ -228,6 +250,12 @@ Every link below was checked against the fork's branch list.
 | D#41 opt-in input/output weight tying and batched throughput | [`feat/w27-d41-weight-tying-batch`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w27-d41-weight-tying-batch) | Yes |
 | D#51 unequal `K = 3` block sizes and dual-resolution H-Net bridge | [`feat/w27-d51-unequal-blocks-hnet`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w27-d51-unequal-blocks-hnet) | Yes |
 | R12b `5x` unchanged-fact preservation | [`feat/w27-r12-5x-unchanged-preservation`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w27-r12-5x-unchanged-preservation) | Yes |
+| W28 D#51 unequal `K = 3` and H-Net | [`feat/w28-d51-high-power-unequal-123`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w28-d51-high-power-unequal-123) | yes |
+| W28 I#48 × I#10 dilated causal SWA | [`feat/w28-i48-beyond-window-landmark-swa`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w28-i48-beyond-window-landmark-swa) | yes |
+| W28 D#51 operator dispatch | [`feat/w28-d51-ops-backend-dispatch`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w28-d51-ops-backend-dispatch) | yes |
+| W28 D#41 decoupled tied heads | [`feat/w28-d41-decoupled-tied-head`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w28-d41-decoupled-tied-head) | yes |
+| W29 D#51 heavy-rear `K = 4` depth scaling | [`feat/w29-d51-heavy-rear-k4-batch-scaling`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w29-d51-heavy-rear-k4-batch-scaling) | yes |
+| W29 I#48 × I#10 × D#52 content-addressed KV memory | [`feat/w29-i48-d52-content-addressed-kv-swa`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w29-i48-d52-content-addressed-kv-swa) | yes |
 | D#41 vectorized MoE for traces | [`feat/mlx-moe-traces-coherence-v2`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/mlx-moe-traces-coherence-v2) | no (standalone) |
 | Sleep consolidation v2 | [`feat/sleep-consolidation-v2`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/sleep-consolidation-v2) | no (standalone) |
 | Titans episodic meta-learning | [`feat/titans-episodic-meta`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/titans-episodic-meta) | no (standalone) |

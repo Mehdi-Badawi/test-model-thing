@@ -43,7 +43,9 @@ _While I personally don't use LLM agents (due to $$$ requirements), LLM contribu
 
 ## Community Research & Continual Learning Showcase (`mehdi/research-showcase`)
 
-This branch is a single, runnable integration of a body of experiments I have been running on top of Jack's TMT codebase, written up so that anyone in the community can check, reproduce, cherry-pick or argue with it. It combines fifteen topic branches (each of which also lives on its own as `feat/*` on [my fork](https://github.com/Mehdi-Badawi/test-model-thing), so you can open a PR for just the piece you care about) into one tree where every block, script and doc works together and the full test suite passes (544 tests, CPU, no skips).
+This branch is a single, runnable integration of a body of experiments I have been running on top of Jack's TMT codebase, written up so that anyone in the community can check, reproduce, cherry-pick or argue with it. It combines 21 audited topic branches, each available as a standalone `feat/*` branch on the fork. See the [branch directory](docs/RESEARCH_OVERVIEW.md#standalone-branch-directory).
+
+The full compiled MLX CPU suite passed all **713 tests** on WSL1 `Ubuntu` in `804.63 s`, with zero failures and zero skips.
 
 What is in it: batched `(B, T)` training, a parallel sweep runtime, new recurrent blocks (`tmt1`, `gdn`, `cms`, `swa`, `complex_rot`, a 2x2 structured-RTRL block), a causal sliding-window-attention hybrid, memory-capped continual-learning benchmarks, DiffusionBlocks/DiLoCo comparisons, and a BPE-prose unlearning suite with a preservation-aware sleep variant, opt-in input/output weight tying (off by default), and unequal-block-size experiments for decoupled H-Net training.
 
@@ -69,6 +71,17 @@ All numbers are held-out means over five fresh seeds unless noted, on small mode
 | Vectorised MoE traces (Apple GPU) | D#41 | `105k tok/s` at B=64 with compiled gather-based sparse expert matmuls | Slower than matched dense models (`175-247k tok/s`); `0` valid ASTs at 128 updates; 3 seeds, measured under CPU contention; standalone branch only | [overview §6](docs/RESEARCH_OVERVIEW.md#6-honest-negatives--additional-partner-diagnostics) |
 | Unlearning and trust gate (R8-R12) | Continual Learning / R12 Unlearning | Replacement unlearning cuts obsolete answers at `10x` exposure by `38-71 pp` to `0.0-2.2%`, with `0` wrong or stale writes | Unchanged-fact recall at `5x` exposure dips `5.9-14.4 pp`, which is the next target | [R12](docs/bpe-unlearning-trust-gate.md) |
 
+### Wave 28 and 29
+
+| Topic | Result | Scope | Details |
+| --- | --- | --- | --- |
+| Content-addressed KV memory with local SWA (I#48 × I#10 × D#52) | `SalienceKVSWABlock` reaches `99.7%` mean recall at lags `48/80/128` (`+47.9 pp` vs dense SWA, `p_holm < 0.00001`), `100%` at lag `16`, and `0.454` prose BPB | Four synthetic bindings fit in a 16-slot bank. The stride-8 write control misses all queried value positions. Streaming evaluation throughput falls by `40–45%` versus dense SWA. | [Wave 29 KV memory](docs/RESEARCH_OVERVIEW.md#content-addressed-kv-memory) |
+| Operator dispatch (D#51) | `BackendOps` with `compiled_chunked` gives `1.14×–1.46×` forward speedups in 8 of 12 cells and `25.7%–43.7%` lower MLX peak memory in the cited `tmt0` runs | Maximum differences are `1.19e-6` forward and `5.96e-8` for gradients. There are zero Holm-significant BPB or recall differences versus `generic_mlx`. | [Wave 28 dispatch](docs/w28-d51-ops-backend-dispatch.md) |
+| Heavy-rear depth scaling (D#51) | At `K = 4`, `[1,1,2,4]` lowers `tmt0` BPB by `2.678` versus `[2,2,2,2]`. All 9 `tmt0` partition and end-to-end contrasts are Holm-significant. | `0/12` staleness contrasts show significant degradation. `local_ce` has lower BPB point estimates in `6/6` cells and uses `43%` less analytic peak stage memory at `tau = 0`. | [Wave 29 depth scaling](docs/w29-d51-heavy-rear-k4-batch-scaling.md) |
+| Unequal `K = 3` partitions and H-Net (D#51) | At `n = 10`, `[1,2,3]` beats `[2,2,2]` on all seeds for `tmt0` and `gdn`. The H-Net envelope adapter lowers byte BPB by `0.702` versus the latent bridge (`p_holm = 0.00002`). | The `tmt0x5+swa` partition result is inconclusive after Holm correction. `hnet_bottleneck_env_k3` leaves the latent-bridge gap open. | [Wave 28 partitions and H-Net](docs/w28-d51-high-power-unequal-123.md) |
+| Decoupled tied heads (D#41) | `rmsnorm_scale` and rank-4 `lowrank_proj` add less than `2%` of untied parameters and preserve roughly `42%–45%` parameter savings on BPE. | Neither head closes both the byte BPB and BPE SWA recall gaps. The Wave 29 follow-up is active. | [Wave 28 tied heads](docs/w28-d41-decoupled-tied-head.md) |
+| Dilated causal SWA (I#48 × I#10) | Fixed geometric taps give `52.97%` beyond-window recall versus `52.92%` for dense SWA on the multiscale trunk. | The narrow `tmt0x3+dilated_swa` arm loses `41.72 pp` at lag `16` versus narrow dense SWA, motivating Wave 29's KV bank. | [Wave 28 dilated SWA](docs/w28-i48-beyond-window-landmark-swa.md) |
+
 ### Quick start
 
 ```bash
@@ -87,7 +100,7 @@ tmt train --seed 325 --run run --batch-size 8 --seq-len 64
 tmt sweep grid.json sweep.json --seed 325 --workers 2
 ```
 
-The `held_out` modes of the benchmark scripts are single-attempt by design (they take a lock file so the held-out seeds cannot be reused), so use `dev` mode to experiment. More reproduction commands and a table of standalone branches are in [`docs/RESEARCH_OVERVIEW.md`](docs/RESEARCH_OVERVIEW.md#7-reproducing-benchmarks--standalone-branch-directory).
+Use `dev` mode to experiment. Canonical `held_out` commands use exclusive locks scoped to the output path. For reproduction commands and standalone branches, see [the research overview](docs/RESEARCH_OVERVIEW.md#7-reproducing-benchmarks--standalone-branch-directory).
 
 ## Installation
 
