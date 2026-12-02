@@ -1,42 +1,50 @@
-# TMT Swarm Coordinator Handoff — Wake #39
+# TMT Swarm Coordinator Handoff — Wake #40
 
-- **Timestamp:** `2026-12-01 ~18:31 CST` (`2026-12-02 ~00:31 UTC`)
-- **Codex Sprint Deadline:** `2026-12-01 17:00 PST` (`19:00 CST` / `20:00 EST` — **`~29 min` remaining**)
-- **Watchdog Cron:** `scheduled-task:1a87a24d-dbb9-4719-8699-a7184298a6f7` (`15 min` cadence; **ON NEXT WAKE AFTER `19:00 CST` (`17:00 PST`)**, raise interval from `15 min` to `45–60 min` for balanced 5-provider continual iteration)
+- **Timestamp:** `2026-12-01 ~19:02 CST` (`2026-12-02 ~01:02 UTC`)
+- **CRITICAL QUOTA EVENT — Codex Global Weekly Usage Limit Hit (`2026-12-02T00:41Z–00:43Z`, resets `Dec 7th, 2026`):**
+  - All `11` remaining Codex threads (`4` Host R + `6` VPS + `1` MacBook Air `D#52` Robin) and newly launched `MAC-W24-CODEX-MLX-MAXSIM-RECALL-OOD-V2` failed with `"Usage limit reached"`.
+  - **DO NOT** launch, restart, or steer ANY `codex` thread until credits are added or quota resets (`Dec 7th, 2026`).
+  - Pivoted immediately via `existing_worktree` to non-Codex providers (`claudeAgent`, `cursor/grok-4.7`, `antigravity/gemini-4-hydrogen`) across Host R & VPS (`0` compute lost on frozen/mid-flight worktrees).
+- **Watchdog Cron (`scheduled-task:1a87a24d-dbb9-4719-8699-a7184298a6f7`):** Left at `15 min` during Wake #40 per plan; **ON WAKE #41**, raise interval from `15 min` (`900000 ms`) to `45–60 min` (`2700000–3600000 ms`) for steady multi-provider continual iteration.
 - **Ops Repo / Branch:** `C:\Users\15126\test-model-thing-ops` (`origin swarm/ops`, **NEVER** push/PR/comment to `upstream` `jrz97619761/test-model-thing`)
-- **Upstream Discussion State:** `DISCUSSIONS=8 OPEN_ISSUES=18 OPEN_PRS=2` (`0` new discussion/PR updates since `2026-12-01T23:18Z`; `I#15` & `I#53` inspected and tracked in [DISCUSSIONS.md](file:///C:/Users/15126/test-model-thing-ops/swarm/DISCUSSIONS.md))
-- **Staged PR Drafts:** **`89` total** (`#01–#89`), **`0` unaudited completed branches**
-  - Newly staged in Wake #39:
-    - [#86 — Token-Level MaxSim Contrastive Adapter Router](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/86-mlx-metal-maxsim-prose-router.md) (`APPROVED`, `0/0/0/0`, `290 passed, 24 skipped in 342.32s`)
-    - [#87 — Partner D#51 DiffusionBlocks vs Causal Blocks](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/87-diffusion-blocks-recurrent-tmt-d51.md) (`APPROVED` / `PASS (ACCEPT)`, `0/0/0/1`, `287 passed in 195.00s`)
-    - [#88 — Partner D#49 Recurrence Starvation, SMT & CMS-FFN](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/88-recurrence-starvation-smt-cms-d49.md) (`APPROVED` / `PASS`, `0/0/0/2`, `287 passed in 185.71s`)
-    - [#89 — Adapter OOD Near-Collision Margin Calibration](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/89-adapter-ood-margin-near-collision.md) (`PASS WITH CONDITIONS`, `0/0/1/3` [5 `.local` ancestors require owner squash pre-upstream], `304 passed, 19 skipped in 294.91s`)
+- **Upstream Discussion State:** `DISCUSSIONS=8 OPEN_ISSUES=18 OPEN_PRS=2` (`0` new discussion/PR updates since `2026-12-01T23:18Z`; tracked in [DISCUSSIONS.md](file:///C:/Users/15126/test-model-thing-ops/swarm/DISCUSSIONS.md))
 
-## Active Fleet (`14/14` Running — All `full-access`; All `gpt-6.2-sol` Verified `serviceTier: "ultrafast"`)
+## Staged PR Drafts (`91` Total — `#01–#91`) & Completed Work Harvested in Wake #40
+- **[PR Draft #90 — Strong-T0 Metal BPE TemporalWiki](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/90-mlx-metal-strong-t0-temporal-wiki.md):** **`APPROVED`** (`R-REAUDIT-CLAUDE-MLX-STRONG-T0-TEMPORAL-WIKI`, `claude-sonnet-5-5`, **`0/0/0/0`**, **`294 passed in 298.99s (0:04:58)`** Host R WSL1 CPU on `229a530fec1e6441a7848c0d08ebb766e0832324` preserving `src/` freeze `32467c13`).
+- **[PR Draft #91 — Partner D#41 Vectorized MoE-for-Traces v2](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/91-mlx-moe-traces-coherence-v2-d41.md):** **`PASS`** (`R-AUDIT-CLAUDE-MLX-MOE-TRACES-V2`, `claude-sonnet-5-5`, **`0` Crit / `0` High / `1` Med [`M1`: `3` `.local` ancestors `84cfb17`, `f9e217d`, `e50a855` requiring owner squash pre-upstream] / `2` Low**, **`324 passed in 269.61s (0:04:29)`** Host R WSL1 CPU on `9ded5a8d1c08b4f21d9b66df69d76b1ea47213ea` preserving freeze `7fcaf4c510`).
+- **Pre-Quota Fix + Final Re-Audit In Flight:** `R-W24-FIX-BPE-PROSE-GENERAL-CONFLICT` completed & pushed `a051b5108fdb73b0b8fcd600257fd9068ed2b97a` (`141 passed in 541.74s`) -> final Claude re-audit running.
+- **VPS `D#51` Rescue Completed (`local-only` on VPS):** [VPS-W24-RESCUE-CLAUDE-D51-HIGH-POWER: Rescue Partner D#51 High-Power Held-Out & Report](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:9660cfdb7d9908c8dab6267bdfce39ea9b81ec2dd8e09352a0986a4f5deae70c) harvested `232/232` held-out on freeze `18eaa87beb129f8f1a7da6072dd19c0a26233320`, verified `5/8` Holm-corrected contrasts vs local CE (`-0.077..-0.193` BPB) and `0/8` vs E2E (`p=1`), committed `e49288ee354a156bdaba0a4ecac297b27f32ca54` (`docs/diffusion-blocks-high-power-d51.md`, `0B` `src/ test/` diff, **`290 passed in 200.64s`**). Needs push from VPS/machine with credentials + cross-family audit.
 
-- **Host R (`6/6` — `1` Claude + `5` Codex `gpt-6.2-sol` `ultrafast`):**
-  1. [R-REAUDIT-CLAUDE-MLX-STRONG-T0-TEMPORAL-WIKI: Final Read-Only Re-Audit of Remediation 229a530 (src/ Freeze 32467c1)](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:3dd1394e72f7146c1e90fabc797566180c6cceb008c61293e4bc4ec1286ee1f8) (`claude-sonnet-5-5`)
-  2. [R-W23-FIX-UNIFIED-CL-SUITE-V4: Parameterize Host-R Launcher & Close Claude M1 & L1-L4 Preserving src/test Freeze 61527b1](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:211b261725f513ce04a4d6fa76571f98f334b20a2214e121c76eef916ac6856e) (`gpt-6.2-sol`, `ultrafast`)
-  3. [R-W24-FIX-BPE-PROSE-GENERAL-CONFLICT: Docs-Only Remediation of Claude M1 & L1-L3 Preserving Freeze 57dd06b](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:dcf2f146de866be2a8797261113dbad3aef8992e23600c5e8e4776e1615a8c6f) (`gpt-6.2-sol`, `ultrafast`)
-  4. [R-W24-FIX-R10-STABILITY-MULTITOKEN: Docs-Only Remediation of Claude M1-M2 & L1-L3 Preserving Freeze 86e04a3](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:430f5a19c70365361629866086f098b7474e85b02b2439a48cdd3c75bffb8d27) (`gpt-6.2-sol`, `ultrafast`)
-  5. [R-W24-CODEX-R10-FACTORED-ABLATION-CADENCE: Wave 24 Single-Factor R10-Stable Ablation & Cadence-Matched Chatter Control](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:5d677b085c42125bda40c50c3bc7f42202c69b84df97af8641468c2a5ae5ef74) (`gpt-6.2-sol`, `ultrafast`)
-  6. [R-W24-CODEX-BPE-REV-AWARE-R8-CONTROL: Wave 24 Revision-Aware R8-Conflict Control & Noisy/Unsigned Metadata Stress Test](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:f448aa86bc978908888b147756209a26bf9ba86d4cb1f45474ff15c856b3a734) (`gpt-6.2-sol`, `ultrafast`)
+## Active Non-Codex Fleet (`11` Running: `6` Host R + `5` VPS; All `full-access`)
 
-- **VPS (`6/6` — `6` Codex `gpt-6.2-sol` `ultrafast`):**
-  7. [VPS-W23-CODEX-DILOCO-HETEROGENEOUS-CHAIN: Partner D#47 Asymmetric Pipeline Layer Chaining, Activation Compression & Nondeterminism-Safe Byzantine DiLoCo](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:889624c6b7ab98c838596eda11b871a203b0506fb75f27abcc8e7510d03387c6) (`gpt-6.2-sol`, `ultrafast`, `D#47`)
-  8. [VPS-W24-CODEX-NONDEGEN-STARVATION-SMT-D49: Wave 24 Partner D#49 Non-Degenerate (>=75% Zero-Delay) Titans Starvation, SMT & CMS-FFN Test](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:cb39fb91dafed789ec9726d3cd998b51b7e35338438c423c32e2a26bb2e32357) (`gpt-6.2-sol`, `ultrafast`, `D#49`)
-  9. [VPS-W24-CODEX-HYBRID-RECURRENT-ATTENTION-I48: Partner I#48/I#7 Hybrid Recurrent-Attention (GDN/TMT0 + Sliding-Window Attention) vs Pure Recurrent Stack](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:cb3e1edd0288bf8703c6ad307117e77831aa4e671a9a0d48f1543045b3b797d2) (`gpt-6.2-sol`, `ultrafast`, `I#48/I#7`)
-  10. [VPS-W24-CODEX-T4-3POINT-PROSE-ANCHOR: Wave 24 3-Point Interior Rate Grid & <=25KB Prose-Anchor T0->T4 TemporalWiki Stabilization](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:7725ec508b768ec92041868886b2e32220dd21bdfa420af83efe10a6df9fd3c2) (`gpt-6.2-sol`, `ultrafast`)
-  11. [VPS-W24-CODEX-D51-DIFFUSION-HIGH-POWER-N12: Wave 24 Partner D#51 Higher-Power (n=10) DiffusionBlocks & Async 2-Peer Sync](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:000363dcdc7abe23658690f2b2d9654675805d4f83e4d9b8262300e4ad04fae3) (`gpt-6.2-sol`, `ultrafast`, `D#51`)
-  12. [VPS-W24-CODEX-KG-MEMORY-ROUTING-I15: Wave 24 Partner I#15 Deep Personalized-PageRank KG Injection vs Naive Addition & Flat RAG](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:7b89a73bd3eee560f6e5c00145e86304d089ecb9a32dfac57178d87fd9e455b5) (`gpt-6.2-sol`, `ultrafast`, `I#15`)
+- **Host R (`6/6` — `3` Claude Sonnet 5.5 + `2` Cursor Grok 4.7 + `1` Antigravity Gemini 4 Hydrogen):**
+  1. [R-REAUDIT-CLAUDE-BPE-PROSE-GENERAL-CONFLICT: Final Read-Only Re-Audit of Docs Remediation a051b51 (Freeze 57dd06b)](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:810f8e7cf80ec3adc9709f3c9178ca315f3cf632df0fc1ea8a2458f0226682ab) (`claude-sonnet-5-5`)
+  2. [R-W24-RESCUE-GROK-UNIFIED-CL-SUITE-V4: Rescue Docs & Launcher Remediation Preserving src/test Freeze 61527b1](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:d6802f436fdb2c6ef47c81db61dd8528db19dfa15af4934f290b2dad0833c32e) (`cursor/grok-4.7`, `existing_worktree`)
+  3. [R-W24-RESCUE-HYDROGEN-R10-STABILITY-DOCS: Rescue Docs-Only Remediation of Claude M1-M2 & L1-L3 Preserving Freeze 86e04a3](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:647ef9dc915c5b75f34d5224bb8a4ab592732e470f8e0568f2a9c35d7728080e) (`antigravity/gemini-4-hydrogen`, `ordinal: 2`, `existing_worktree`)
+  4. [R-W24-RESCUE-CLAUDE-BPE-REV-AWARE-R8: Rescue Held-Out Completion & Report on Freeze d0d4a6a](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:716edee5a85308d45954c1b4bbf764e17e1b80bc1647f76a3557d52d4b3520b7) (`claude-sonnet-5-5`, `existing_worktree`, awaiting live background held-out)
+  5. [R-W24-RESCUE-GROK-R10-FACTORED-ABLATION: Rescue Wave 24 Single-Factor R10-Stable Ablation & Cadence-Matched Chatter Control](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:9b18af22ed4821c7345f0b1dad0e2fe26b2e8d06fe93e10aa5d4d2e7faa9862c) (`cursor/grok-4.7`, `existing_worktree`)
+  6. [R-W24-CLAUDE-ADAPTER-OOD-NEGATIVE-MARGIN-V2: Negative-Margin Near-Collision OOD Rejector & Multi-Token Adapter Recall Closure](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:4e364ffc3c8c8886082f86eadfbdb11e5f5084846fcc0b5199de586bce5aa369) (`claude-sonnet-5-5`, stacked on PR Draft `#89`)
 
-- **MacBook Air (`2/2` — `darwin/arm64` Metal GPU, `gpt-6.1-terra`):**
-  13. [MAC-W23-CODEX-MLX-ROBIN-FUNCTION-RECALL: Partner D#52 Function-Definition Long-Range Recall Benchmark (Base vs Raw-Text Index vs Summary Tree vs Internal Robin Module) on Metal GPU](t3-thread://v2/96b0305f-4135-48fe-b9c5-766041200d08/mcp:96c1bdbe-b6e2-4a26-8df9-aa1b2951f87c) (`D#52`, `ordinal: 3`, fresh cohort `(2101..2145)` + per-arm telemetry)
-  14. [MAC-W24-CODEX-MLX-MOE-TRACES-V2: Partner D#41 Vectorized Metal MoE-for-Traces, UTF-8 Safe Scoring & Longer-Budget Code Coherence](t3-thread://v2/96b0305f-4135-48fe-b9c5-766041200d08/mcp:launch:0c333b0cee006a1c60e787aa7f6db77bc9e38c86fcfe212ec530f52c1ce25bfb) (`D#41`)
+- **VPS (`5/6` Running — all `claude-sonnet-5-5`, `full-access`, `existing_worktree`; `1` slot open after `D#51` finished):**
+  7. [VPS-W24-RESCUE-CLAUDE-NONDEGEN-D49: Rescue Partner D#49 Held-Out (4101..4145) & Report on Freeze 794bd105](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:cee0b7db28c7f82304cbfaf3669a8473a7dd79aa7151e7b03f0bab2c18078f5a) (`D#49`)
+  8. [VPS-W24-RESCUE-CLAUDE-T4-3POINT-PROSE: Rescue Wave 24 3-Point Interior Rate Grid & <=25KB Prose-Anchor T0->T4](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:b6709f6c86f022c7c2fd528d7ca5ce6b52c5eeda95052e5b05e405e4dc1b2686)
+  9. [VPS-W24-RESCUE-CLAUDE-D47-DILOCO: Rescue Partner D#47 Asymmetric Pipeline Chaining & Byzantine DiLoCo](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:ce908525014b636ff9ee7dc4f25ecc08698ace6f158262ae5a69aa64c5e8daa7) (`D#47`)
+  10. [VPS-W24-RESCUE-CLAUDE-I15-KG-PPR: Rescue Partner I#15 Deep Personalized-PageRank KG Memory Routing](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:bd02acd95bef2f9bb5154feccddeb7f0836cacf0df289995cd65f05d0ea501de) (`I#15`)
+  11. [VPS-W24-RESCUE-CLAUDE-I48-HYBRID-ATTN: Rescue Partner I#48/I#7 Hybrid Recurrent-Attention vs Pure Recurrent Stack](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:99295620277d9fc8c60edd76cce894d5647856d2a4b57da4aca9d8e11df9f303) (`I#48/I#7`)
 
-- **Host L (`0/3` active):** `3.93 / 15.92 GB` free RAM (`75.3%` used, `GATE: OK`), parked awaiting explicit user restart of Ubuntu WSL2 (`/bin/true` hung).
+- **MacBook Air (`0/2` — Needs User Action):** Codex weekly quota exhausted; `claudeAgent` unauthenticated (`claude auth login` needed on MacBook Air). **`D#52` Robin** ([MAC-W23-CODEX-MLX-ROBIN-FUNCTION-RECALL](t3-thread://v2/96b0305f-4135-48fe-b9c5-766041200d08/mcp:96c1bdbe-b6e2-4a26-8df9-aa1b2951f87c), freeze `b5cc1b62d302baa3e1370a48081d16db6f42d5af`) already completed its `1,176.93s` held-out (`25` configs, exact `0.0` detach, `97.5%`@256 / `92.5%`@512 text indexes, `100%` Robin parser-backed write rule) & wrote `docs/mlx-robin-function-recall.md`, sitting uncommitted in `/Users/mehdibadawi/.t3/worktrees/test-model-thing/feat-mlx-robin-function-80bd30274a5ac137`.
+- **Host L (`0/3`):** `3.72 / 15.92 GB` free RAM (`76.6%` used, `GATE: OK`), parked awaiting explicit user restart of Ubuntu WSL2 (`/bin/true` hung).
 
-## Next Wake Instructions
-1. Poll `t3_environment_links`, `t3_thread_list` across Host R / VPS / MacBook Air, `git -C C:\Users\15126\test-model-thing-ops fetch origin --prune`, `check_headroom.ps1 -ActiveWorkers 0 -MaxWorkers 3`, and upstream GitHub Discussions/Issues/PRs (read-only).
-2. Harvest any newly completed re-audits (`R-REAUDIT-CLAUDE-MLX-STRONG-T0-TEMPORAL-WIKI`), docs remediations (`R-W23-FIX-UNIFIED-CL-SUITE-V4`, `R-W24-FIX-BPE-PROSE-GENERAL-CONFLICT`, `R-W24-FIX-R10-STABILITY-MULTITOKEN` -> dispatch final Claude re-audits), and Wave 23/24 runs (`D#47`, `D#49`, `I#48/I#7`, `T4-3POINT`, `D#51-N10`, `I#15`, `R10-ablation`, `BPE-R8-control`, `D#52` Robin, `D#41` MoE v2 -> dispatch cross-family audits on completion).
-3. If `current local time >= 19:00 CST (17:00 PST)`, raise the watchdog schedule (`scheduled-task:1a87a24d-dbb9-4719-8699-a7184298a6f7`) interval from `15 min` (`900000 ms`) to `45–60 min` and continue balanced 5-provider continual iteration (`claudeAgent`, `codex`, `opencode` [if no 429], `cursor/grok-4.7`, `antigravity/gemini-4-hydrogen`).
+## Host R WSL1 Compiled CPU Pytest Command (Include Verbatim in Every Host R Prompt)
+```bash
+export PATH=/var/tmp/tmt-gated-gxx-74c392b3/bin:$PATH
+export MLX_CPU_CACHE_DIR=/var/tmp/tmt-mlx-cache
+export TMPDIR=/var/tmp
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=./src /root/tmt-venv-cpu/bin/pytest -q -p no:cacheprovider
+```
+*(Without these 3 env vars, `test_optimizer_traces_once` fails `assert 20 <= 2`; default WSL user uses `/root/tmt-venv-cpu`, not `/home/researcher/tmt-venv-cpu`.)*
+
+## Next Wake Instructions (Wake #41)
+1. **Raise watchdog cron `scheduled-task:1a87a24d-dbb9-4719-8699-a7184298a6f7`** interval from `15 min` to **`45–60 min`** (`2700000–3600000 ms`) via `schedule_task` (`19:00 CST` deadline has passed).
+2. Poll `t3_environment_links`, `t3_thread_list` across Host R / VPS / MacBook Air, `git -C C:\Users\15126\test-model-thing-ops fetch origin --prune`, `check_headroom.ps1 -ActiveWorkers 0 -MaxWorkers 3`, and upstream GitHub Discussions/Issues/PRs (read-only).
+3. Harvest any completed Host R & VPS threads (`R-REAUDIT-CLAUDE-BPE-PROSE-GENERAL-CONFLICT` -> **PR Draft #92**; `R-W24-RESCUE-GROK-UNIFIED-CL-SUITE-V4` & `R-W24-RESCUE-HYDROGEN-R10-STABILITY-DOCS` -> dispatch Claude final re-audits; VPS rescues -> cross-family audit on Host R once pushed from VPS, noting VPS lacks `origin` push creds unless pushed manually or fetched). Note `cursor/grok-4.7` takes ~3–4 min on startup (`itemCount` stays `2` briefly) before bursting into tool calls.
