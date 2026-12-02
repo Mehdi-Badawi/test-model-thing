@@ -145,6 +145,8 @@ class Block(nn.Module):
 
     def restore(self, fields: Fields) -> None:
         self._batch_size = self.validate_snapshot(fields)
+        self.validate_runtime(fields)
+
         for field, data in fields.items(): setattr(self, field, data)
         self.evaluate()
 
@@ -362,8 +364,6 @@ class _DiagonalTraceBlock(Block):
         )
 
     def restore(self, fields: Fields) -> None:
-        self.validate_runtime(fields)
-
         super().restore(fields)
 
         values = self.embedids.tolist()
@@ -581,3 +581,20 @@ LOSSES: dict[str, Any] = {
     'ceonly': CEOnlyLoss,
     'tmt0': TMT0Loss
 }
+
+# modern_blocks imports this module. If that import is still in progress the
+# classes do not exist yet; modern_blocks registers them as it finishes.
+import sys as _sys
+
+_loading = _sys.modules.get('tmt.model.modern_blocks')
+if _loading is None or hasattr(_loading, 'GatedDeltaNetBlock'):
+    from tmt.model.modern_blocks import ContinuumMemoryBlock, GatedDeltaNetBlock
+
+    BLOCKS['gdn'] = GatedDeltaNetBlock
+    BLOCKS['cms'] = ContinuumMemoryBlock
+
+_loading_hybrid = _sys.modules.get('tmt.model.hybrid')
+if _loading_hybrid is None or hasattr(_loading_hybrid, 'CausalSWABlock'):
+    from tmt.model.hybrid import CausalSWABlock
+
+    BLOCKS['swa'] = CausalSWABlock

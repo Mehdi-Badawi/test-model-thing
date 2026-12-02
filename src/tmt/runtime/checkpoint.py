@@ -84,6 +84,16 @@ def validate_config(config: blocks.Config, *, check_registry: bool = True) -> No
     else:
         for key in ('block', 'loss'): validation.instance(config[key], str, key)
     for key in ('dim', 'layers', 'spread'): validation.positive(config[key], f'config key \'{key}\'')
+    if 'block_stack' in config:
+        stack = config['block_stack']
+        validation.instance(stack, tuple, 'config key \'block_stack\'')
+        validation.require(
+            len(stack) == config['layers'],
+            f'block_stack length ({len(stack)}) must match layers ({config["layers"]})'
+        )
+        for name in stack:
+            if check_registry: validation.key_exists(name, BLOCKS)
+            else: validation.instance(name, str, 'block_stack entry')
     validation.positive(config['temp'], 'config key \'temp\'', strict = False)
 
     for value in config['lr']: validation.positive(value, 'config learning rate key', strict = False)
