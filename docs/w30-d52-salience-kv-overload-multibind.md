@@ -1,0 +1,439 @@
+# Wave 30 (`D#52` / `I#48`): Salience-KV Capacity Overload, Multi-Binding Definitions and In-Place Key Revision
+
+## Executive Summary
+
+Wave 29's `salience_kv` bank (`M = 16` slots) reached `99.7%` beyond-window recall, but only with `K = 4` definitions (`K ≪ M`). Wave 30 asks what happens when `K` approaches and exceeds `M`, and whether a content-addressed **in-place overwrite** (`salience_kv_overwrite`, zero extra parameters) helps when a definition is *revised*. Four parameter-matched arms (spread `0.24%`) were trained to identical budgets (`800` updates × `8` episodes + `8` prose docs, `lr 8e-3`) and evaluated **once** on fresh held-out seeds `(27901, 27912, 27923, 27934, 27945)` (`n = 5`, paired Student-*t* `df = 4`, Holm over `m = 6` contrasts per metric). Chance is `25%`.
+
+**Preregistered verdict for `overwrite_wins`: NO.** Four of six clauses pass (beats dense SWA and stride, no collateral damage, no capacity regression, prose BPB not collapsed), but the two clauses that compare against `salience_kv` fail after Holm correction: latest-value recall `+19.8 pp` (`5/0/0` seeds, raw `p = 0.067`, `p_holm = 0.134`) and obsolete-value intrusion `−14.3 pp` (`0/5/0`, raw `p = 0.023`, `p_holm = 0.091`). The direction is the same on every seed, but with `n = 5`, `m = 6` and a `salience_kv` arm that failed to train on one seed (`SD 21–24 pp`) the margin is not statistically established.
+
+1. **Capacity (beyond-window recall, `@48/80/128`, `M = 16`).** `salience_kv`: `88.0 / 85.4 / 77.9 / 67.2%` at `K = 4 / 8 / 16 / 24` (all four classed `degraded`, `60–90%`); `salience_kv_overwrite`: `99.0 / 97.0 / 90.8 / 76.1%` (`holds` through `K = M = 16`, `degraded` at `K = 24 > M`); dense SWA `48.6 / 44.8 / 36.5 / 34.1%`; stride control `46.0 / 41.0 / 37.0 / 34.3%`. The overwrite arm beats both dense and stride at every `K` with `p_holm ≤ 0.0006`; `salience_kv` beats them with Holm significance only at `K = 4` (`p_holm = 0.040`; `K = 8`: `0.052`, `K = 16`: `0.077`, `K = 24`: `0.079`) because of the failed seed.
+2. **Saturation and overload.** Recall degrades smoothly with `K` (not a cliff at `K = M`): for the overwrite arm `99.0 → 97.0 → 90.8 → 76.1%`. At `K = 24 > M = 16` the overwrite arm sits at `102%` of the bank-only capacity reference (`75%`) and `salience_kv` at `90%` of it; the reference is **not a hard ceiling** (the TMT0 trunk and the 2-tap key add recall) — dev already showed `K = 24` above `75%`. Recall *within* the window (`@16`) is `100.0%` at every `K` for the overwrite arm and `86–91%` for `salience_kv` (again pulled down by the failed seed).
+3. **Revision (K = 8, 4 symbols re-defined).** Latest-value recall beyond the window: overwrite `95.3 ± 6.7%`, `salience_kv` `75.5 ± 23.8%`, dense `37.1%`, stride `35.1%`; obsolete-value intrusion: `1.8 ± 2.4%` vs `16.1 ± 11.1%` vs `32.3%` / `31.6%`. The overwrite arm beats dense and stride on both (`p_holm ≤ 0.0003`). The mechanism is visible in the bank: the latest value token is present `92.4%` of the time and the obsolete one only `6.6%` (clean overwrite `86.1%`), versus `68.0%` / `69.0%` (`7.2%` clean) for `salience_kv`, which keeps both definitions in separate slots and still answers with the latest value `75.5%` of the time — it recovers recency from the multi-scale TMT0 trunk rather than from the bank.
+4. **Collateral damage: none detected.** Unrevised-symbol recall beyond the window: overwrite `96.4%` vs `salience_kv` `82.7%` (`+13.7 pp`, `p_holm = 0.16`); prose BPB `0.491` vs `0.506` (`salience_kv`) and `0.537` (dense; `−0.046`, `p_holm = 0.038`).
+5. **Throughput losses (reported, not gating).** Training `1,765 ± 432` tok/s for the overwrite arm vs `2,068 ± 240` (`salience_kv`, `−302`, `0/5/0`, raw `p = 0.040`, `p_holm = 0.20`) and `2,077 ± 253` (dense); streaming eval (the Wave 29 `40–45%` overhead path) `132 ± 64` vs `143 ± 59` (`salience_kv`) vs `207 ± 111` (dense) tok/s; batched probe forward `7,669 ± 1,691` vs `8,571 ± 614` vs `9,234 ± 869`. The per-step overwrite scan costs `~15%` training and `~10%` probe throughput relative to `salience_kv`, and the bank arms are `~30–36%` slower than dense SWA in streaming eval; none of these differences is Holm-significant at `n = 5` on this shared, load-varying host.
+6. **Clean instrumentation.** `bank hit` is now reported with accuracy conditional on hit and on miss. For `salience_kv` at `K = 4`, `@48`: value token in bank `84.8%`, accuracy given hit `88.4%`, given miss `43.0%` (above `25%` chance: a non-bank route, as Wave 29 suspected). For the overwrite arm: `99.8%`, `100.0%`, `20.0%` — retrieval is essentially bank-only.
+
+### Caveats (read before citing)
+
+- **Training is bimodal on this task.** `salience_kv` failed to leave the `~50%` plateau on seed `27901` (`K = 4`: `49.5%`) and trained on the other four seeds (`94.5–99.7%`); the overwrite arm trained on all five (`95.6–100%`). The `salience_kv` standard deviations (`20–30 pp`) and the missing Holm significance of the `salience_kv − baseline` and `overwrite − salience_kv` contrasts come from that single seed. The result is therefore partly a statement about *reliability of optimisation* (overwrite arm `5/5`, `salience_kv` `4/5`, `lr` and budget chosen on three dev seeds), not only about representational capacity. Dev saw the opposite pattern at `lr 5e-3` (salience trains on 1/3 seeds), so optimisation fragility of this task family is real for both bank arms.
+- **Dense and stride baselines never learn the recall task at this budget.** They reach only `~50%` even at `@16` (`52.8%` dense, `48.3%` stride at `K = 4`), the same level as Wave 29's dense arm (`@16 = 53.1%`) — so this is consistent with earlier waves, but it means the `+40–55 pp` contrasts against dense/stride compare a trained bank model with models that never acquired associative recall in `800` updates (their `~45–50%` is the 4-choice prior plus partial trunk information, not a capacity limit measured). `lr 8e-3` and the training mix were calibrated on the two bank arms only; a dev-seed sensitivity check at `lr 5e-3` (below, not part of the held-out statistics) gives the same dense/stride numbers, so `lr` does not explain it. Whether a much longer budget would let dense SWA learn in-window recall was not tested.
+- **Code-like distractors were dropped.** The task brief asked for prose/code distractor spans; code snippets (even at a `15%` share) made the task unlearnable for the salience arm at this budget on dev (`K = 4`: `57–64%` vs `99.7%` with prose only; see the dev table in the preregistration). The frozen benchmark uses prose distractors only, so "distracting code spans" remains untested.
+- **`τ = 0.95` is a high threshold.** `τ ≤ 0.80` never trained on dev; the winning rule only works at `τ ≥ 0.9`, and the address is `k_prev_proj` of the previous-token key component (task-agnostic but tied to the 2-tap key), so this does not show that arbitrary content addresses can be overwritten.
+- **Wall-clock `4,264.7 s` (71.1 min) with `4` workers**, above the `~20–35 min` target: the `800`-update budget was needed for the bank arms to train reliably (`500` updates trained 1 of 6 dev runs), and Host R was shared with other jobs (all tok/s are load-dependent; within-seed arm ratios are comparable but noisy — SDs up to `430 tok/s`).
+- `n = 5` seeds, `df = 4`; Holm is applied within each metric over `m = 6` contrasts and not across metrics; the per-cell recalls have `128` probes per `(K, span)` cell per seed.
+- Hardware/software: Host R WSL1 Ubuntu CPU, MLX CPU; absolute numbers are not comparable to other hosts.
+
+## Protocol as executed
+
+- Freeze commit `844e2af510905cf58ab5ba51875ba163158d0914` (`src/ test/ scripts/ prereg` diff from freeze to the report commit is `0 B`; full `pytest -q` at freeze: **320 passed, 0 failed, 0 skipped**). Held-out run on the freeze commit (`runs/held_out_w30_d52_kv_overload.json`, wall `4,264.7 s`, `4` workers `nice 10`, `O_EXCL` lock `runs/held_out_w30_d52_kv_overload.lock` consumed; exact-cohort and all-arms guards enforced; one execution, no restart).
+- LF-normalised git-blob SHA-256 at the freeze commit (`scripts/w30_digests.sh 844e2af`) and the on-disk artifact/lock digests:
+
+```
+12650f619d12d9752246622cda7649d6c77a0e33206516bf1727a5a087a30f6c  src/tmt/model/salience_kv_v2.py
+958baeef6e2fb0193413e1733b36c93ae20e34d0368a1be8ca31c2d32e6f9d0c  src/tmt/runtime/w30_kv_overload_benchmark.py
+cc5c53f2486ce25c9863968a1054817329906c89b1201f26be18385ddb274059  test/model/test_salience_kv_v2.py
+9a48023e9e463993fa2b79395e6cf7516e1d4ec4a5e15c4c88fb43ba07de465e  test/runtime/test_w30_kv_overload.py
+36e396a54c1a89146a35b3fa01480dc1f828721082ad15551fa1d2994659bf8e  scripts/w30_kv_overload_run.py
+87bc49b817b8669a2ea0522602eede149540f6403e012c3eff5bd872e4fbe921  scripts/w30_digests.sh
+6f75ccaf436271fce788df8148e17deb56dd0517bc7071f5a1005fc4dcd70337  scripts/w30_report.py
+67f1ba6cb399b61cc6c784a058e179ba0bf1d2c26f6b12df3cc7cede25a385fe  docs/w30-d52-salience-kv-overload-multibind-prereg.md
+ab628e285f6d2fb11acbab38ce60f58d30baaa96cbe2529b20bb2a09cd495fe7  runs/held_out_w30_d52_kv_overload.json
+e019015036729fe4031f92557696a6e66e842435737c49cd901f39cb88924bb7  runs/held_out_w30_d52_kv_overload.lock
+```
+
+- Design, dev calibration (including every failed setting), statistics and the verdict rules are in `docs/w30-d52-salience-kv-overload-multibind-prereg.md` (committed before the run). Frozen settings: `lr 8e-3`, `800 × 8`, `τ = 0.95`, prose distractors, `K` curriculum, `25%` revision episodes, `128` probes per cell.
+- Wave 26/28/29 files are untouched; Wave 30 is additive (`salience_kv_v2.py`, `w30_kv_overload_benchmark.py`, tests, scripts, docs).
+
+## Results
+
+Tables below are generated verbatim by `scripts/w30_report.py runs/held_out_w30_d52_kv_overload.json --per-seed`.
+
+#### Parameter parity
+
+| Arm | Block stack | dim | Params | Delta vs min |
+| --- | --- | ---: | ---: | ---: |
+| `tmt0_multiscalex3+swa` | tmt0 + tmt0 + tmt0 + swa | 48 | 42,545 | +0.00% |
+| `tmt0_multiscalex3+swa+stride_kv` | tmt0 + tmt0 + tmt0 + salience_kv | 48 | 42,609 | +0.15% |
+| `tmt0_multiscalex3+swa+salience_kv` | tmt0 + tmt0 + tmt0 + salience_kv | 48 | 42,646 | +0.24% |
+| `tmt0_multiscalex3+swa+salience_kv_overwrite` | tmt0 + tmt0 + tmt0 + salience_kv_ow | 48 | 42,646 | +0.24% |
+
+Parameter spread: **0.24%**; seeds [27901, 27912, 27923, 27934, 27945]; wall 4264.7s; workers 4; overwrite threshold `τ = 0.950`; updates 800; lr 0.008; Holm family size m = 6.
+
+#### Aggregate 4-choice recall by `K` and span (mean ± SD over seeds; chance 25%)
+
+| Arm | K | @16 | @48 | @80 | @128 | beyond | in-window |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `swa` | 4 | 52.8 ± 5.8% | 51.1 ± 5.0% | 49.2 ± 2.8% | 45.6 ± 4.8% | 48.6 ± 2.7% | 52.8 ± 5.8% |
+| `swa` | 8 | 44.1 ± 2.7% | 43.9 ± 5.2% | 47.5 ± 6.0% | 43.1 ± 4.7% | 44.8 ± 3.2% | 44.1 ± 2.7% |
+| `swa` | 16 | 38.9 ± 6.4% | 35.0 ± 5.5% | 34.2 ± 4.9% | 40.2 ± 1.9% | 36.5 ± 3.1% | 38.9 ± 6.4% |
+| `swa` | 24 | 31.6 ± 6.3% | 33.1 ± 4.4% | 34.2 ± 1.5% | 35.0 ± 5.5% | 34.1 ± 2.2% | 31.6 ± 6.3% |
+| `swa+stride_kv` | 4 | 48.3 ± 4.6% | 49.1 ± 1.9% | 48.3 ± 4.5% | 40.8 ± 5.8% | 46.0 ± 3.3% | 48.3 ± 4.6% |
+| `swa+stride_kv` | 8 | 43.0 ± 4.4% | 40.0 ± 8.3% | 42.8 ± 3.2% | 40.3 ± 1.8% | 41.0 ± 3.2% | 43.0 ± 4.4% |
+| `swa+stride_kv` | 16 | 39.1 ± 7.6% | 35.3 ± 4.7% | 36.2 ± 2.7% | 39.4 ± 1.3% | 37.0 ± 2.0% | 39.1 ± 7.6% |
+| `swa+stride_kv` | 24 | 33.1 ± 2.3% | 32.8 ± 2.8% | 33.9 ± 6.4% | 36.1 ± 2.8% | 34.3 ± 2.1% | 33.1 ± 2.3% |
+| `swa+salience_kv` | 4 | 90.6 ± 20.1% | 89.5 ± 19.5% | 88.9 ± 19.7% | 85.5 ± 25.8% | 88.0 ± 21.6% | 90.6 ± 20.1% |
+| `swa+salience_kv` | 8 | 88.8 ± 24.3% | 85.0 ± 22.6% | 85.5 ± 25.4% | 85.8 ± 23.2% | 85.4 ± 23.7% | 88.8 ± 24.3% |
+| `swa+salience_kv` | 16 | 86.4 ± 30.4% | 79.2 ± 26.1% | 77.7 ± 24.1% | 76.9 ± 23.4% | 77.9 ± 24.5% | 86.4 ± 30.4% |
+| `swa+salience_kv` | 24 | 87.2 ± 28.6% | 69.4 ± 21.1% | 65.8 ± 22.5% | 66.6 ± 19.0% | 67.2 ± 20.8% | 87.2 ± 28.6% |
+| `swa+salience_kv_overwrite` | 4 | 100.0 ± 0.0% | 100.0 ± 0.0% | 98.9 ± 2.4% | 98.1 ± 3.3% | 99.0 ± 1.9% | 100.0 ± 0.0% |
+| `swa+salience_kv_overwrite` | 8 | 100.0 ± 0.0% | 98.4 ± 2.6% | 96.4 ± 5.5% | 96.2 ± 6.8% | 97.0 ± 5.0% | 100.0 ± 0.0% |
+| `swa+salience_kv_overwrite` | 16 | 100.0 ± 0.0% | 92.0 ± 7.6% | 90.9 ± 6.1% | 89.5 ± 5.2% | 90.8 ± 6.1% | 100.0 ± 0.0% |
+| `swa+salience_kv_overwrite` | 24 | 100.0 ± 0.0% | 79.2 ± 4.8% | 76.6 ± 1.7% | 72.7 ± 5.6% | 76.1 ± 2.0% | 100.0 ± 0.0% |
+
+#### Revision (K = 8, R = 4 re-defined): latest-value recall vs obsolete-value intrusion (chance 25% each)
+
+| Arm | latest @16 | latest @48 | latest @80 | latest @128 | latest beyond | obsolete beyond | unrevised beyond |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `swa` | 31.9 ± 3.8% | 35.3 ± 3.5% | 37.3 ± 4.3% | 38.6 ± 4.4% | 37.1 ± 3.6% | 32.3 ± 2.6% | 41.2 ± 1.9% |
+| `swa+stride_kv` | 32.3 ± 5.0% | 36.4 ± 3.6% | 32.3 ± 6.3% | 36.4 ± 4.3% | 35.1 ± 3.8% | 31.6 ± 2.3% | 39.1 ± 2.2% |
+| `swa+salience_kv` | 83.1 ± 33.5% | 74.5 ± 22.4% | 76.7 ± 23.8% | 75.2 ± 26.0% | 75.5 ± 23.8% | 16.1 ± 11.1% | 82.7 ± 22.8% |
+| `swa+salience_kv_overwrite` | 99.4 ± 1.0% | 95.6 ± 5.2% | 94.8 ± 8.7% | 95.5 ± 6.4% | 95.3 ± 6.7% | 1.8 ± 2.4% | 96.4 ± 6.0% |
+
+#### Throughput and BPB (mean ± SD)
+
+| Arm | Prose BPB | Train tok/s | Streaming eval tok/s | Batched probe tok/s |
+| --- | ---: | ---: | ---: | ---: |
+| `swa` | 0.537 ± 0.011 | 2,077 ± 253 | 207 ± 111 | 9,234 ± 869 |
+| `swa+stride_kv` | 0.477 ± 0.062 | 2,025 ± 228 | 152 ± 55 | 8,994 ± 1,194 |
+| `swa+salience_kv` | 0.506 ± 0.020 | 2,068 ± 240 | 143 ± 59 | 8,571 ± 614 |
+| `swa+salience_kv_overwrite` | 0.491 ± 0.015 | 1,765 ± 432 | 132 ± 64 | 7,669 ± 1,691 |
+
+#### Bank diagnostics (mean over seeds; value token / definition neighbourhood in the bank at the answer position; accuracy given hit / miss)
+
+| Arm | K | span | value in bank | neighbourhood in bank | acc given hit | acc given miss |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `swa+stride_kv` | 4 | 48 | 0.0% | 52.7% | 0.0% | 49.1% |
+| `swa+stride_kv` | 4 | 128 | 0.0% | 52.3% | 0.0% | 40.8% |
+| `swa+stride_kv` | 8 | 48 | 15.8% | 37.5% | 46.0% | 38.8% |
+| `swa+stride_kv` | 8 | 128 | 10.2% | 39.2% | 42.4% | 40.0% |
+| `swa+stride_kv` | 16 | 48 | 12.3% | 33.8% | 35.8% | 35.2% |
+| `swa+stride_kv` | 16 | 128 | 9.5% | 36.9% | 40.1% | 39.4% |
+| `swa+stride_kv` | 24 | 48 | 10.9% | 37.8% | 37.5% | 32.1% |
+| `swa+stride_kv` | 24 | 128 | 11.7% | 36.6% | 28.0% | 37.2% |
+| `swa+salience_kv` | 4 | 48 | 84.8% | 97.3% | 88.4% | 43.0% |
+| `swa+salience_kv` | 4 | 128 | 76.4% | 90.9% | 86.2% | 69.2% |
+| `swa+salience_kv` | 8 | 48 | 76.4% | 92.0% | 90.6% | 51.9% |
+| `swa+salience_kv` | 8 | 128 | 72.5% | 86.1% | 99.8% | 66.1% |
+| `swa+salience_kv` | 16 | 48 | 69.4% | 83.6% | 86.4% | 47.6% |
+| `swa+salience_kv` | 16 | 128 | 60.3% | 73.8% | 86.7% | 47.2% |
+| `swa+salience_kv` | 24 | 48 | 53.9% | 67.2% | 88.0% | 37.2% |
+| `swa+salience_kv` | 24 | 128 | 50.6% | 60.6% | 85.0% | 33.4% |
+| `swa+salience_kv_overwrite` | 4 | 48 | 99.8% | 100.0% | 100.0% | 20.0% |
+| `swa+salience_kv_overwrite` | 4 | 128 | 97.0% | 97.8% | 99.7% | 28.9% |
+| `swa+salience_kv_overwrite` | 8 | 48 | 97.5% | 99.2% | 99.8% | 40.0% |
+| `swa+salience_kv_overwrite` | 8 | 128 | 93.9% | 95.2% | 100.0% | 34.2% |
+| `swa+salience_kv_overwrite` | 16 | 48 | 87.8% | 89.7% | 100.0% | 43.0% |
+| `swa+salience_kv_overwrite` | 16 | 128 | 82.8% | 84.1% | 100.0% | 34.4% |
+| `swa+salience_kv_overwrite` | 24 | 48 | 68.4% | 69.1% | 100.0% | 34.1% |
+| `swa+salience_kv_overwrite` | 24 | 128 | 62.2% | 62.7% | 100.0% | 28.1% |
+
+#### Overwrite diagnostics, revision cells beyond the window (mean over seeds)
+
+| Arm | latest in bank | obsolete still in bank | clean overwrite (latest ∧ ¬obsolete) |
+| --- | ---: | ---: | ---: |
+| `swa+stride_kv` | 11.1% | 8.9% | 10.2% |
+| `swa+salience_kv` | 68.0% | 69.0% | 7.2% |
+| `swa+salience_kv_overwrite` | 92.4% | 6.6% | 86.1% |
+
+#### Capacity verdicts
+
+#### Capacity: mean beyond-window recall (@48/80/128) by number of bindings `K` (slots `M = 16`); reference = bank-only capacity line (not a hard ceiling)
+
+| K | reference | `swa+salience_kv` | `swa+salience_kv_overwrite` | `swa` | `swa+stride_kv` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4 | 100.0% | 88.0% (degraded, 88% of ref) | 99.0% (holds, 99% of ref) | 48.6% | 46.0% |
+| 8 | 100.0% | 85.4% (degraded, 85% of ref) | 97.0% (holds, 97% of ref) | 44.8% | 41.0% |
+| 16 | 100.0% | 77.9% (degraded, 78% of ref) | 90.8% (holds, 91% of ref) | 36.5% | 37.0% |
+| 24 | 75.0% | 67.2% (degraded, 90% of ref) | 76.1% (degraded, 102% of ref) | 34.1% | 34.3% |
+
+| K | arm | in-window @16 | Δ vs dense (pp) | p_holm | Δ vs stride (pp) | p_holm |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 4 | `swa+salience_kv` | 90.6% | +39.3 | 0.03954 | +41.9 | 0.03954 |
+| 4 | `swa+salience_kv_overwrite` | 100.0% | +50.4 | <0.00001 | +53.0 | 0.00001 |
+| 8 | `swa+salience_kv` | 88.8% | +40.6 | 0.05180 | +44.4 | 0.05180 |
+| 8 | `swa+salience_kv_overwrite` | 100.0% | +52.2 | 0.00008 | +56.0 | 0.00014 |
+| 16 | `swa+salience_kv` | 86.4% | +41.5 | 0.07670 | +40.9 | 0.07670 |
+| 16 | `swa+salience_kv_overwrite` | 100.0% | +54.4 | 0.00057 | +53.9 | 0.00057 |
+| 24 | `swa+salience_kv` | 87.2% | +33.1 | 0.07856 | +33.0 | 0.07856 |
+| 24 | `swa+salience_kv_overwrite` | 100.0% | +42.0 | <0.00001 | +41.9 | 0.00003 |
+
+#### Preregistered overwrite criterion
+
+| Clause | `salience_kv_overwrite` |
+| --- | :---: |
+| latest recall beats `salience_kv` (Holm p<0.05) | FAIL |
+| obsolete intrusion below `salience_kv` (Holm p<0.05) | FAIL |
+| latest recall beats dense SWA and stride (Holm p<0.05) | PASS |
+| unrevised recall ≥ `salience_kv` − 5 pp | PASS |
+| beyond recall at K=4,8,16 ≥ `salience_kv` − 5 pp | PASS |
+| prose BPB ≤ dense SWA + 0.10 | PASS |
+| **all clauses** | **FAIL** |
+
+**`overwrite_wins`: NO**
+
+#### `recall_K4_beyond` vs 25% chance floor (df=4, Holm over 4 arms)
+
+| Comparison | Mean Diff (pp) | 95% Paired CI | Holm-Adjusted CI | t | p_raw | p_holm | Sig | W/L/T |
+| --- | ---: | --- | --- | ---: | ---: | ---: | :---: | :---: |
+| `swa+salience_kv_overwrite − chance` | +74.01 | [+71.62, +76.40] | [+70.29, +77.73] | +85.924 | <0.00001 | <0.00001 | Yes | 5/0/0 |
+| `swa − chance` | +23.65 | [+20.35, +26.94] | [+18.95, +28.34] | +19.938 | 0.00004 | 0.00011 | Yes | 5/0/0 |
+| `swa+stride_kv − chance` | +21.04 | [+16.96, +25.13] | [+15.90, +26.19] | +14.297 | 0.00014 | 0.00028 | Yes | 5/0/0 |
+| `swa+salience_kv − chance` | +62.97 | [+36.15, +89.79] | [+36.15, +89.79] | +6.518 | 0.00286 | 0.00286 | Yes | 5/0/0 |
+
+#### `recall_K8_beyond` vs 25% chance floor (df=4, Holm over 4 arms)
+
+| Comparison | Mean Diff (pp) | 95% Paired CI | Holm-Adjusted CI | t | p_raw | p_holm | Sig | W/L/T |
+| --- | ---: | --- | --- | ---: | ---: | ---: | :---: | :---: |
+| `swa+salience_kv_overwrite − chance` | +72.03 | [+65.85, +78.21] | [+62.43, +81.64] | +32.360 | <0.00001 | 0.00002 | Yes | 5/0/0 |
+| `swa − chance` | +19.84 | [+15.85, +23.84] | [+14.14, +25.54] | +13.789 | 0.00016 | 0.00048 | Yes | 5/0/0 |
+| `swa+stride_kv − chance` | +16.04 | [+12.03, +20.06] | [+10.98, +21.10] | +11.089 | 0.00038 | 0.00075 | Yes | 5/0/0 |
+| `swa+salience_kv − chance` | +60.42 | [+30.95, +89.88] | [+30.95, +89.88] | +5.693 | 0.00470 | 0.00470 | Yes | 5/0/0 |
+
+#### `recall_K16_beyond` vs 25% chance floor (df=4, Holm over 4 arms)
+
+| Comparison | Mean Diff (pp) | 95% Paired CI | Holm-Adjusted CI | t | p_raw | p_holm | Sig | W/L/T |
+| --- | ---: | --- | --- | ---: | ---: | ---: | :---: | :---: |
+| `swa+salience_kv_overwrite − chance` | +65.83 | [+58.22, +73.44] | [+54.01, +77.66] | +24.023 | 0.00002 | 0.00007 | Yes | 5/0/0 |
+| `swa+stride_kv − chance` | +11.98 | [+9.48, +14.47] | [+8.42, +15.54] | +13.335 | 0.00018 | 0.00055 | Yes | 5/0/0 |
+| `swa − chance` | +11.46 | [+7.67, +15.25] | [+6.68, +16.23] | +8.390 | 0.00110 | 0.00221 | Yes | 5/0/0 |
+| `swa+salience_kv − chance` | +52.92 | [+22.53, +83.30] | [+22.53, +83.30] | +4.835 | 0.00843 | 0.00843 | Yes | 5/0/0 |
+
+#### `recall_K24_beyond` vs 25% chance floor (df=4, Holm over 4 arms)
+
+| Comparison | Mean Diff (pp) | 95% Paired CI | Holm-Adjusted CI | t | p_raw | p_holm | Sig | W/L/T |
+| --- | ---: | --- | --- | ---: | ---: | ---: | :---: | :---: |
+| `swa+salience_kv_overwrite − chance` | +51.15 | [+48.71, +53.58] | [+47.36, +54.93] | +58.271 | <0.00001 | <0.00001 | Yes | 5/0/0 |
+| `swa+stride_kv − chance` | +9.27 | [+6.70, +11.84] | [+5.60, +12.94] | +10.005 | 0.00056 | 0.00168 | Yes | 5/0/0 |
+| `swa − chance` | +9.11 | [+6.44, +11.79] | [+5.75, +12.48] | +9.456 | 0.00070 | 0.00168 | Yes | 5/0/0 |
+| `swa+salience_kv − chance` | +42.24 | [+16.41, +68.06] | [+16.41, +68.06] | +4.541 | 0.01049 | 0.01049 | Yes | 5/0/0 |
+
+#### `rev_latest_beyond` vs 25% chance floor (df=4, Holm over 4 arms)
+
+| Comparison | Mean Diff (pp) | 95% Paired CI | Holm-Adjusted CI | t | p_raw | p_holm | Sig | W/L/T |
+| --- | ---: | --- | --- | ---: | ---: | ---: | :---: | :---: |
+| `swa+salience_kv_overwrite − chance` | +70.31 | [+61.99, +78.64] | [+57.38, +83.25] | +23.456 | 0.00002 | 0.00008 | Yes | 5/0/0 |
+| `swa − chance` | +12.08 | [+7.55, +16.61] | [+5.62, +18.55] | +7.405 | 0.00177 | 0.00532 | Yes | 5/0/0 |
+| `swa+stride_kv − chance` | +10.05 | [+5.37, +14.73] | [+4.16, +15.94] | +5.966 | 0.00396 | 0.00793 | Yes | 5/0/0 |
+| `swa+salience_kv − chance` | +50.47 | [+20.89, +80.05] | [+20.89, +80.05] | +4.737 | 0.00906 | 0.00906 | Yes | 5/0/0 |
+
+#### `unrev_beyond` vs 25% chance floor (df=4, Holm over 4 arms)
+
+| Comparison | Mean Diff (pp) | 95% Paired CI | Holm-Adjusted CI | t | p_raw | p_holm | Sig | W/L/T |
+| --- | ---: | --- | --- | ---: | ---: | ---: | :---: | :---: |
+| `swa+salience_kv_overwrite − chance` | +71.35 | [+63.88, +78.83] | [+59.74, +82.97] | +26.513 | 0.00001 | 0.00005 | Yes | 5/0/0 |
+| `swa − chance` | +16.25 | [+13.89, +18.61] | [+12.88, +19.62] | +19.112 | 0.00004 | 0.00013 | Yes | 5/0/0 |
+| `swa+stride_kv − chance` | +14.11 | [+11.41, +16.82] | [+10.70, +17.53] | +14.465 | 0.00013 | 0.00027 | Yes | 5/0/0 |
+| `swa+salience_kv − chance` | +57.71 | [+29.43, +85.99] | [+29.43, +85.99] | +5.666 | 0.00478 | 0.00478 | Yes | 5/0/0 |
+
+#### `recall_K4_beyond`: paired Student-t (df=4) with Holm over 6 comparisons
+
+| Comparison | Mean Diff (pp) | 95% Paired CI | Holm-Adjusted CI | t | p_raw | p_holm | Sig | W/L/T |
+| --- | ---: | --- | --- | ---: | ---: | ---: | :---: | :---: |
+| `swa+salience_kv_overwrite − swa` | +50.36 | [+48.35, +52.38] | [+46.85, +53.88] | +69.427 | <0.00001 | <0.00001 | Yes | 5/0/0 |
+| `swa+salience_kv_overwrite − swa+stride_kv` | +52.97 | [+49.21, +56.73] | [+46.73, +59.21] | +39.101 | <0.00001 | 0.00001 | Yes | 5/0/0 |
+| `swa+salience_kv − swa+stride_kv` | +41.93 | [+16.73, +67.13] | [+2.77, +81.09] | +4.619 | 0.00989 | 0.03954 | Yes | 5/0/0 |
+| `swa+salience_kv − swa` | +39.32 | [+14.79, +63.86] | [+4.32, +74.33] | +4.450 | 0.01125 | 0.03954 | Yes | 5/0/0 |
+| `swa+stride_kv − swa` | −2.60 | [−6.23, +1.02] | [−7.16, +1.96] | -1.996 | 0.11665 | 0.23329 | No | 1/4/0 |
+| `swa+salience_kv_overwrite − swa+salience_kv` | +11.04 | [−13.42, +35.50] | [−13.42, +35.50] | +1.253 | 0.27833 | 0.27833 | No | 4/0/1 |
+
+#### `recall_K8_beyond`: paired Student-t (df=4) with Holm over 6 comparisons
+
+| Comparison | Mean Diff (pp) | 95% Paired CI | Holm-Adjusted CI | t | p_raw | p_holm | Sig | W/L/T |
+| --- | ---: | --- | --- | ---: | ---: | ---: | :---: | :---: |
+| `swa+salience_kv_overwrite − swa` | +52.19 | [+46.66, +57.72] | [+42.53, +61.85] | +26.210 | 0.00001 | 0.00008 | Yes | 5/0/0 |
+| `swa+salience_kv_overwrite − swa+stride_kv` | +55.99 | [+48.79, +63.19] | [+44.05, +67.93] | +21.597 | 0.00003 | 0.00014 | Yes | 5/0/0 |
+| `swa+salience_kv − swa+stride_kv` | +44.38 | [+15.52, +73.23] | [−0.46, +89.21] | +4.270 | 0.01295 | 0.05180 | No | 5/0/0 |
+| `swa+salience_kv − swa` | +40.57 | [+12.28, +68.87] | [+0.21, +80.94] | +3.981 | 0.01638 | 0.05180 | No | 5/0/0 |
+| `swa+stride_kv − swa` | −3.80 | [−9.71, +2.11] | [−11.24, +3.64] | -1.787 | 0.14849 | 0.29698 | No | 1/4/0 |
+| `swa+salience_kv_overwrite − swa+salience_kv` | +11.61 | [−12.09, +35.32] | [−12.09, +35.32] | +1.360 | 0.24531 | 0.29698 | No | 4/1/0 |
+
+#### `recall_K16_beyond`: paired Student-t (df=4) with Holm over 6 comparisons
+
+| Comparison | Mean Diff (pp) | 95% Paired CI | Holm-Adjusted CI | t | p_raw | p_holm | Sig | W/L/T |
+| --- | ---: | --- | --- | ---: | ---: | ---: | :---: | :---: |
+| `swa+salience_kv_overwrite − swa` | +54.37 | [+44.80, +63.95] | [+37.65, +71.10] | +15.768 | 0.00009 | 0.00057 | Yes | 5/0/0 |
+| `swa+salience_kv_overwrite − swa+stride_kv` | +53.85 | [+44.33, +63.38] | [+38.06, +69.65] | +15.698 | 0.00010 | 0.00057 | Yes | 5/0/0 |
+| `swa+salience_kv − swa` | +41.46 | [+11.13, +71.78] | [−5.67, +88.59] | +3.796 | 0.01918 | 0.07670 | No | 4/1/0 |
+| `swa+salience_kv − swa+stride_kv` | +40.94 | [+9.69, +72.19] | [−3.64, +85.52] | +3.637 | 0.02202 | 0.07670 | No | 4/1/0 |
+| `swa+salience_kv_overwrite − swa+salience_kv` | +12.92 | [−11.28, +37.11] | [−17.54, +43.37] | +1.482 | 0.21238 | 0.42476 | No | 4/1/0 |
+| `swa+stride_kv − swa` | +0.52 | [−1.42, +2.46] | [−1.42, +2.46] | +0.745 | 0.49747 | 0.49747 | No | 3/2/0 |
+
+#### `recall_K24_beyond`: paired Student-t (df=4) with Holm over 6 comparisons
+
+| Comparison | Mean Diff (pp) | 95% Paired CI | Holm-Adjusted CI | t | p_raw | p_holm | Sig | W/L/T |
+| --- | ---: | --- | --- | ---: | ---: | ---: | :---: | :---: |
+| `swa+salience_kv_overwrite − swa` | +42.03 | [+40.18, +43.88] | [+38.80, +45.27] | +63.016 | <0.00001 | <0.00001 | Yes | 5/0/0 |
+| `swa+salience_kv_overwrite − swa+stride_kv` | +41.88 | [+38.26, +45.49] | [+35.89, +47.86] | +32.199 | <0.00001 | 0.00003 | Yes | 5/0/0 |
+| `swa+salience_kv − swa+stride_kv` | +32.97 | [+8.67, +57.26] | [−4.78, +70.72] | +3.768 | 0.01964 | 0.07856 | No | 4/1/0 |
+| `swa+salience_kv − swa` | +33.12 | [+7.10, +59.15] | [−4.00, +70.25] | +3.534 | 0.02415 | 0.07856 | No | 4/1/0 |
+| `swa+salience_kv_overwrite − swa+salience_kv` | +8.91 | [−15.84, +33.65] | [−22.25, +40.06] | +0.999 | 0.37423 | 0.74846 | No | 3/2/0 |
+| `swa+stride_kv − swa` | +0.16 | [−3.79, +4.11] | [−3.79, +4.11] | +0.110 | 0.91786 | 0.91786 | No | 2/3/0 |
+
+#### `recall_K4_inwin`: paired Student-t (df=4) with Holm over 6 comparisons
+
+| Comparison | Mean Diff (pp) | 95% Paired CI | Holm-Adjusted CI | t | p_raw | p_holm | Sig | W/L/T |
+| --- | ---: | --- | --- | ---: | ---: | ---: | :---: | :---: |
+| `swa+salience_kv_overwrite − swa+stride_kv` | +51.72 | [+46.00, +57.43] | [+41.73, +61.70] | +25.129 | 0.00001 | 0.00009 | Yes | 5/0/0 |
+| `swa+salience_kv_overwrite − swa` | +47.19 | [+39.97, +54.40] | [+35.23, +59.15] | +18.162 | 0.00005 | 0.00027 | Yes | 5/0/0 |
+| `swa+salience_kv − swa+stride_kv` | +42.34 | [+12.28, +72.40] | [−4.37, +89.06] | +3.911 | 0.01738 | 0.06951 | No | 4/1/0 |
+| `swa+salience_kv − swa` | +37.81 | [+9.56, +66.07] | [−2.49, +78.12] | +3.716 | 0.02055 | 0.06951 | No | 4/1/0 |
+| `swa+stride_kv − swa` | −4.53 | [−10.94, +1.88] | [−12.60, +3.54] | -1.962 | 0.12129 | 0.24259 | No | 1/4/0 |
+| `swa+salience_kv_overwrite − swa+salience_kv` | +9.38 | [−15.57, +34.32] | [−15.57, +34.32] | +1.043 | 0.35572 | 0.35572 | No | 3/0/2 |
+
+#### `recall_K8_inwin`: paired Student-t (df=4) with Holm over 6 comparisons
+
+| Comparison | Mean Diff (pp) | 95% Paired CI | Holm-Adjusted CI | t | p_raw | p_holm | Sig | W/L/T |
+| --- | ---: | --- | --- | ---: | ---: | ---: | :---: | :---: |
+| `swa+salience_kv_overwrite − swa` | +55.94 | [+52.61, +59.27] | [+50.12, +61.76] | +46.608 | <0.00001 | <0.00001 | Yes | 5/0/0 |
+| `swa+salience_kv_overwrite − swa+stride_kv` | +57.03 | [+51.59, +62.48] | [+48.00, +66.06] | +29.084 | <0.00001 | 0.00004 | Yes | 5/0/0 |
+| `swa+salience_kv − swa+stride_kv` | +45.78 | [+19.67, +71.89] | [+5.21, +86.35] | +4.869 | 0.00823 | 0.03291 | Yes | 5/0/0 |
+| `swa+salience_kv − swa` | +44.69 | [+15.15, +74.23] | [+2.55, +86.83] | +4.200 | 0.01369 | 0.04107 | Yes | 5/0/0 |
+| `swa+salience_kv_overwrite − swa+salience_kv` | +11.25 | [−18.91, +41.41] | [−26.72, +49.22] | +1.036 | 0.35890 | 0.71780 | No | 2/0/3 |
+| `swa+stride_kv − swa` | −1.09 | [−7.33, +5.14] | [−7.33, +5.14] | -0.487 | 0.65166 | 0.71780 | No | 2/3/0 |
+
+#### `recall_K16_inwin`: paired Student-t (df=4) with Holm over 6 comparisons
+
+| Comparison | Mean Diff (pp) | 95% Paired CI | Holm-Adjusted CI | t | p_raw | p_holm | Sig | W/L/T |
+| --- | ---: | --- | --- | ---: | ---: | ---: | :---: | :---: |
+| `swa+salience_kv_overwrite − swa` | +61.09 | [+53.11, +69.08] | [+47.15, +75.04] | +21.252 | 0.00003 | 0.00017 | Yes | 5/0/0 |
+| `swa+salience_kv_overwrite − swa+stride_kv` | +60.94 | [+51.51, +70.37] | [+45.30, +76.57] | +17.942 | 0.00006 | 0.00028 | Yes | 5/0/0 |
+| `swa+salience_kv − swa` | +47.50 | [+13.31, +81.69] | [−5.63, +100.63] | +3.857 | 0.01819 | 0.07275 | No | 4/1/0 |
+| `swa+salience_kv − swa+stride_kv` | +47.34 | [+11.74, +82.95] | [−3.45, +98.14] | +3.692 | 0.02099 | 0.07275 | No | 4/1/0 |
+| `swa+salience_kv_overwrite − swa+salience_kv` | +13.59 | [−24.15, +51.34] | [−33.92, +61.11] | +1.000 | 0.37390 | 0.74780 | No | 1/0/4 |
+| `swa+stride_kv − swa` | +0.16 | [−4.15, +4.46] | [−4.15, +4.46] | +0.101 | 0.92459 | 0.92459 | No | 3/2/0 |
+
+#### `recall_K24_inwin`: paired Student-t (df=4) with Holm over 6 comparisons
+
+| Comparison | Mean Diff (pp) | 95% Paired CI | Holm-Adjusted CI | t | p_raw | p_holm | Sig | W/L/T |
+| --- | ---: | --- | --- | ---: | ---: | ---: | :---: | :---: |
+| `swa+salience_kv_overwrite − swa+stride_kv` | +66.88 | [+64.08, +69.67] | [+61.99, +71.76] | +66.438 | <0.00001 | <0.00001 | Yes | 5/0/0 |
+| `swa+salience_kv_overwrite − swa` | +68.44 | [+60.60, +76.28] | [+55.44, +81.44] | +24.240 | 0.00002 | 0.00009 | Yes | 5/0/0 |
+| `swa+salience_kv − swa` | +55.62 | [+25.20, +86.05] | [+8.34, +102.91] | +5.076 | 0.00710 | 0.02840 | Yes | 5/0/0 |
+| `swa+salience_kv − swa+stride_kv` | +54.06 | [+20.27, +87.86] | [+5.85, +102.27] | +4.442 | 0.01132 | 0.03396 | Yes | 5/0/0 |
+| `swa+salience_kv_overwrite − swa+salience_kv` | +12.81 | [−22.76, +48.39] | [−31.97, +57.60] | +1.000 | 0.37390 | 0.74780 | No | 1/0/4 |
+| `swa+stride_kv − swa` | +1.56 | [−4.65, +7.77] | [−4.65, +7.77] | +0.698 | 0.52338 | 0.74780 | No | 3/2/0 |
+
+#### `rev_latest_beyond`: paired Student-t (df=4) with Holm over 6 comparisons
+
+| Comparison | Mean Diff (pp) | 95% Paired CI | Holm-Adjusted CI | t | p_raw | p_holm | Sig | W/L/T |
+| --- | ---: | --- | --- | ---: | ---: | ---: | :---: | :---: |
+| `swa+salience_kv_overwrite − swa` | +58.23 | [+50.66, +65.79] | [+45.01, +71.45] | +21.372 | 0.00003 | 0.00017 | Yes | 5/0/0 |
+| `swa+salience_kv_overwrite − swa+stride_kv` | +60.26 | [+51.27, +69.25] | [+45.35, +75.17] | +18.613 | 0.00005 | 0.00025 | Yes | 5/0/0 |
+| `swa+salience_kv − swa+stride_kv` | +40.42 | [+11.99, +68.85] | [−3.76, +84.60] | +3.947 | 0.01686 | 0.06744 | No | 4/1/0 |
+| `swa+salience_kv − swa` | +38.39 | [+10.00, +66.77] | [−2.10, +78.87] | +3.755 | 0.01986 | 0.06744 | No | 4/1/0 |
+| `swa+salience_kv_overwrite − swa+salience_kv` | +19.84 | [−2.23, +41.92] | [−7.95, +47.63] | +2.496 | 0.06707 | 0.13413 | No | 5/0/0 |
+| `swa+stride_kv − swa` | −2.03 | [−6.80, +2.74] | [−6.80, +2.74] | -1.182 | 0.30264 | 0.30264 | No | 2/3/0 |
+
+#### `rev_obsolete_beyond`: paired Student-t (df=4) with Holm over 6 comparisons
+
+| Comparison | Mean Diff (pp) | 95% Paired CI | Holm-Adjusted CI | t | p_raw | p_holm | Sig | W/L/T |
+| --- | ---: | --- | --- | ---: | ---: | ---: | :---: | :---: |
+| `swa+salience_kv_overwrite − swa` | −30.47 | [−34.61, −26.33] | [−37.70, −23.23] | -20.429 | 0.00003 | 0.00020 | Yes | 0/5/0 |
+| `swa+salience_kv_overwrite − swa+stride_kv` | −29.79 | [−34.29, −25.30] | [−37.25, −22.34] | -18.399 | 0.00005 | 0.00026 | Yes | 0/5/0 |
+| `swa+salience_kv_overwrite − swa+salience_kv` | −14.32 | [−25.35, −3.29] | [−31.47, +2.82] | -3.605 | 0.02266 | 0.09065 | No | 0/5/0 |
+| `swa+salience_kv − swa` | −16.15 | [−29.46, −2.83] | [−35.14, +2.85] | -3.367 | 0.02811 | 0.09065 | No | 0/5/0 |
+| `swa+salience_kv − swa+stride_kv` | −15.47 | [−29.13, −1.81] | [−32.66, +1.72] | -3.145 | 0.03469 | 0.09065 | No | 1/4/0 |
+| `swa+stride_kv − swa` | −0.68 | [−2.80, +1.45] | [−2.80, +1.45] | -0.884 | 0.42686 | 0.42686 | No | 2/3/0 |
+
+#### `rev_latest_inwin`: paired Student-t (df=4) with Holm over 6 comparisons
+
+| Comparison | Mean Diff (pp) | 95% Paired CI | Holm-Adjusted CI | t | p_raw | p_holm | Sig | W/L/T |
+| --- | ---: | --- | --- | ---: | ---: | ---: | :---: | :---: |
+| `swa+salience_kv_overwrite − swa` | +67.50 | [+62.62, +72.38] | [+58.97, +76.03] | +38.409 | <0.00001 | 0.00002 | Yes | 5/0/0 |
+| `swa+salience_kv_overwrite − swa+stride_kv` | +67.03 | [+61.04, +73.03] | [+57.09, +76.97] | +31.041 | <0.00001 | 0.00003 | Yes | 5/0/0 |
+| `swa+salience_kv − swa` | +51.25 | [+10.62, +91.88] | [−11.89, +114.39] | +3.502 | 0.02485 | 0.09939 | No | 4/1/0 |
+| `swa+salience_kv − swa+stride_kv` | +50.78 | [+9.51, +92.06] | [−8.10, +109.66] | +3.416 | 0.02688 | 0.09939 | No | 4/1/0 |
+| `swa+salience_kv_overwrite − swa+salience_kv` | +16.25 | [−24.17, +56.67] | [−34.64, +67.14] | +1.116 | 0.32686 | 0.65371 | No | 3/1/1 |
+| `swa+stride_kv − swa` | +0.47 | [−5.29, +6.23] | [−5.29, +6.23] | +0.226 | 0.83242 | 0.83242 | No | 3/1/1 |
+
+#### `unrev_beyond`: paired Student-t (df=4) with Holm over 6 comparisons
+
+| Comparison | Mean Diff (pp) | 95% Paired CI | Holm-Adjusted CI | t | p_raw | p_holm | Sig | W/L/T |
+| --- | ---: | --- | --- | ---: | ---: | ---: | :---: | :---: |
+| `swa+salience_kv_overwrite − swa` | +55.10 | [+48.40, +61.81] | [+43.38, +66.82] | +22.809 | 0.00002 | 0.00013 | Yes | 5/0/0 |
+| `swa+salience_kv_overwrite − swa+stride_kv` | +57.24 | [+48.14, +66.33] | [+42.16, +72.32] | +17.473 | 0.00006 | 0.00031 | Yes | 5/0/0 |
+| `swa+salience_kv − swa` | +41.46 | [+13.85, +69.07] | [−1.45, +84.37] | +4.169 | 0.01405 | 0.05618 | No | 5/0/0 |
+| `swa+salience_kv − swa+stride_kv` | +43.59 | [+13.97, +73.21] | [+1.34, +85.85] | +4.086 | 0.01502 | 0.05618 | No | 5/0/0 |
+| `swa+stride_kv − swa` | −2.14 | [−4.70, +0.42] | [−5.36, +1.09] | -2.316 | 0.08153 | 0.16306 | No | 1/4/0 |
+| `swa+salience_kv_overwrite − swa+salience_kv` | +13.65 | [−8.12, +35.41] | [−8.12, +35.41] | +1.741 | 0.15665 | 0.16306 | No | 4/1/0 |
+
+#### `prose_bpb`: paired Student-t (df=4) with Holm over 6 comparisons
+
+| Comparison | Mean Diff (BPB) | 95% Paired CI | Holm-Adjusted CI | t | p_raw | p_holm | Sig | W/L/T |
+| --- | ---: | --- | --- | ---: | ---: | ---: | :---: | :---: |
+| `swa+salience_kv_overwrite − swa` | −0.046 | [−0.071, −0.022] | [−0.089, −0.003] | -5.228 | 0.00639 | 0.03835 | Yes | 0/5/0 |
+| `swa+salience_kv − swa` | −0.031 | [−0.066, +0.003] | [−0.089, +0.026] | -2.505 | 0.06643 | 0.33216 | No | 0/5/0 |
+| `swa+stride_kv − swa` | −0.060 | [−0.144, +0.024] | [−0.191, +0.071] | -1.984 | 0.11827 | 0.47309 | No | 1/4/0 |
+| `swa+salience_kv_overwrite − swa+salience_kv` | −0.015 | [−0.038, +0.008] | [−0.047, +0.018] | -1.810 | 0.14454 | 0.47309 | No | 1/4/0 |
+| `swa+salience_kv − swa+stride_kv` | +0.029 | [−0.032, +0.090] | [−0.048, +0.106] | +1.307 | 0.26117 | 0.52233 | No | 4/1/0 |
+| `swa+salience_kv_overwrite − swa+stride_kv` | +0.014 | [−0.057, +0.085] | [−0.057, +0.085] | +0.546 | 0.61400 | 0.61400 | No | 3/2/0 |
+
+#### `train_tokens_per_sec`: paired Student-t (df=4) with Holm over 6 comparisons
+
+| Comparison | Mean Diff (tok/s) | 95% Paired CI | Holm-Adjusted CI | t | p_raw | p_holm | Sig | W/L/T |
+| --- | ---: | --- | --- | ---: | ---: | ---: | :---: | :---: |
+| `swa+salience_kv_overwrite − swa` | −312.0 | [−575.1, −48.9] | [−771.7, +147.6] | -3.293 | 0.03013 | 0.18080 | No | 0/5/0 |
+| `swa+salience_kv_overwrite − swa+salience_kv` | −302.5 | [−582.0, −23.1] | [−766.0, +160.9] | -3.005 | 0.03973 | 0.19863 | No | 0/5/0 |
+| `swa+salience_kv_overwrite − swa+stride_kv` | −260.2 | [−568.9, +48.4] | [−739.9, +219.4] | -2.341 | 0.07931 | 0.31723 | No | 0/5/0 |
+| `swa+stride_kv − swa` | −51.8 | [−174.7, +71.1] | [−227.2, +123.6] | -1.170 | 0.30704 | 0.92113 | No | 2/3/0 |
+| `swa+salience_kv − swa+stride_kv` | +42.3 | [−122.1, +206.7] | [−164.7, +249.2] | +0.714 | 0.51461 | 1.00000 | No | 4/1/0 |
+| `swa+salience_kv − swa` | −9.5 | [−95.4, +76.4] | [−95.4, +76.4] | -0.308 | 0.77379 | 1.00000 | No | 3/2/0 |
+
+#### `eval_tokens_per_sec`: paired Student-t (df=4) with Holm over 6 comparisons
+
+| Comparison | Mean Diff (tok/s) | 95% Paired CI | Holm-Adjusted CI | t | p_raw | p_holm | Sig | W/L/T |
+| --- | ---: | --- | --- | ---: | ---: | ---: | :---: | :---: |
+| `swa+salience_kv − swa` | −64.5 | [−133.8, +4.8] | [−185.6, +56.6] | -2.585 | 0.06099 | 0.36591 | No | 1/4/0 |
+| `swa+salience_kv_overwrite − swa` | −75.0 | [−173.1, +23.1] | [−237.7, +87.7] | -2.123 | 0.10101 | 0.50503 | No | 1/4/0 |
+| `swa+stride_kv − swa` | −55.1 | [−130.8, +20.6] | [−172.7, +62.5] | -2.022 | 0.11323 | 0.50503 | No | 1/4/0 |
+| `swa+salience_kv − swa+stride_kv` | −9.4 | [−26.1, +7.3] | [−33.3, +14.4] | -1.568 | 0.19195 | 0.57584 | No | 1/4/0 |
+| `swa+salience_kv_overwrite − swa+stride_kv` | −19.9 | [−79.2, +39.4] | [−94.6, +54.8] | -0.932 | 0.40413 | 0.80825 | No | 1/4/0 |
+| `swa+salience_kv_overwrite − swa+salience_kv` | −10.5 | [−75.5, +54.5] | [−75.5, +54.5] | -0.447 | 0.67770 | 0.80825 | No | 1/4/0 |
+
+#### `probe_tokens_per_sec`: paired Student-t (df=4) with Holm over 6 comparisons
+
+| Comparison | Mean Diff (tok/s) | 95% Paired CI | Holm-Adjusted CI | t | p_raw | p_holm | Sig | W/L/T |
+| --- | ---: | --- | --- | ---: | ---: | ---: | :---: | :---: |
+| `swa+salience_kv − swa` | −662.8 | [−1,088.3, −237.3] | [−1,406.3, +80.6] | -4.325 | 0.01240 | 0.07438 | No | 0/5/0 |
+| `swa+salience_kv_overwrite − swa` | −1,565.0 | [−3,084.9, −45.1] | [−4,085.4, +955.4] | -2.859 | 0.04598 | 0.22992 | No | 0/5/0 |
+| `swa+salience_kv_overwrite − swa+stride_kv` | −1,324.8 | [−2,833.3, +183.6] | [−3,669.0, +1,019.3] | -2.438 | 0.07133 | 0.28531 | No | 1/4/0 |
+| `swa+salience_kv_overwrite − swa+salience_kv` | −902.2 | [−2,357.2, +552.9] | [−2,977.9, +1,173.6] | -1.721 | 0.16027 | 0.48082 | No | 1/4/0 |
+| `swa+stride_kv − swa` | −240.2 | [−670.7, +190.3] | [−782.2, +301.8] | -1.549 | 0.19631 | 0.48082 | No | 1/4/0 |
+| `swa+salience_kv − swa+stride_kv` | −422.7 | [−1,233.2, +387.9] | [−1,233.2, +387.9] | -1.448 | 0.22127 | 0.48082 | No | 1/4/0 |
+
+#### Per-seed
+
+| Seed | Arm | K4 | K8 | K16 | K24 | latest | obsolete | unrevised | BPB | train tok/s |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 27901 | `swa` | 45.1% | 42.7% | 35.9% | 35.2% | 35.4% | 34.6% | 40.1% | 0.555 | 1,774 |
+| 27901 | `swa+stride_kv` | 43.5% | 40.6% | 38.0% | 32.3% | 34.6% | 32.3% | 41.1% | 0.480 | 1,814 |
+| 27901 | `swa+salience_kv` | 49.5% | 43.8% | 35.2% | 32.0% | 34.4% | 34.4% | 43.0% | 0.496 | 1,833 |
+| 27901 | `swa+salience_kv_overwrite` | 95.6% | 88.3% | 81.2% | 75.3% | 83.9% | 5.7% | 85.9% | 0.493 | 1,243 |
+| 27912 | `swa` | 48.7% | 41.4% | 37.8% | 33.3% | 32.0% | 28.1% | 39.8% | 0.540 | 1,954 |
+| 27912 | `swa+stride_kv` | 50.0% | 41.1% | 36.7% | 37.8% | 33.3% | 27.9% | 38.5% | 0.391 | 1,863 |
+| 27912 | `swa+salience_kv` | 98.4% | 98.7% | 95.1% | 79.9% | 84.4% | 14.3% | 98.4% | 0.476 | 1,882 |
+| 27912 | `swa+salience_kv_overwrite` | 99.7% | 97.7% | 93.8% | 75.3% | 95.1% | 2.3% | 96.4% | 0.479 | 1,398 |
+| 27923 | `swa` | 47.4% | 49.7% | 32.8% | 35.2% | 41.4% | 31.5% | 41.1% | 0.531 | 2,018 |
+| 27923 | `swa+stride_kv` | 44.3% | 41.4% | 34.9% | 33.9% | 35.2% | 32.3% | 37.0% | 0.491 | 1,905 |
+| 27923 | `swa+salience_kv` | 99.7% | 99.0% | 91.9% | 82.8% | 85.7% | 14.1% | 94.3% | 0.517 | 2,070 |
+| 27923 | `swa+salience_kv_overwrite` | 99.7% | 99.5% | 94.8% | 78.9% | 97.9% | 1.0% | 99.5% | 0.473 | 1,868 |
+| 27934 | `swa` | 52.1% | 44.5% | 40.9% | 30.7% | 39.6% | 34.1% | 44.5% | 0.526 | 2,202 |
+| 27934 | `swa+stride_kv` | 49.2% | 45.6% | 39.8% | 33.3% | 41.1% | 31.5% | 41.7% | 0.564 | 2,268 |
+| 27934 | `swa+salience_kv` | 97.7% | 97.7% | 85.9% | 65.1% | 95.3% | 4.2% | 93.2% | 0.520 | 2,112 |
+| 27934 | `swa+salience_kv_overwrite` | 100.0% | 99.7% | 88.3% | 74.0% | 99.7% | 0.0% | 100.0% | 0.504 | 2,062 |
+| 27945 | `swa` | 50.0% | 45.8% | 34.9% | 36.2% | 37.0% | 33.1% | 40.6% | 0.535 | 2,438 |
+| 27945 | `swa+stride_kv` | 43.2% | 36.5% | 35.4% | 34.1% | 31.0% | 34.1% | 37.2% | 0.462 | 2,277 |
+| 27945 | `swa+salience_kv` | 94.5% | 88.0% | 81.5% | 76.3% | 77.6% | 13.8% | 84.6% | 0.522 | 2,441 |
+| 27945 | `swa+salience_kv_overwrite` | 100.0% | 100.0% | 96.1% | 77.3% | 100.0% | 0.0% | 100.0% | 0.508 | 2,255 |
+
+
+## Addendum: dev-seed baseline sensitivity (post-hoc, **not** part of the held-out statistics)
+
+To check whether the weak dense/stride baselines are an artefact of the bank-arm-calibrated `lr 8e-3`, the two baselines were trained once more on the **dev** seeds `(11, 22, 33)` at the Wave 25–29 `lr 5e-3` with the otherwise frozen protocol (`800 × 8`, same data). Raw artifact `runs/dev_w30_k1.json` (gitignored). Beyond-window recall `@48/80/128`, mean over the three dev seeds:
+
+| Arm (`lr 5e-3`, dev seeds) | K = 4 | K = 8 | K = 16 | K = 24 | `@16` at K = 4 (per seed) | latest (rev.) | obsolete (rev.) | prose BPB |
+| --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: |
+| `tmt0_multiscalex3+swa` | 52.9% | 44.1% | 37.3% | 39.5% | 51.6 / 57.0 / 56.2% | 38.6% | 34.8% | 0.506 |
+| `tmt0_multiscalex3+swa+stride_kv` | 53.5% | 42.9% | 37.1% | 38.7% | 50.0 / 57.8 / 55.5% | 41.1% | 30.0% | 0.449 |
+
+The numbers are the same as the held-out dense/stride results at `lr 8e-3` (`48.6%` / `46.0%` at `K = 4`), so the baseline weakness is not an `lr` effect; both baselines remain at the `~50%` level that Wave 29 also measured for dense SWA (`@16 = 53.1%`). A longer budget for the baselines was not tried.
