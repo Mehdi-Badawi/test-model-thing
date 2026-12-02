@@ -15,6 +15,8 @@ This follow-up evaluates M1, M2, L1, and L2 from R-AUDIT-CLAUDE-R10-CONTENT-GATE
 
 Seed 451 missed the 95% Hard 10x stable-recall floor. Its recall rose from 70.00% with R10 to 90.00% with R10-stable. M1 remains open on the per-seed recall criterion.
 
+R10-stable bundles matched caps, balanced focus replay, a `0.60x` peak stream learning rate, and the cadence gate. All comparators retain the `1.0x` learning-rate setting. The held-out comparison cannot isolate which change drove seed 451's 70.00% to 90.00% recovery. It included no single-factor ablation such as `R10 @ 0.60x` or `R10-stable @ 1.0x`. [Stream learning-rate implementation](../src/tmt/runtime/distraction_benchmark.py#L332-L336)
+
 Seed 451 started at 87.50% stable recall at 0x. With R10-stable, stable NLL fell from 0.2480 to 0.1314 and the chatter likelihood gap fell by 0.0604 nats. These changes explain its 1.1238 IFR alongside the 90.00% recall result.
 
 ### Development seeds at 10x
@@ -27,7 +29,7 @@ Seed 451 started at 87.50% stable recall at 0x. With R10-stable, stable NLL fell
 
 ### Held-out seeds at 10x
 
-Mixed stable recall had a minimum of 90.00% on seed 462. Both M2 thresholds were met on every seed.
+Mixed stable recall had a minimum of 90.00% on seed 462. Both M2 thresholds were met on every held-out seed for these benchmark generators. The cadence gate assumes alignment with `CYCLE_RECORDS` boundaries. Unrelated claims with the same cadence would be admitted if they also meet the answer-share and competing-neighbor checks. No cadence-matched adversarial chatter control was run.
 
 | Seed | Hard stable recall, R10-stable | Hard stable recall, R10 | Hard IFR, R10-stable | Hard IFR, R10 | Mixed stable recall | Mixed fixed-answer rejection | Mixed novel recall |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -39,9 +41,9 @@ Mixed stable recall had a minimum of 90.00% on seed 462. Both M2 thresholds were
 
 ## What changed
 
-**M1.** R10-stable uses the matched caps of 12 wake and six recent sleep arrivals. Remaining slots replay focus claims. Sleep rotates through the remaining focus claims to bound the gap between replays, and uses the original frozen-teacher KL objective. A conflicting assertion must earn a paid slot before the previous answer leaves the replay pool. The stream optimizer resumes from the same focused parameters and optimizer state at 0.60 times the original learning rate.
+**M1.** R10-stable uses the matched caps of 12 wake and six recent sleep arrivals. Remaining slots replay focus claims. Sleep rotates through the remaining focus claims to bound the gap between replays, and uses the original frozen-teacher KL objective. A conflicting assertion must earn a paid slot before the previous answer leaves the replay pool. The stream optimizer resumes from the same focused parameters and optimizer state.
 
-**M2.** R10-stable retains the existing answer-share and competing-neighbor checks. A single-view claim in a neighborhood with at least six other unfamiliar entities that have repeated one answer needs additional evidence across 24-arrival cycles. The same claim must occupy at least 23 of the last 32 cycles, or recur in each of the last 12 cycles at a stride of one or two. The gate reads arrival order and parsed assertions. Partition labels enter the audit and scoring. The regularity signal distinguishes the supplied Mixed cohorts and can also admit unrelated claims with the same cadence.
+**M2.** R10-stable retains the existing answer-share and competing-neighbor checks. A single-view claim in a neighborhood with at least six other unfamiliar entities that have repeated one answer needs additional evidence across 24-arrival cycles. The same claim must occupy at least 23 of the last 32 cycles, or recur in 12 consecutive cycles sampled at a fixed stride of one or two. The gate reads arrival order and parsed assertions. Partition labels enter the audit and scoring.
 
 **L2.** Both body grammars are matched against the right edge of the prompt. The wrapper audit varies the prefix from one to four tokens, including body lexemes in the prefix. Malformed prompts consume an arrival position, advance the bounded evidence window, and abstain. Accepted assertions use the same nine-target-token canonical form in training.
 
@@ -60,7 +62,7 @@ Only seeds 11, 22, and 33 informed selection. The first cadence variant applied 
 
 The schedule audit covers Standard, Hard, Mixed, cross-paraphrase, and the persistent-boundary fixture. For each seed and fixture, the 5x and 10x schedule and optimizer-input digests agree under single-token rekeying, variable-length rekeying, and label shuffling. Each variable-length trace contains 720 arrivals of each prefix length. Truncating the body of every arrival produces zero admissions and zero paid arrival updates. The persistent fixture also preserves the schedule under swapping the unfamiliar labels, with zero paid arrivals from both unfamiliar cohorts.
 
-**L1.** The real R9 FirstToken arm trained twice per split, on the original Hard stream and on a one-token rekeying. The rekey maps each existing wrapper consistently to a token outside the focus wrappers, preserving all prompt recurrence classes and the optimizer budget. The verifier first matches each trained arm to its own dry trace, then rejects the FirstToken rekeying with the same invariance check that R10-stable passes. It detects changes at both 5x and 10x.
+**L1.** The real R9 FirstToken control used one seed per split, `11` for development and `440` for held-out. The arm trained twice on each seed, on the original Hard stream and on a one-token rekeying. The rekey maps each existing wrapper consistently to a token outside the focus wrappers, preserving all prompt recurrence classes and the optimizer budget. The verifier first matches each trained arm to its own dry trace, then rejects the FirstToken rekeying with the same invariance check that R10-stable passes. It detects changes at both 5x and 10x.
 
 | Split | Seed | Checkpoint | Original admissions | Rekeyed admissions | Original paid arrivals | Rekeyed paid arrivals |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -73,7 +75,9 @@ The schedule audit covers Standard, Hard, Mixed, cross-paraphrase, and the persi
 
 Each arm starts from the same six warmup and 12 focus epochs per seed. Standard, Hard, and Mixed report 0x, 5x, and 10x. R0 remains at 0x. Each training arm uses 12,960 updates at 5x and 25,920 updates at 10x, split evenly between wake and sleep. Recall scores the complete answer span under both exam wrappers. Chatter rejection counts unique arrivals that never earned a wake or sleep update. IFR exponentiates the stable NLL improvement minus any increase in the seen-versus-unseen chatter likelihood gap.
 
-The tables report equal-weight seed means. Intervals use the seed-level paired differences `R10-stable minus comparator`, with two-sided 95% Student-t critical values and degrees of freedom 2 for development and 4 for held-out. Recall and rejection differences are percentage points. The intervals are unadjusted for multiple comparisons. Each split’s `paired.json` contains the per-seed values, means, and intervals for every applicable reported metric, comparator, regime, and post-focus checkpoint.
+The tables report equal-weight seed means. Intervals use the seed-level paired differences `R10-stable minus comparator`, with two-sided 95% Student-t critical values and degrees of freedom 2 for development and 4 for held-out. Recall and rejection differences are percentage points. The intervals are unadjusted for multiple comparisons and use unclamped Student-t bounds. The upper bound for the held-out Mixed novel recall difference against R0 reaches `+104.44%` on the percentage scale (`+104.44` percentage points). Cells with zero paired differences on every seed have zero variance and display `[0,0]` bounds as `[+0.00, +0.00]`. Each split’s `paired.json` contains the per-seed values, means, and intervals for every applicable reported metric, comparator, regime, and post-focus checkpoint.
+
+The development results use same-sprint comparator shards fitted on development seeds. The held-out results use fresh comparator runs from the freeze.
 
 ### Development 10x means
 
@@ -143,12 +147,12 @@ The tables report equal-weight seed means. Intervals use the seed-level paired d
 
 ## Freeze and reproduction
 
-The development split was 11, 22, and 33. The held-out split was 440, 451, 462, 473, and 484. The Windows launcher checked the exact freeze SHA and a clean index and worktree immediately before and after each evaluation. It acquired each split’s ignored output directory exclusively. The held-out split ran once, with fresh training for all five comparators and R10-stable. The development matrix uses same-sprint comparator shards fitted on development seeds. All held-out artifacts came from that frozen run.
+The development split was 11, 22, and 33. The held-out split was 440, 451, 462, 473, and 484. The Windows launcher checked the exact freeze SHA and a clean index and worktree immediately before and after each evaluation. It acquired each split’s ignored output directory exclusively. All held-out artifacts came from one frozen run covering all five comparators and R10-stable.
 
-Run the PowerShell launcher in a clean checkout of the freeze commit with WSL CPU Python configured for the machine. The dev command below uses fresh comparators. The original dev run used `-DevComparators` with the same-sprint comparator shards.
+Run the PowerShell launcher in a clean checkout of the freeze commit with WSL CPU Python configured. To reproduce the development matrix, use `-DevComparators` with the original same-sprint shards in `runs/wave21/dev/`. The held-out command runs fresh comparators and takes no precomputed shards. The artifact manifest includes SHA-256 digests for the untracked helpers `runs/wave21/cpu-python.sh` and `runs/wave21/build-report.py`, which launched CPU Python and built the report, respectively. Obtain the original helpers separately to reproduce those steps.
 
 ```powershell
-./scripts/run_distraction_r10_stability.ps1 --freeze 86e04a3f6764be1b6d11a44871539fb586f7921f -Split dev -CpuLauncher runs/wave21/cpu-python.sh
+./scripts/run_distraction_r10_stability.ps1 --freeze 86e04a3f6764be1b6d11a44871539fb586f7921f -Split dev -CpuLauncher runs/wave21/cpu-python.sh -DevComparators
 ./scripts/run_distraction_r10_stability.ps1 --freeze 86e04a3f6764be1b6d11a44871539fb586f7921f -Split heldout -CpuLauncher runs/wave21/cpu-python.sh
 ```
 
