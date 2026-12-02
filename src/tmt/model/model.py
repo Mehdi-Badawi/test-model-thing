@@ -11,6 +11,10 @@ import tmt.util.validation as validation
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from tmt.ops.protocol import BackendOps
 
 type ModelInputs = tuple[int, int, bool]
 
@@ -40,6 +44,11 @@ class Decoder(nn.Module):
     def _tied_decode(self, x: mx.array) -> mx.array:
         assert self._tied is not None
         return self._tied[0].as_linear(x)
+
+    def lm_head_inputs(self, x: mx.array) -> tuple[mx.array, mx.array, mx.array | None]:
+        if self._tied is not None:
+            return x, self._tied[0].weight, None
+        return x, self.decode.weight, self.decode.bias
 
     def __call__(self, x: mx.array) -> tuple[mx.array, mx.array]:
         logits = self.decode(x)
@@ -85,6 +94,8 @@ class Model(nn.Module):
         config: blocks.Config,
         merges: tokenizers.Merges | None = None,
         tie_weights: bool = False,
+        *,
+        ops_backend: str | BackendOps | None = None,
     ) -> None:
         super().__init__()
 
@@ -104,6 +115,7 @@ class Model(nn.Module):
             else config
         )
         blocks.window_sizes(self.config)
+        self.ops_backend = ops_backend if ops_backend is not None else self.config.get('ops_backend')
 
         self.aux: blocks.Config = {'vocab': self.tokenizer.size}
 
@@ -218,7 +230,20 @@ class Model(nn.Module):
             states.append(state)
             auxiliary.append(aux)
 
-        return (x, states, auxiliary), self.decoder(x)
+        if self.ops_backend is None:
+            return (x, states, auxiliary), self.decoder(x)
+
+        from tmt.ops.registry import dispatch_batched_lm_head
+
+        hidden, weight, bias = self.decoder.lm_head_inputs(x)
+        logits = dispatch_batched_lm_head(self.ops_backend, hidden, weight, bias = bias)
+        return (x, states, auxiliary), (logits, mx.softmax(logits, axis = -1)[..., 256:257])
+
+    def forward_batched(self, token_ids: mx.array, *, ops_backend: str | BackendOps | None = None) -> mx.array:
+        from tmt.ops.forward import forward_batched_logits_ops
+
+        selected = ops_backend if ops_backend is not None else self.ops_backend
+        return forward_batched_logits_ops(self, token_ids, ops_backend = selected)
 
     def merge_gradients(self, grads: blocks.GradTree, index: int, adjusted: blocks.GradTree, aux: blocks.Fields, templates) -> None:
         validation.arrays_match(dict(util.tree_flatten(adjusted)), templates, 'adjusted gradient')
