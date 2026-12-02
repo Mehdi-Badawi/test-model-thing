@@ -7,6 +7,7 @@ import mlx.nn as nn
 
 import tmt.util.validation as validation
 from tmt.model.blocks import Block, BwdOutput, Config, FieldNames, Fields, FwdOutput, GradTree
+from tmt.model.kg_ppr import optional_delta, value_bias
 
 # levels are ordered fast -> slow (increasing half-life)
 LEVELS = ('fast', 'medium', 'slow')
@@ -159,8 +160,13 @@ class GatedDeltaNetBlock(Block):
     def validate_runtime(self, fields: Fields) -> None:
         _validate_runtime(self, fields, 'gdn')
 
-    def local(self, hidden: mx.array, probe: mx.array) -> tuple[mx.array, mx.array, Fields]:
-        """One local gated-delta step. Returns the unmixed read, the new M and aux fields."""
+    def local(
+        self, hidden: mx.array, probe: mx.array, delta: mx.array | None = None
+    ) -> tuple[mx.array, mx.array, Fields]:
+        """One local gated-delta step. Returns the unmixed read, the new M and aux fields.
+
+        `delta` is an optional KG-PPR hidden residual that also biases the written value.
+        """
 
         heads, rank, _ = self.memory.shape
 
@@ -169,6 +175,9 @@ class GatedDeltaNetBlock(Block):
         value = self.v_proj(hidden).reshape((heads, rank))
         beta = mx.sigmoid(self.beta_proj(hidden))
         decay = mx.sigmoid(self.decay_logit)
+        # GDN writes `value` with no LayerNorm. A raw KG vector lands at its own RMS;
+        # the gated path is LayerNorm-scaled and zero-initialized, so a closed gate adds 0.
+        if delta is not None: value = value + value_bias(delta, heads, rank)
 
         memory, erase = gated_delta(self.memory, decay, beta, key, value)
         memory = memory + probe
@@ -179,11 +188,14 @@ class GatedDeltaNetBlock(Block):
         }
 
     def __call__(self, inputs: Fields, probe: mx.array) -> FwdOutput:
-        readout, memory, aux = self.local(self.norm(inputs['enc']), probe)
+        hidden = self.norm(inputs['enc'])
+        delta = optional_delta(inputs, hidden)
+        readout, memory, aux = self.local(hidden, probe, delta)
         readout = self._mix * readout
 
         pred = inputs['x'] + readout
         pred = pred + self.silu(self.ffn(self.ffn_norm(pred)))
+        if delta is not None: pred = pred + delta
 
         return pred, {'memory': memory, 'readout': readout}, {**aux, 'local_read': readout}
 

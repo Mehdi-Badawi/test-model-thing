@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import tmt.util.validation as validation
+from tmt.model.kg_ppr import optional_delta
 
 # types
 
@@ -391,6 +392,9 @@ class TMT0Block(_DiagonalTraceBlock):
     def __call__(self, inputs: Fields, probe: mx.array) -> FwdOutput:
         decay = mx.sigmoid(self.decay)
         state = (decay * self.states) + inputs['enc'] + probe
+        # TMT0 already LayerNorms this state, so an unnormalized add cannot blow up the FFN.
+        delta = optional_delta(inputs, state)
+        if delta is not None: state = state + delta
         pred = inputs['x'] + self.silu(self.weights(self.norm(state)))
 
         return pred, {'states': state}, {'decay': decay}
