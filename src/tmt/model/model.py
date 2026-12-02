@@ -121,13 +121,18 @@ class Model(nn.Module):
         temp = mx.maximum(0.1, self.config['temp'] * (1.0 - self.config['temp'] * entropy)).item()
         return mx.random.categorical(output / temp, key = key)
 
-    def step(self, byte: mx.array, probes: list[mx.array] = [], frozen: bool = False) -> tuple[blocks.FwdOutput, tuple[mx.array, mx.array]]:
+    def step(
+        self, byte: mx.array, probes: list[mx.array] = [], frozen: bool = False, *,
+        extra: dict | None = None,
+    ) -> tuple[blocks.FwdOutput, tuple[mx.array, mx.array]]:
         x = enc = self.encoder(byte)
         states, auxiliary = [], []
 
         if not probes: probes = [block.probe() for block in self.blocks]
         for i, block in enumerate(self.blocks):
-            (x, state, aux) = block({'enc': enc, 'x': x}, probes[i])
+            fields = {'enc': enc, 'x': x}
+            if extra: fields.update(extra)
+            (x, state, aux) = block(fields, probes[i])
             block.validate_output(x, enc, state)
 
             if frozen: block.commit(state, {})
@@ -137,16 +142,19 @@ class Model(nn.Module):
 
         return (x, states, auxiliary), self.decoder(x)
 
-    def train_step(self, inputs: ModelInputs, metrics: dict[str, float] | None = None) -> tuple[mx.array, ...]:
+    def train_step(
+        self, inputs: ModelInputs, metrics: dict[str, float] | None = None, *,
+        extra: dict | None = None, gate: mx.array | None = None,
+    ) -> tuple[mx.array, ...]:
         current, target, _ = inputs
 
         byte = mx.array(current)
         params = self.trainable_parameters()
+        # Keep this off the parameter dict. Module.__setattr__ would treat an array as a weight.
+        object.__setattr__(self, 'kg_gate_grad', None)
 
-        def fwd(params, probes: list[mx.array]):
-            self.update(params)
-            (x, states, auxiliary), (output, stop) = self.step(byte, probes)
-
+        def loss_from(stepped):
+            (x, states, auxiliary), (output, stop) = stepped
             terms = {}
             tgt = mx.array(target)
 
@@ -157,11 +165,35 @@ class Model(nn.Module):
 
             return loss, (states, auxiliary, output, stop, terms)
 
-        (loss, (states, auxiliary, output, stop, terms)), (grads, probegrads) = (
-            mx.value_and_grad(fwd, argnums = (0, 1))(
-                params, [block.probe() for block in self.blocks]
+        probes = [block.probe() for block in self.blocks]
+
+        if extra is None and gate is None:
+            def fwd(params, probes: list[mx.array]):
+                self.update(params)
+                return loss_from(self.step(byte, probes))
+
+            (loss, (states, auxiliary, output, stop, terms)), (grads, probegrads) = (
+                mx.value_and_grad(fwd, argnums = (0, 1))(params, probes)
             )
-        )
+        elif gate is None:
+            def fwd(params, probes: list[mx.array]):
+                self.update(params)
+                return loss_from(self.step(byte, probes, extra = extra))
+
+            (loss, (states, auxiliary, output, stop, terms)), (grads, probegrads) = (
+                mx.value_and_grad(fwd, argnums = (0, 1))(params, probes)
+            )
+        else:
+            def fwd(params, probes: list[mx.array], gate_tensor: mx.array):
+                self.update(params)
+                payload = {} if extra is None else dict(extra)
+                payload['kg_gate'] = gate_tensor
+                return loss_from(self.step(byte, probes, extra = payload))
+
+            (loss, (states, auxiliary, output, stop, terms)), (grads, probegrads, gate_grad) = (
+                mx.value_and_grad(fwd, argnums = (0, 1, 2))(params, probes, gate)
+            )
+            object.__setattr__(self, 'kg_gate_grad', gate_grad)
 
         self.update(params)
 

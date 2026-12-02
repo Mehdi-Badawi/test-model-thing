@@ -7,6 +7,7 @@ import mlx.nn as nn
 
 import tmt.util.validation as validation
 from tmt.model.blocks import Block, BwdOutput, Config, FieldNames, Fields, FwdOutput, GradTree
+from tmt.model.kg_ppr import optional_delta, value_bias
 
 # levels are ordered fast -> slow (increasing half-life)
 LEVELS = ('fast', 'medium', 'slow')
@@ -154,6 +155,10 @@ class GatedDeltaNetBlock(Block):
         value = self.v_proj(hidden).reshape((heads, rank))
         beta = mx.sigmoid(self.beta_proj(hidden))
         decay = mx.sigmoid(self.decay_logit)
+        # GDN writes `value` with no LayerNorm. A raw KG vector lands at its own RMS;
+        # the gated path is LayerNorm-scaled and zero-initialized, so a closed gate adds 0.
+        delta = optional_delta(inputs, hidden)
+        if delta is not None: value = value + value_bias(delta, heads, rank)
 
         memory, erase = gated_delta(self.memory, decay, beta, key, value)
         memory = memory + probe
@@ -162,6 +167,7 @@ class GatedDeltaNetBlock(Block):
         readout = self.out_proj(read)
         pred = inputs['x'] + readout
         pred = pred + self.silu(self.ffn(self.ffn_norm(pred)))
+        if delta is not None: pred = pred + delta
 
         return pred, {'memory': memory, 'readout': readout}, {
             'decay': decay, 'beta': beta, 'erase': erase, 'key': key, 'value': value,
