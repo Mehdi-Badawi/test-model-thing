@@ -96,6 +96,35 @@ def validate_config(config: blocks.Config, *, check_registry: bool = True) -> No
             else: validation.instance(name, str, 'block_stack entry')
     if 'tie_weights' in config:
         validation.instance(config['tie_weights'], bool, "config key 'tie_weights'")
+    if 'tied_head_mode' in config:
+        mode = config['tied_head_mode']
+        validation.instance(mode, str, "config key 'tied_head_mode'")
+        validation.require(
+            mode in model.TIED_HEAD_MODES,
+            f"unknown config key 'tied_head_mode' {mode!r}, expected one of {model.TIED_HEAD_MODES}"
+        )
+        validation.require(
+            bool(config.get('tie_weights', False)),
+            "config key 'tied_head_mode' requires tie_weights=True"
+        )
+    if 'tied_head_rank' in config:
+        rank = config['tied_head_rank']
+        validation.instance(rank, int, "config key 'tied_head_rank'")
+        validation.require(not isinstance(rank, bool), "config key 'tied_head_rank' cannot be boolean")
+        validation.positive(rank, "config key 'tied_head_rank'")
+        validation.require(
+            rank <= int(config['dim']),
+            f"tied_head_rank ({rank}) must be <= dim ({config['dim']})"
+        )
+    if 'tied_head_init_scale' in config:
+        init_scale = config['tied_head_init_scale']
+        validation.require(not isinstance(init_scale, bool), "config key 'tied_head_init_scale' cannot be boolean")
+        validation.finite(init_scale, "config key 'tied_head_init_scale'")
+        validation.positive(
+            init_scale,
+            "config key 'tied_head_init_scale'",
+            strict = (config.get('tied_head_mode') == 'rmsnorm_scale'),
+        )
     validation.positive(config['temp'], 'config key \'temp\'', strict = False)
 
     for value in config['lr']: validation.positive(value, 'config learning rate key', strict = False)
@@ -245,16 +274,24 @@ def unflatten(tensors: dict[str, Any], key: str) -> Any:
 def save(path: validation.FilePath, m: model.Model, config: blocks.Config, merges: tokenizers.Merges | None):
     import mlx.core as mx
 
-    saved_config = (
-        {**config, 'tie_weights': True}
-        if (m.tie_weights and 'tie_weights' not in config)
-        else config
-    )
+    saved_config = dict(config)
+    if m.tie_weights and 'tie_weights' not in saved_config:
+        saved_config['tie_weights'] = True
+    if m.tied_head_mode is not None and m.tied_head_mode != 'plain' and 'tied_head_mode' not in saved_config:
+        saved_config['tied_head_mode'] = m.tied_head_mode
+    for extra_key in ('tied_head_rank', 'tied_head_init_scale'):
+        if extra_key in m.config and extra_key not in saved_config:
+            saved_config[extra_key] = m.config[extra_key]
     validate_config(saved_config)
     if 'tie_weights' in saved_config:
         validation.require(
             bool(saved_config['tie_weights']) == m.tie_weights,
             'checkpoint config tie_weights does not match model.tie_weights'
+        )
+    if 'tied_head_mode' in saved_config:
+        validation.require(
+            saved_config['tied_head_mode'] == m.tied_head_mode,
+            'checkpoint config tied_head_mode does not match model.tied_head_mode'
         )
     meta = dump_headers(saved_config, merges)
 
