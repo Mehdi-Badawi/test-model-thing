@@ -9,9 +9,43 @@ import tmt.util.validation as validation
 import argparse
 import glob
 import json
+import math
+import sys
 from pathlib import Path
 
 # handlers
+
+def _finite_report(value):
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {key: _finite_report(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_finite_report(item) for item in value]
+    return value
+
+
+def handle_distraction_benchmark(args: argparse.Namespace, _: argparse.ArgumentParser) -> None:
+    from tmt.runtime import distraction_benchmark
+
+    settings = {
+        key: getattr(args, key)
+        for key in ('seeds', 'focus_epochs', 'warmup_epochs', 'arms', 'matched_syntax', 'adversarial', 'budgets')
+        if getattr(args, key) is not None
+    }
+    if args.output is not None:
+        validation.file_parent(args.output)
+        if Path(args.output).exists():
+            raise FileExistsError(f'output file already exists: {args.output}')
+    result = distraction_benchmark.run_benchmark(
+        **settings, progress=lambda line: print(line, file=sys.stderr, flush=True),
+    )
+    report = json.dumps(_finite_report(result), indent=4, allow_nan=False)
+    if args.output is None:
+        print(report)
+    else:
+        with open(args.output, 'x', encoding='utf-8') as output:
+            output.write(report + '\n')
 
 def handle_init(args: argparse.Namespace, _: argparse.ArgumentParser) -> None:
     updates, max_bytes, log_interval, save_interval, eval_interval, sample_interval, sample_prompt, sample_seed, sample_length = commands.fetch_defaults(

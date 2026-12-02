@@ -250,6 +250,17 @@ BENCHMARK: Arguments = {
     },
 }
 
+DISTRACTION_BENCHMARK: Arguments = {
+    '--seeds': {'type': int, 'nargs': '+', 'help': 'distinct seeds; default: 11 22 33'},
+    '--arms': {'nargs': '+', 'help': 'distinct benchmark arms; R8 is opt-in on the standard stream'},
+    '--matched-syntax': {'action': 'store_true', 'help': 'use the revision wrapper for incoming chatter'},
+    '--adversarial': {'action': 'store_true', 'default': None, 'help': 'use the hard adversarial stream and comparison arms'},
+    '--budgets': {'type': int, 'nargs': '+', 'help': 'increasing curve checkpoints starting at 0'},
+    '--focus-epochs': {'type': int, 'help': 'focus passes (at least two); default: 12'},
+    '--warmup-epochs': {'type': int, 'help': 'format calibration passes; default: 6'},
+    '--output': {'help': 'write results to a new JSON file; default: stdout'},
+}
+
 GENERATE: Arguments = {
     'checkpoint': {
         'help': 'strict checkpoint for frozen generation'
@@ -316,6 +327,7 @@ COMMANDS: list[Command] = [
     Command('train', 'train a model on byte files', (TRAIN, ), (TRAIN_SETTINGS, )),
     Command('evaluate', 'score next-token predictions', (EVAL, )),
     Command('benchmark', 'run byte and CoLA benchmarks', (BENCHMARK, )),
+    Command('distraction-benchmark', 'measure salient retention, noise learning, and fact revision', (DISTRACTION_BENCHMARK, )),
     Command('generate', 'generate bytes until stop or byte limit', (GENERATE, )),
     Command('sweep', 'run a model grid', (SWEEP, )),
     Command('inspect', 'show checkpoint state and run status', (INSPECT, )),
