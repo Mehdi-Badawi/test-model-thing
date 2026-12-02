@@ -4,14 +4,14 @@ Host R WSL1 CPU. Frozen protocol: [w29-r12-hybrid-swa-active-unlearning-prereg.m
 
 ## Bottom line
 
-**The hybrid backbone did not close R12b's `5x` repeated-stale lag, did not measurably accelerate unlearning, and did not hurt anything either.** All four preregistered confirmatory tests (Holm `m = 4`) returned Holm `p = 1`. The safety properties held on both backbones.
+**The hybrid backbone did not close R12b's `5x` repeated-stale lag, did not measurably accelerate unlearning, and non-inferiority on `5x` unchanged recall was not established (P3: `-2.97 pp`, 95% CI `[-17.17, +11.23] pp` vs `-2 pp` margin, `Holm p = 1`), though all hard safety constraints held on both backbones.** All four preregistered confirmatory tests (Holm `m = 4`) returned Holm `p = 1`.
 
 | Question | Answer | Evidence |
 | --- | --- | --- |
 | (a) Faster `5x` contested unlearning with the hybrid? | **Not supported** | P4 (`contested-fresh` `5x`, R12 obsolete, hybrid - `tmt0`): `+0.31 pp` [-10.08, 10.71], Holm `p = 1`. Descriptively both backbones sit at `~21%` obsolete under R12. |
 | (b) Close R12b's `5x` repeated-stale lag? | **No** | P1 DiD obsolete `+1.88 pp` [-8.24, 11.99] (`p = 0.634`); P2 DiD revised `-1.56 pp` [-20.37, 17.25] (`p = 0.829`). The lag persists on the hybrid (R12b - R12 obsolete `+13.44 pp`, revised `-15.63 pp`, nominal `p = 0.051` / `0.044`, neither survives Holm) and on `tmt0` (`+11.56 pp`, nominal `p = 0.006`, Holm `0.295`). |
 | (c) No new `5x` unchanged dip? | **Not established** | P3 (hybrid R12b - hybrid R11 unchanged, non-inferiority to `-2 pp`): `-2.97 pp` [-17.17, 11.23], one-sided `p = 0.571`, Holm `p = 1`. Intervals are too wide (`n = 5`, df = 4) to claim non-inferiority; descriptively hybrid R12b unchanged is `88.6%` vs R11 `91.6%`. |
-| (d) `0` wrong/stale writes, sidecar `<= 1 KB`? | **Yes, both backbones** | `0` wrong and `0` stale pooled writes in every R12 and R12b cell (`0` nonzero cells); `100%` genuine edit/novel handling (`1840/1840`, `3680/3680`, `1650/1650`, `3300/3300`, spoofed target edits `1840/1840`); sidecar `max_preservation_state_bytes = 885 B <= 1,024 B`; `0` replay-floor violations. |
+| (d) `0` wrong/stale writes, sidecar `<= 1 KB`? | **Yes, both backbones** | `0` wrong and `0` stale pooled writes in every R12 and R12b cell (`0` nonzero cells); `100%` genuine edit/novel handling (`1840/1840`, `3680/3680`, `1650/1650`, `3300/3300`; in the spoofed regime `1840/1840` (`3680/3680`) counts pooled genuine writes across the whole spoofed regime, including ordinary edits and novel updates, not spoofed target edits alone); sidecar `max_preservation_state_bytes = 885 B <= 1,024 B`; `0` replay-floor violations. |
 
 Pre-registered validity gates all passed: parameter gap `-0.33%` (`228,575` vs `229,331`); exact `0.0` future-token causality delta on all `10` trained focus checkpoints (both backbones x 5 seeds); `0.0` label-permutation invariance in all `120` cells; equal arrivals, optimizer steps (`4,800` / `9,600`) and `replay_pool_bytes` across arms and backbones.
 
@@ -22,7 +22,7 @@ Pre-registered validity gates all passed: parameter gap `-0.33%` (`228,575` vs `
 - **R12b's `5x` lag is not a `tmt0` quirk.** In `persistent-single` and `false-high-spoof-1pct` the hybrid lag is *larger* than on `tmt0` (obsolete `+20.0` vs `+11.6 pp`; revised `-21.6` vs `-15.0 pp`; hybrid revised lag Holm `0.129`), consistent with the dev warning (hybrid R12b `34.9%` vs R12 `16.1%` obsolete at dev `5x` repeated-stale). R12b buys unchanged recall and IFR at `5x` (e.g. `contested-fresh` hybrid unchanged `+5.6 pp`, nominal `p = 0.018`, Holm `1`) at the price of slower revision, on both backbones.
 - **R12b at `10x`** is as good as or better than R12 on unchanged recall and IFR, with obsolete `<= 2.8%` everywhere (`contested-repeated-stale` hybrid `2.81%` vs R12 `2.50%`; not significant).
 - **Spoofed regime:** the trust gate makes R12/R12b outcomes identical to `persistent-single` (same values to the digit, as in Wave 27); R11 drops `190`/`380` genuine spoofed-cohort edits (`1650/1840`, `3300/3680`).
-- **Exploratory tally:** `384` contrasts (`6` metric families x `64`; Holm within family, `m = 64`): `58` nominal `p <= 0.05`, `33` survive family Holm (`4` of those are deterministic zero-variance genuine-write counts, R12 - R11 under spoofing). Every Holm survivor is a gate effect (R12 vs R11 on revised/obsolete); **no** backbone contrast and **no** R12b-vs-R12 contrast survives Holm. The report prints `m = 64` per family in its header (`6` families x `64` = `384`).
+- **Exploratory tally:** `384` contrasts (`6` metric families x `64`; Holm within family, `m = 64`): `58` nominal `p <= 0.05`, `33` survive family Holm (`4` of those are deterministic zero-variance genuine-write counts, R12 - R11 under spoofing). Of the `33` Holm survivors, `29` are revised/obsolete contrasts and `4` are genuine-write contrasts. Every Holm survivor is a gate effect (R12 vs R11); exploratory qualification: at `10x` repeated-stale, `tmt0` unchanged recall was `96.09%` for R12b vs `96.25%` for R12 (R12b is not uniformly at least as good on unchanged recall). **No** backbone contrast and **no** R12b-vs-R12 contrast survives Holm. The report prints `m = 64` per family in its header (`6` families x `64` = `384`).
 
 ## Honest negatives and tradeoffs
 
@@ -496,6 +496,17 @@ Wrong/stale pooled writes under R12 and R12b across all cells: 0 (0 nonzero cell
 | false-high-spoof-1pct | 10x | R12 - R11 [tmt0x3+swa] | Genuine pooled writes | 76.000 [76.000, 76.000] | 0 | 0 |
 | false-high-spoof-1pct | 10x | R12b-Preserve - R12 [tmt0x3+swa] | Genuine pooled writes | 0.000 [0.000, 0.000] | 1 | 1 |
 | false-high-spoof-1pct | 10x | DiD (R12b - R12): hybrid - tmt0 | Genuine pooled writes | 0.000 [0.000, 0.000] | 1 | 1 |
+
+## Post-Audit Remediation Note
+
+Audit `VPS-AUDIT-CODEX-W29-R12-HYBRID-SWA-UNLEARNING` (`0` Critical / `0` High / `2` Medium / `3` Low) was closed on top of results commit `dfa4ea3e65c458f93f4596884c24f7ce08583463`. Code/test remediation commit: `ded982ca44eef99e775f9ec1d6d9e34fa103b31c` (M2: the report now fails closed with a `HARD-CONSTRAINT VIOLATION — EXPERIMENT FAILED` banner and a non-zero exit on any wrong/stale R12/R12b write, any sidecar `> 1,024 B` or any replay-floor violation; L1: exclusive `O_EXCL` `.resume.lock` for `--resume-incomplete`; unit tests for both). M1, L2, L3 are wording-only edits in this document. The earlier statement that `git diff 3980e53..HEAD -- src/ test/ scripts/` is `0` bytes describes the results commit `dfa4ea3`; the only later `src/`, `test/` and `scripts/` changes are the audit remediation above.
+
+- `git diff --binary 3980e5386ffd81b280f4a8ba12b67f4515b0dffa..HEAD -- src/tmt/runtime/w29_hybrid_unlearning.py docs/w29-r12-hybrid-swa-active-unlearning-prereg.md` is `0` bytes.
+- Zero held-out results altered: no metric or table number in this document changed; the clean report path is unchanged and still exits `0`.
+- LF SHA-256 (`git cat-file blob ded982ca44eef99e775f9ec1d6d9e34fa103b31c:<path> | sha256sum`):
+  - `src/tmt/runtime/w29_hybrid_report.py`: `cf0019dac3c537ff5ea77cd567d97de3074bc97295ad299306b03b0b9cbb8e42`
+  - `scripts/run_w29_hybrid_r12_unlearning.py`: `c611b55d288a25aa57c25eb468ce68d326bbacf4aa7c566425fe38ed90c0fb33`
+  - `test/runtime/test_w29_hybrid_r12_unlearning.py`: `7522b12630614e7a8cef700f12923f1abf451ac9c2910d7bdc50c1184183a967`
 
 ## Held-out SHA-256
 
