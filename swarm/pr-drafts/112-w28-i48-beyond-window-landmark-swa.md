@@ -1,0 +1,33 @@
+> **DRAFT FOR OWNER REVIEW — DO NOT OPEN ON `jrz97619761/test-model-thing` WITHOUT EXPLICIT APPROVAL**
+>
+> - **Fork Branch:** `Mehdi-Badawi/test-model-thing:feat/w28-i48-beyond-window-landmark-swa` *(pushed on `origin`)* -> **Target:** `jrz97619761/test-model-thing:experiments`
+> - **Commit SHA:** `f8d34e1235c836fb39cc0c5eb312c23f9dab8fe0` *(docs-only report over freeze `7fd0172cc4437e259f7cec13b9e905716ecb7adb`; built on [PR Draft #105](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/105-w26-i10-i48-complex-swa-hybrid.md) `b6feacda` without mutating Wave 26 files; preregistration `docs/w28-i48-beyond-window-landmark-swa-prereg.md` inside freeze; `git diff --binary 7fd0172cc4437e259f7cec13b9e905716ecb7adb..HEAD -- src/ test/ scripts/` is `0` bytes; `0` `.local` emails across `origin/experiments..HEAD`; `0` tracked `runs/`)*
+> - **Cross-Family Audit Verdict:** **`PASS WITH FINDINGS` (`0 Critical / 0 High / 0 Medium / 1 Low`, `0` blockers)** (`R-AUDIT-GROK-W28-I48-BEYOND-WINDOW-LANDMARK-SWA`, `cursor/grok-4.7`, **`199 passed in 29.14s`** Host R WSL1 CPU `/root/tmt-venv-cpu`; Claude author `R-W28-CLAUDE-I48-BEYOND-WINDOW-LANDMARK-SWA` `199 passed, 0 failed, 0 skipped` pre- & post-freeze; **`10/10` SHA-256 digests matched** [`8/8` LF freeze blobs + `2/2` sibling `runs/` artifacts]; `scripts/w28_report.py --per-seed` verified)
+
+# PR Title: `I#48 x I#10`: Honest Negative Evaluation of Dilated Causal SWA Beyond the Local Window (`docs/w28-i48-beyond-window-landmark-swa.md`)
+
+## Summary & Held-Out Results (`5` Fresh Seeds: `(27001, 27012, 27023, 27034, 27045)`, `wall = 2,129.5 s`, `workers = 5`)
+Building cleanly on `feat/w26-i10-i48-complex-swa-hybrid` (`b6feacda`) without modifying any Wave 26 modules (`blocks.py`, `hybrid.py`, `i48_benchmark.py`, `w26_benchmark.py` untouched), this PR adds `DilatedCausalSWABlock` (`src/tmt/model/dilated.py`, `O(T)`, `0.0` future-token leakage, exact step-vs-batched parity within `1e-5`, dev-selected 24-tap `geometric` schedule `[0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 17, 20, 24, 29, 35, 42, 51, 61, 73, 88, 106, 128]`) and tests across `5` parameter-matched arms (`42,257–42,545` params, **`0.6815%` spread**, `<= 2%` cap) whether dilated causal taps break Wave 26's `~50–51%` beyond-window recall wall at spans `@48/@80/@128` (4-choice chance `25%`).
+
+### Aggregate 4-Choice Recall, BPB & Throughput (`5`-Seed Mean ± SD)
+| Arm | Params | `@16` | `@48` | `@80` | `@128` | Beyond (`@48/80/128`) | Off-lattice (`@51/75/99`) | Prose BPB | Train tok/s | Eval tok/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `tmt0` | `42,257` | `26.25 ± 3.77%` | `22.81 ± 3.24%` | `24.38 ± 2.24%` | `27.97 ± 5.13%` | `25.05 ± 2.68%` | `26.30 ± 2.31%` | `0.312 ± 0.003` | `3,155 ± 64` | `576 ± 34` |
+| `tmt0x3+swa` | `42,545` | **`97.34 ± 4.23%`** | `35.78 ± 7.94%` | `33.75 ± 7.38%` | `32.34 ± 7.71%` | `33.96 ± 7.34%` | `35.52 ± 6.60%` | `0.343 ± 0.031` | `3,223 ± 42` | `343 ± 5` |
+| `tmt0_multiscalex3+swa` | `42,545` | `58.59 ± 11.12%` | `52.81 ± 3.43%` | `53.28 ± 4.76%` | `52.66 ± 3.69%` | `52.92 ± 2.81%` | `52.08 ± 1.81%` | `0.472 ± 0.038` | `3,187 ± 21` | `336 ± 21` |
+| `tmt0x3+dilated_swa` | `42,545` | `55.62 ± 4.15%` | `50.16 ± 4.67%` | `52.81 ± 3.01%` | `54.06 ± 6.93%` | `52.34 ± 3.64%` | `53.65 ± 1.29%` | `0.343 ± 0.034` | `2,907 ± 22` | `216 ± 14` |
+| `tmt0_multiscalex3+dilated_swa` | `42,545` | `55.78 ± 6.34%` | `52.50 ± 5.16%` | `53.12 ± 5.92%` | `53.28 ± 5.70%` | `52.97 ± 3.69%` | `52.81 ± 2.34%` | `0.440 ± 0.028` | `2,815 ± 52` | `405 ± 98` |
+
+### Key Findings (`df = 4`, `m = 6` Holm Per Metric)
+1. **Primary Wall-Broken Hypothesis Fails Honestly:** `tmt0_multiscalex3+dilated_swa` scores **`52.96875%`** mean beyond-window (`@48/@80/@128`) vs `tmt0_multiscalex3+swa` **`52.91667%`** (`+0.052 pp`, 95% CI `[−2.57, +2.67]`, `t = 0.055`, `p_raw = 0.95865`, **`p_holm = 1.00000`**), failing both the `> 55%` threshold and `p_holm < 0.05`.
+2. **Steep In-Window Tradeoff on Narrow Trunk:** `tmt0x3+dilated_swa` lifts beyond-window recall by **`+18.39 pp`** over dense `tmt0x3+swa` (`52.34%` vs `33.96%`, Holm CI `[+1.41, +35.36]`, `p_holm = 0.03778`, `5/5`), but collapses in-window `@16` by **`−41.72 pp`** (`97.34% -> 55.62%`, Holm CI `[−51.48, −31.96]`, `p_holm = 0.00020`, `0/5`).
+3. **Efficiency & BPB:** Dilated training is `−315.9 tok/s` (`−9.8%`, `p_holm = 0.00003`) slower on narrow trunk and `−371.1 tok/s` (`−11.6%`, `p_holm = 0.00087`) slower on multiscale on CPU. Prose BPB is unchanged on narrow trunk (`0.343 vs 0.343`, `p_holm = 0.99581`) and non-significantly lower on multiscale (`−0.032`, `p_holm = 0.60921`).
+
+## Honest Caveats & Audit Disclosures (`0/0/0/1` Low Note)
+1. **L1 (`@51` exact tap vs off-lattice pool):** Lag `51` is an exact tap in the frozen `geometric` schedule (`[0..7, 8, 10, ..., 51, ..., 128]`), though `@75`, `@99`, and main spans `@16/@48/@80` are all off-tap, leaving the flat partial-recall conclusion and primary null unaffected.
+2. Only four fixed-lag schedules and one training budget were tested; the optional 6th `gdn`/`tmt1` + dilated arm was not run; host load during held-out means absolute `tok/s` is load-dependent; small synthetic 8-doc prose BPB is not comparable to general-language BPB.
+3. **Why this branch matters for `I#48`/`I#10`:** It cleanly isolates and falsifies fixed-lag sparse SWA dilation as a solution to the `~53%` beyond-window barrier, motivating content-addressed / salience-gated internal KV memory paired with dense local `W = 24` SWA (Wave 29 `R-W29-CLAUDE-I48-D52-CONTENT-ADDRESSED-KV-SWA`).
+
+## Verification, Hygiene & SHA-256 Digests (`7fd0172cc4437e259f7cec13b9e905716ecb7adb`)
+- **Cross-Family Audit (`R-AUDIT-GROK-W28-I48-BEYOND-WINDOW-LANDMARK-SWA`):** **`PASS WITH FINDINGS` (`0 Critical / 0 High / 0 Medium / 1 Low`, `0` blockers)**, **`199 passed in 29.14s`** Host R WSL1 CPU (`HEAD == f8d34e1235c836fb39cc0c5eb312c23f9dab8fe0`, `0B` diff `7fd0172c..HEAD` in `src/ test/ scripts/`, `0` `.local` emails across `origin/experiments..HEAD`, `0` tracked `runs/`).
+- **10/10 SHA-256 Matched:** `src/tmt/model/dilated.py` (`c219694d...3648`), `src/tmt/runtime/w28_benchmark.py` (`f02aaff8...ded3`), `test/model/test_dilated_swa.py` (`b2fce2f7...5303`), `test/runtime/test_w28_benchmark.py` (`2cf5c2a2...ee96`), `scripts/w28_run.sh` (`c26befd5...772e`), `scripts/w28_digests.sh` (`724624a6...621b`), `scripts/w28_report.py` (`6d049f3c...c1ee`), `docs/w28-i48-beyond-window-landmark-swa-prereg.md` (`eeead3e1...23eb`), `runs/held_out_w28_i48_beyond_window_dilated_swa.json` (`aafebf16...f44c`), `runs/held_out_w28.log` (`51547043...de73`).
