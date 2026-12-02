@@ -12,6 +12,8 @@ from pathlib import Path
 from contextlib import contextmanager
 
 import tmt.util.validation as validation
+from tmt.model import TIED_HEAD_MODES
+
 if TYPE_CHECKING:
     import tmt.model.model as model
     import tmt.model.blocks as blocks
@@ -100,8 +102,8 @@ def validate_config(config: blocks.Config, *, check_registry: bool = True) -> No
         mode = config['tied_head_mode']
         validation.instance(mode, str, "config key 'tied_head_mode'")
         validation.require(
-            mode in model.TIED_HEAD_MODES,
-            f"unknown config key 'tied_head_mode' {mode!r}, expected one of {model.TIED_HEAD_MODES}"
+            mode in TIED_HEAD_MODES,
+            f"unknown config key 'tied_head_mode' {mode!r}, expected one of {TIED_HEAD_MODES}"
         )
         validation.require(
             bool(config.get('tie_weights', False)),

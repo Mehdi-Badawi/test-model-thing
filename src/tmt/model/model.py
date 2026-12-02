@@ -9,6 +9,7 @@ import mlx.utils as util
 import tmt.model.blocks as blocks
 import tmt.model.tokenizers as tokenizers
 import tmt.util.validation as validation
+from tmt.model import TIED_HEAD_MODES
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -23,8 +24,6 @@ type ModelInputs = tuple[int, int, bool]
 class WindowMetrics:
     components: dict[str, float] = field(default_factory = dict)
     nll_sum: float = 0.0
-
-TIED_HEAD_MODES: tuple[str, ...] = ('plain', 'rmsnorm_scale', 'lowrank_proj')
 
 class Encoder(nn.Module):
     def __init__(self, config: blocks.Config, aux: blocks.Config) -> None:
