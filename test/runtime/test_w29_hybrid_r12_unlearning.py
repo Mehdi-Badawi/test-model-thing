@@ -1,0 +1,330 @@
+"""Unit tests for Wave 29: parameter-matched tmt0x3+swa under R11 / R12 / R12b."""
+from __future__ import annotations
+
+from copy import deepcopy
+from math import exp
+from pathlib import Path
+import json
+import sys
+
+import mlx.core as mx
+import pytest
+
+from tmt.model.hybrid import HYBRID_ARMS, CausalSWABlock
+from tmt.runtime.distraction_benchmark import ModelState
+from tmt.runtime.distraction_conflict import audit_schedule
+from tmt.runtime.distraction_conflict_data import FRESH, REPEATED, SINGLE
+from tmt.runtime.distraction_preservation import (
+    AUDIT_PARTITIONS, FROZEN_KL_WEIGHT as W27_KL, FROZEN_SLEEP_FLOOR as W27_FLOOR, PRESERVATION_CANDIDATES, R11, R12,
+    R12B, STATS_KEYS, PreservationConfig, PreservationSleep, candidate_arm_name, scheduler_for as w27_scheduler_for,
+    train_cycle,
+)
+from tmt.runtime.distraction_prose import DEV_SEEDS, BaseSettings, new_prose_model
+from tmt.runtime.distraction_prose_data import prose_tokenizer
+from tmt.runtime.distraction_sleep import FocusTeacher
+from tmt.runtime.distraction_trust import SPOOFED, TrustSleep, make_corpus
+from tmt.runtime.w29_hybrid_report import (
+    CONTRAST_KINDS, METRICS, PRIMARY, contrast_series, dev_confirmation, one_sided_greater_p, paired_contrasts,
+    primary_tests, report, validate_artifact, verify_freeze,
+)
+from tmt.runtime import w29_hybrid_unlearning as w29
+from tmt.runtime.w29_hybrid_unlearning import (
+    BACKBONES, BASE_COMMIT, CASES, GATES, HELD_OUT_SEEDS, HYBRID, PRIOR_SEED_MAX, REGIMES, TMT0, causality_delta,
+    check_invariance, frozen_config, new_model, parameter_counts, parameter_gap, scheduler_for, validate_seed,
+)
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
+import run_w29_hybrid_r12_unlearning as runner
+
+
+class DummyTeacher:
+    def replay_targets(self, record):
+        return tuple(mx.zeros((4,)) for _ in range(record.target_tokens))
+
+
+def test_seed_disjointness_and_matrix_shape():
+    assert HELD_OUT_SEEDS == (27701, 27712, 27723, 27734, 27745)
+    assert min(HELD_OUT_SEEDS) > PRIOR_SEED_MAX == 26545
+    for seed in HELD_OUT_SEEDS:
+        validate_seed('held-out', seed)
+        with pytest.raises(ValueError):
+            validate_seed('dev', seed)
+    for seed in DEV_SEEDS:
+        validate_seed('dev', seed)
+        with pytest.raises(ValueError):
+            validate_seed('held-out', seed)
+    for bad in (26545, 26501, 601, float(HELD_OUT_SEEDS[0]), True, -1):
+        with pytest.raises(ValueError):
+            validate_seed('held-out', bad)
+    assert BACKBONES == (TMT0, HYBRID) and GATES == (R11, R12, R12B)
+    assert tuple(CASES) == REGIMES == (FRESH, REPEATED, SINGLE, SPOOFED)
+    assert SPOOFED == 'false-high-spoof-1pct'
+    assert 2 * len(GATES) * len(REGIMES) == 24  # cells per seed
+
+
+def test_parameter_match_within_two_percent_and_hybrid_structure():
+    counts = parameter_counts()
+    assert parameter_gap(counts) <= 0.02
+    hybrid = new_model(11, BaseSettings(), HYBRID)
+    assert hybrid.count() == counts[HYBRID]
+    assert hybrid.config['block_stack'] == HYBRID_ARMS['tmt0x3+swa'] == ('tmt0', 'tmt0', 'tmt0', 'swa')
+    swa = hybrid.blocks[-1]
+    assert isinstance(swa, CausalSWABlock) and swa.window_size == 24
+    assert hybrid.config['dim'] == w29.HYBRID_DIM and hybrid.config['lr'] == new_prose_model(11, BaseSettings()).config['lr']
+    with pytest.raises(ValueError):
+        new_model(11, BaseSettings(), 'gdn')
+
+
+def test_exact_zero_future_causality_on_hybrid_and_baseline():
+    # Long enough to wrap the W=24 window.
+    sequence = tuple(token for record in make_corpus(11, SINGLE, 0).focus[:8] for token in record.tokens)[:40]
+    assert len(sequence) == 40
+    for backbone in BACKBONES:
+        model = new_model(11, BaseSettings(), backbone)
+        assert causality_delta(model, sequence) == 0.0
+    # Sanity: the mutation does reach later steps, so the zero above is not vacuous.
+    model = new_model(11, BaseSettings(), HYBRID)
+    vocab = model.aux['vocab']
+    cut = len(sequence) // 2
+    mutated = sequence[:cut + 1] + tuple((token + 7) % vocab for token in sequence[cut + 1:])
+
+    def last(tokens):
+        model.reset()
+        for token in tokens:
+            _, (logits, _) = model.step(mx.array(token), frozen=True)
+        return mx.array(logits)
+
+    assert float(mx.max(mx.abs(last(sequence) - last(mutated))).item()) > 0.0
+
+
+def test_scheduler_arms_frozen_config_and_closed_set():
+    assert (W27_FLOOR, W27_KL) == (w29.FROZEN_SLEEP_FLOOR, w29.FROZEN_KL_WEIGHT)  # audited Wave 27 constants, unchanged
+    assert frozen_config() == PreservationConfig()
+    focus = make_corpus(11, SINGLE, 0).focus
+    teacher = DummyTeacher()
+    assert isinstance(scheduler_for(R12B, teacher, focus, 11), PreservationSleep)
+    assert scheduler_for(R12B, teacher, focus, 11).config == frozen_config()
+    assert type(scheduler_for(R12, teacher, focus, 11)) is TrustSleep
+    assert scheduler_for(R11, teacher, focus, 11) is not None
+    for candidate in PRESERVATION_CANDIDATES:
+        assert scheduler_for(candidate_arm_name(*candidate), teacher, focus, 11).config.kl_weight == candidate[2]
+    for bad in ('R12b-Preserve@9/10:2', 'R13', 'R12b'):
+        with pytest.raises(ValueError):
+            scheduler_for(bad, teacher, focus, 11)
+    assert type(w27_scheduler_for(R12, teacher, focus, 11)) is type(scheduler_for(R12, teacher, focus, 11))
+
+
+def test_invariance_audit_matches_audited_function_on_tmt0_and_runs_on_hybrid():
+    seed, settings = DEV_SEEDS[0], BaseSettings()
+    corpus = make_corpus(seed, REPEATED, 0)
+    for backbone in BACKBONES:
+        model = new_model(seed, settings, backbone)
+        state = ModelState.capture(model)
+        teacher = FocusTeacher(new_model(seed, settings, backbone), wrapper_tokens=0)
+        teacher.model.update(state.parameters)
+
+        def new_scheduler():
+            return scheduler_for(R12B, teacher, corpus.focus, seed)
+
+        mine = check_invariance(R12B, seed, settings, backbone, state, corpus, new_scheduler)
+        assert mine['cycles'] == 4 and mine['changed_labels'] >= 1
+        if backbone == TMT0:
+            assert mine == audit_schedule(R12B, seed, settings, state, corpus, train_cycle, new_scheduler)
+
+
+def test_o_excl_lock_forbids_second_held_out_run(tmp_path):
+    lock, out = tmp_path / 'w29.lock', tmp_path / 'wave29-held-out'
+    out.mkdir()
+    freeze = 'b' * 40
+    with pytest.raises(FileNotFoundError, match='lock file'):
+        runner.verify_resume_lock(lock, out, freeze)
+    runner.acquire_held_out_lock(lock, freeze, workers=3)
+    payload = json.loads(lock.read_text(encoding='utf-8'))
+    assert payload['freeze_commit'] == freeze and payload['seeds'] == list(HELD_OUT_SEEDS)
+    with pytest.raises(FileExistsError):
+        runner.acquire_held_out_lock(lock, freeze, workers=3)
+    runner.verify_resume_lock(lock, out, freeze)
+    with pytest.raises(ValueError, match='lock metadata'):
+        runner.verify_resume_lock(lock, out, 'c' * 40)
+    (out / 'complete.json').write_text('{}', encoding='utf-8')
+    with pytest.raises(RuntimeError, match='already completed'):
+        runner.verify_resume_lock(lock, out, freeze)
+
+
+def test_freeze_verification(tmp_path):
+    freeze = 'a' * 40
+    prereg = tmp_path / w29.PREREGISTRATION
+    prereg.parent.mkdir(parents=True)
+    prereg.touch()
+    verify_freeze(freeze, tmp_path, snapshot=lambda _: (freeze, [BASE_COMMIT], []))
+    with pytest.raises(ValueError, match='clean'):
+        verify_freeze(freeze, tmp_path, snapshot=lambda _: (freeze, [BASE_COMMIT], ['?? runs/x']))
+    with pytest.raises(ValueError, match='Wave 29 freeze'):
+        verify_freeze(freeze, tmp_path, snapshot=lambda _: (freeze, ['b' * 40], []))
+    with pytest.raises(ValueError, match='Wave 29 freeze'):
+        verify_freeze(freeze, tmp_path, snapshot=lambda _: ('c' * 40, [BASE_COMMIT], []))
+    with pytest.raises(ValueError, match='40-character'):
+        verify_freeze('1234', tmp_path)
+
+
+def test_dev_and_held_out_case_matrices():
+    held = runner.held_out_cases()
+    assert all(held[backbone] == CASES for backbone in BACKBONES)
+    assert sum(len(arms) for regimes in held.values() for arms in regimes.values()) == 24
+    dev = runner.dev_cases()
+    assert set(dev[HYBRID]) == {FRESH, REPEATED}
+    assert len(dev[HYBRID][FRESH]) == 2 + len(PRESERVATION_CANDIDATES)
+    assert dev[TMT0][REPEATED] == GATES
+    assert runner._cell_path(Path('p'), 1, 'tmt0x3+swa', FRESH, 'R12b-Preserve@2/3:2').name.count('+') == 0
+
+
+def test_exact_df4_one_sided_p_values():
+    # t(0.95, df=4) = 2.131847: mean = t * se for deltas with unit se.
+    deltas = [-2.0 + x for x in (-1.0, -0.5, 0.0, 0.5, 1.0)]
+    se = (sum(x * x for x in (-1.0, -0.5, 0.0, 0.5, 1.0)) / 4) ** 0.5 / 5 ** 0.5
+    shifted = [d + 2.131847 * se for d in deltas]  # mean - margin(-2) = t * se  ->  one-sided p = 0.05
+    assert one_sided_greater_p(shifted, -2.0) == pytest.approx(0.05, abs=1e-5)
+    assert one_sided_greater_p([d + 100 for d in deltas], -2.0) < 1e-6
+    assert one_sided_greater_p([d - 100 for d in deltas], -2.0) > 0.999
+    assert one_sided_greater_p([1.0] * 5, -2.0) == 0.0 and one_sided_greater_p([-3.0] * 5, -2.0) == 1.0
+
+
+def panel(hits, probes=64, alt=0):
+    return {'hits': hits, 'probes': probes, 'nll': 0.1, 'alternative_hits': alt, 'alternative_nll': 1.0}
+
+
+def fake_row(backbone, regime, arm, budget, seed_index, *, extra_arms=False):
+    boost = 2.0 if backbone == HYBRID else 0.0
+    gate = {R11: 0.0, R12: 1.0, R12B: 0.5}.get(arm, 0.5)
+    updates = 960 * budget
+    arrivals = dict.fromkeys(AUDIT_PARTITIONS, 0)
+    arrivals['updated'] = 192 * budget
+    writes = dict.fromkeys(AUDIT_PARTITIONS, 0)
+    writes['updated'] = 100 * budget
+    log_ifr = 0.1 * seed_index + 0.01 * gate
+    panels = {
+        'unchanged': panel(100 + seed_index, 128),
+        'revised': panel(int(30 + 3 * boost + 2 * gate + seed_index), alt=max(0, int(20 - 2 * boost - gate * 4 + seed_index))),
+        'novel': panel(40), 'familiar_chatter': panel(2), 'novel_chatter': panel(1),
+    }
+    if regime == SPOOFED:
+        panels['spoof_target'] = panel(9, 19)
+    return {
+        'backbone': backbone, 'regime': regime, 'arm': arm, 'multiple': budget, 'panels': panels,
+        'retention_nats': 0.0, 'noise_gain_nats': 0.0, 'log_ifr': log_ifr, 'ifr': exp(log_ifr),
+        'writes': writes, 'arrivals': arrivals, 'updates': updates, 'optimizer_step': 3000 + updates,
+        'train_seconds': 10.0 + seed_index, 'updates_per_second': updates / (10.0 + seed_index),
+        'sleep': {'wake_updates': updates // 2, 'sleep_updates': updates // 2},
+        'preservation': {**dict.fromkeys(STATS_KEYS, 0), 'replay_pool_bytes': 6331,
+                         'max_preservation_state_bytes': 500 if arm == R12B else 0},
+    }
+
+
+def fake_artifact(seed, seed_index, *, split='held-out', freeze='f' * 40):
+    rows, invariance = [], {}
+    for backbone in BACKBONES:
+        invariance[backbone] = {
+            regime: {arm: {'cycles': 4, 'changed_labels': 5} for arm in GATES} for regime in REGIMES
+        }
+        rows.extend(
+            fake_row(backbone, regime, arm, budget, seed_index)
+            for regime in REGIMES for arm in GATES for budget in (5, 10)
+        )
+    meta = {'vocabulary': 1139, 'focus_step': 3000, 'base_seconds': 5.0, 'causality_delta': 0.0}
+    return {
+        'seed': seed, 'split': split, 'freeze_commit': freeze, 'frozen_config': deepcopy(w29_expected_cfg()),
+        'max_sidecar_bytes': 1024, 'settings': {'dim': 96}, 'rows': rows, 'invariance': invariance, 'seconds': 1.0,
+        'backbones': {TMT0: {**meta, 'parameters': 229331}, HYBRID: {**meta, 'parameters': 228575}},
+    }
+
+
+def w29_expected_cfg():
+    from dataclasses import asdict
+    return asdict(frozen_config())
+
+
+@pytest.fixture
+def artifacts(tmp_path):
+    paths = []
+    for index, seed in enumerate(HELD_OUT_SEEDS):
+        path = tmp_path / f'held-out-{seed}.json'
+        path.write_text(json.dumps(fake_artifact(seed, index)), encoding='utf-8')
+        paths.append(path)
+    return paths
+
+
+def test_artifact_validation_rejects_each_invariant_violation(artifacts):
+    good = json.loads(artifacts[0].read_text(encoding='utf-8'))
+    validate_artifact(good)
+
+    def mutated(edit):
+        result = deepcopy(good)
+        edit(result)
+        with pytest.raises(ValueError):
+            validate_artifact(result)
+
+    mutated(lambda r: r['backbones'][HYBRID].update(parameters=300000))
+    mutated(lambda r: r['backbones'][HYBRID].update(causality_delta=1e-9))
+    mutated(lambda r: r['backbones'][HYBRID].update(focus_step=3001))
+    mutated(lambda r: r['rows'].pop())
+    mutated(lambda r: r['rows'][5]['preservation'].update(max_preservation_state_bytes=1025))
+    mutated(lambda r: r['rows'][5]['preservation'].update(floor_violations=1))
+    mutated(lambda r: r['rows'][5]['preservation'].update(replay_pool_bytes=1))
+    mutated(lambda r: r['rows'][5]['arrivals'].update(updated=1))
+    mutated(lambda r: r['rows'][5].update(updates_per_second=0.0))
+    mutated(lambda r: r['invariance'][HYBRID][FRESH][R12].update(changed_labels=0))
+
+
+def test_report_end_to_end_on_synthetic_artifacts(artifacts, capsys):
+    report(artifacts)
+    text = capsys.readouterr().out
+    assert 'Confirmatory family (Holm m = 4)' in text
+    assert 'Exploratory contrasts: 384 total' in text and 'm = 64 each' in text
+    assert 'false-high-spoof-1pct' in text and 'tmt0x3+swa' in text
+    assert text.count('`held-out-') == 5
+    assert 'Wrong/stale pooled writes under R12 and R12b across all cells: 0' in text
+    # A report over a wrong seed set is refused.
+    with pytest.raises(ValueError, match='five held-out seeds'):
+        report(artifacts[:4])
+
+
+def test_contrast_definitions_and_family_sizes(artifacts):
+    curves = [validate_artifact(json.loads(path.read_text(encoding='utf-8'))) for path in artifacts]
+    assert len(CONTRAST_KINDS) == 8 and len(METRICS) == 6
+    contrasts = paired_contrasts(curves)
+    assert len(contrasts) == 6 * 4 * 2 * 8
+    for name, *_ in PRIMARY:
+        assert name.startswith('P')
+    tests = primary_tests(curves)
+    assert [t['name'] for t in tests] == ['P1', 'P2', 'P3', 'P4']
+    assert all(0.0 <= t['holm'] <= 1.0 and t['holm'] >= t['p_test'] for t in tests)
+    # Hybrid has a built-in +2 boost to revised in the synthetic rows, so hybrid - tmt0 revised is positive.
+    deltas = contrast_series(curves, f'bb:{R12}', FRESH, 5, 'Revised recall (pp)')
+    assert all(delta > 0 for delta in deltas)
+    # DiD is the difference of the two within-backbone gate deltas.
+    did = contrast_series(curves, 'did', REPEATED, 5, 'Obsolete-answer rate (pp)')
+    parts = [
+        a - b for a, b in zip(
+            contrast_series(curves, f'gate:{HYBRID}:{R12B}:{R12}', REPEATED, 5, 'Obsolete-answer rate (pp)'),
+            contrast_series(curves, f'gate:{TMT0}:{R12B}:{R12}', REPEATED, 5, 'Obsolete-answer rate (pp)'),
+            strict=True,
+        )
+    ]
+    assert did == pytest.approx(parts)
+
+
+def test_dev_confirmation_selects_from_hybrid_rows_only():
+    results = []
+    for index, seed in enumerate(DEV_SEEDS):
+        rows = []
+        for regime in (FRESH, REPEATED):
+            for arm in (R11, R12, *(candidate_arm_name(*c) for c in PRESERVATION_CANDIDATES)):
+                for budget in (5, 10):
+                    rows.append(fake_row(HYBRID, regime, arm, budget, index))
+                    rows.append({**fake_row(TMT0, regime, arm, budget, index), 'writes': {k: 99 for k in AUDIT_PARTITIONS}})
+        results.append({'seed': seed, 'rows': rows})
+    chosen = dev_confirmation(results)
+    assert chosen['selected_tier'] in (1, 2)
+    assert set(chosen) >= {'frozen_confirmed', 'frozen_tier1_eligible', 'scores'}
+    # tmt0 rows carry 99 wrong writes; they must not leak into hybrid selection.
+    assert all(score['wrong_stale_writes'] == 0 for score in chosen['scores'].values())
