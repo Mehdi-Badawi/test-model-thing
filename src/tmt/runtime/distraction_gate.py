@@ -118,10 +118,29 @@ class RecurrenceGate(PairRecurrence):
         self.feedback[pair] = self.cycle, passed
 
 
+class ConflictGate(RecurrenceGate):
+    """Abstain when two answers to a prompt each recur in the causal window."""
+
+    def unambiguous(self, pair: Pair) -> bool:
+        prompt, _ = pair
+        if self.prompts[prompt] - self.pairs[pair] < 2:
+            return True
+        return not any(other != pair and other[0] == prompt and count >= 2 for other, count in self.pairs.items())
+
+    def wake_allowed(self, pair: Pair) -> bool:
+        return super().wake_allowed(pair) and self.unambiguous(pair)
+
+    def sleep_allowed(self, pair: Pair) -> bool:
+        return super().sleep_allowed(pair) and self.unambiguous(pair)
+
+
 class RecurrenceSleep(SleepConsolidation):
-    def __init__(self, teacher, focus, seed, answer_nll: Callable[[Model, Prompt, tuple[int, ...]], float]):
+    def __init__(
+        self, teacher, focus, seed, answer_nll: Callable[[Model, Prompt, tuple[int, ...]], float],
+        *, gate: RecurrenceGate | None = None,
+    ):
         super().__init__(teacher, focus, seed, gated=False)
-        self.gate = RecurrenceGate()
+        self.gate = RecurrenceGate() if gate is None else gate
         self.answer_nll = answer_nll
 
     def train_cycle(self, model: Model, incoming: tuple[Record, ...]) -> tuple[SleepPlan, int, int]:

@@ -75,6 +75,7 @@ class Corpus:
     novel: tuple[Fact, ...] = ()
     noise_familiar: tuple[Fact, ...] = ()
     noise_familiar_unseen: tuple[Fact, ...] = ()
+    challenge_probes: tuple[tuple[str, Fact], ...] = ()
 
     @property
     def focus_tokens(self) -> int:

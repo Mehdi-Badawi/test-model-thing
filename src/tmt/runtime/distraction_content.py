@@ -76,9 +76,13 @@ STABLE_CONTENT_SETTINGS = StableContentSettings()
 class ContentConsistency:
     """Track evidence for an entity and its current candidate answer in a bounded window."""
 
-    def __init__(self, codec: AssertionCodec, focus: tuple[Record, ...], settings: ContentSettings):
+    def __init__(
+        self, codec: AssertionCodec, focus: tuple[Record, ...], settings: ContentSettings,
+        *, cadence_enabled: bool = True,
+    ):
         self.codec = codec
         self.settings = settings
+        self.cadence_enabled = cadence_enabled
         self.anchors = {
             parsed[0]: record.answer for record in focus if (parsed := codec.parse(record.prompt)) is not None
         }
@@ -91,7 +95,7 @@ class ContentConsistency:
         cycle = self.arrival // CYCLE_RECORDS
         self.arrival += 1
         settings = self.settings
-        timed = isinstance(settings, StableContentSettings)
+        timed = self.cadence_enabled and isinstance(settings, StableContentSettings)
         if timed:
             horizon = max(settings.coverage_cycles, 2 * settings.periodic_minimum)
             while self.cycle_observations and self.cycle_observations[0][0] <= cycle - horizon:
@@ -163,13 +167,13 @@ class ContentSleep(SleepConsolidation):
     def __init__(
         self, teacher: FocusTeacher, focus: tuple[Record, ...], seed: int,
         codec: AssertionCodec, settings: ContentSettings = R10_SETTINGS,
-        *, normalize_training: bool = True,
+        *, normalize_training: bool = True, cadence_enabled: bool = True,
     ):
         super().__init__(teacher, focus, seed, gated=False)
         self.settings = settings
         self.codec = codec
         self.normalize_training = normalize_training
-        self.gate = ContentConsistency(codec, self.focus, settings)
+        self.gate = ContentConsistency(codec, self.focus, settings, cadence_enabled=cadence_enabled)
         self.focus_entities = {
             record: parsed[0] for record in self.focus if (parsed := codec.parse(record.prompt)) is not None
         }

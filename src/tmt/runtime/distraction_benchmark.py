@@ -16,13 +16,13 @@ from tmt.model.model import Model, Optimizer
 from tmt.model.tokenizers import BPE
 from tmt.runtime import checkpoint
 from tmt.runtime.distraction_content import (
-    AssertionCodec, ContentSleep, R10_SETTINGS, STABLE_CONTENT_SETTINGS, StableContentSettings,
+    AssertionCodec, ContentSettings, ContentSleep, R10_SETTINGS, STABLE_CONTENT_SETTINGS, StableContentSettings,
 )
 from tmt.runtime.distraction_data import (
     ADVERSARIAL_BUDGETS, ARRIVAL_PARTITIONS, BUDGETS, MIXED_PARTITIONS, PROBE_TEMPLATES,
     Corpus, Fact, Record, Slot, make_content_stress_corpus, make_corpus,
 )
-from tmt.runtime.distraction_gate import R8_SETTINGS, R9_SETTINGS, RecurrenceSleep, UnifiedSleep
+from tmt.runtime.distraction_gate import ConflictGate, R8_SETTINGS, R9_SETTINGS, RecurrenceSleep, UnifiedSleep
 from tmt.runtime.distraction_sleep import (
     CYCLE_RECORDS, ELASTIC_STRENGTH, KL_WEIGHT, RECENT_REPLAYS, SLEEP_ARMS, WAKE_RECORDS,
     ElasticOptimizer, FocusTeacher, SleepConsolidation, SleepPlan, WeightedCE, schedule_bytes, train_record,
@@ -50,7 +50,8 @@ CONTENT_ARMS = {
     'R10-matched-schedule': replace(R10_SETTINGS, wake_limit=WAKE_RECORDS, recent_limit=RECENT_REPLAYS),
     'R10-raw-training': R10_SETTINGS,
 }
-AVAILABLE_ARMS = (*ARMS, 'R8', *UNIFIED_ARMS, *CONTENT_ARMS)
+RECURRENCE_ARMS = ('R8', 'R8-Conflict')
+AVAILABLE_ARMS = (*ARMS, *RECURRENCE_ARMS, *UNIFIED_ARMS, *CONTENT_ARMS)
 DEFAULT_SEEDS = (11, 22, 33)
 DEFAULT_FOCUS_EPOCHS = 12
 DEFAULT_WARMUP_EPOCHS = 6
@@ -59,6 +60,13 @@ MODEL_CONFIG = {
     'dim': 48, 'layers': 1, 'spread': 4, 'loss': 'ceonly', 'lr': (1, 2, 0.025),
 }
 SURPRISE_THRESHOLD = 2.0
+
+
+@dataclass(frozen=True)
+class ContentVariant:
+    settings: ContentSettings
+    stream_lr_scale: float
+    cadence_enabled: bool = True
 
 
 def exp_metric(value: float) -> float:
@@ -185,6 +193,8 @@ def evaluate(
                 ('noise_familiar', corpus.noise_familiar), ('noise_familiar_unseen', corpus.noise_familiar_unseen),
             ) if cohort
         }
+        for name, fact in corpus.challenge_probes:
+            noise[name] = score_fact(model, fact, contrastive=False)
     finally:
         model.restore(runtime)
         model.evaluate()
@@ -291,6 +301,7 @@ def run_seed(
     content_stress: str | None = None,
     stream_transform: Callable[[Corpus], Corpus] | None = None,
     trace_schedule: bool = False,
+    content_variants: dict[str, ContentVariant] | None = None,
 ) -> dict:
     started = perf_counter()
     corpus = (
@@ -316,6 +327,7 @@ def run_seed(
 
     rows = []
     partitions = MIXED_PARTITIONS if mixed else ARRIVAL_PARTITIONS if adversarial or content_stress else ('updated', 'noise')
+    partitions += tuple(name for name, _ in corpus.challenge_probes)
     exposed = dict.fromkeys(partitions, 0)
     exposure = {}
     previous = 0
@@ -327,17 +339,22 @@ def run_seed(
         previous = end
 
     for arm in arms:
+        variant = (content_variants or {}).get(arm)
+        settings = variant.settings if variant is not None else CONTENT_ARMS.get(arm)
         if arm != 'R0':
             model = new_model(corpus.tokenizer, seed)
-            settings = CONTENT_ARMS.get(arm)
-            if isinstance(settings, StableContentSettings) and settings.stream_lr_scale != 1.0:
+            lr_scale = settings.stream_lr_scale if isinstance(settings, StableContentSettings) else 1.0
+            if variant is not None:
+                lr_scale = variant.stream_lr_scale
+            if lr_scale != 1.0:
                 start, end, peak = model.config['lr']
-                config = {**model.config, 'lr': (start, end, peak * settings.stream_lr_scale)}
+                config = {**model.config, 'lr': (start, end, peak * lr_scale)}
                 model.optimizer = Optimizer(config, model.aux)
             state.restore(model)
         sleep = None
-        audit = SleepAudit(partitions) if arm in (*SLEEP_ARMS, 'R8', *UNIFIED_ARMS, *CONTENT_ARMS) else None
-        schedule = sha256() if trace_schedule and (arm in CONTENT_ARMS or arm == 'FirstToken') else None
+        uses_sleep = settings is not None or arm in (*SLEEP_ARMS, *RECURRENCE_ARMS, *UNIFIED_ARMS)
+        audit = SleepAudit(partitions) if uses_sleep else None
+        schedule = sha256() if trace_schedule and (settings is not None or arm == 'FirstToken') else None
         updates = 0
         partition_counts = dict.fromkeys(('neutral', 'replay', *partitions), 0)
         used = dict.fromkeys(partitions, 0)
@@ -365,14 +382,16 @@ def run_seed(
                             model.optimizer = ElasticOptimizer(model.config, model.aux)
                             state.restore(model)
                         focus_teacher = FocusTeacher(teacher)
-                        if arm == 'R8':
-                            sleep = RecurrenceSleep(focus_teacher, corpus.focus, seed, answer_nll)
+                        if arm in RECURRENCE_ARMS:
+                            gate = ConflictGate() if arm == 'R8-Conflict' else None
+                            sleep = RecurrenceSleep(focus_teacher, corpus.focus, seed, answer_nll, gate=gate)
                         elif arm in UNIFIED_ARMS:
                             sleep = UnifiedSleep(focus_teacher, corpus.focus, seed, UNIFIED_ARMS[arm])
-                        elif arm in CONTENT_ARMS:
+                        elif settings is not None:
                             sleep = ContentSleep(
                                 focus_teacher, corpus.focus, seed, AssertionCodec(corpus.tokenizer),
-                                CONTENT_ARMS[arm], normalize_training=arm != 'R10-raw-training',
+                                settings, normalize_training=arm != 'R10-raw-training',
+                                cadence_enabled=variant is None or variant.cadence_enabled,
                             )
                         else:
                             sleep = SleepConsolidation(
@@ -532,7 +551,7 @@ def run_benchmark(
             'budgets': list(budgets),
             'regime': content_stress or ('mixed' if mixed else 'hard-adversarial' if adversarial else 'standard'),
             'matched_syntax': bool(matched_syntax or adversarial or content_stress),
-            'r8': asdict(R8_SETTINGS) if 'R8' in arms else None,
+            'r8': asdict(R8_SETTINGS) if any(arm in RECURRENCE_ARMS for arm in arms) else None,
             'r9': asdict(R9_SETTINGS) if 'R9' in arms else None,
             'r9_variants': {arm: asdict(UNIFIED_ARMS[arm]) for arm in arms if arm in UNIFIED_ARMS and arm != 'R9'},
             'r10': asdict(R10_SETTINGS) if 'R10' in arms else None,
