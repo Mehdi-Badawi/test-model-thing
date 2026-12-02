@@ -160,6 +160,7 @@ def run_matrix(seed, progress, cases, make_corpus, make_scheduler, cycle_trainer
                     'regime': regime, 'arm': arm, 'multiple': multiple, 'panels': panels,
                     **filtering_metrics(panels, baseline), 'writes': dict(writes), 'arrivals': dict(arrivals),
                     'updates': updates, 'optimizer_step': optimizer_step, 'sleep': audit.report(scheduler.threshold),
+                    **({'unlearning': dict(scheduler.stats)} if hasattr(scheduler, 'stats') else {}),
                 })
             progress(f'seed {seed} {regime} {arm}: {updates} updates in {perf_counter() - arm_started:.1f}s')
     return {

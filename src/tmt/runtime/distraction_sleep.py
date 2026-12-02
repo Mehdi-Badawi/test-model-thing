@@ -19,11 +19,15 @@ WAKE_RECORDS = CYCLE_RECORDS // 2
 RECENT_REPLAYS = WAKE_RECORDS // 2
 KL_WEIGHT = 1.0
 ELASTIC_STRENGTH = 0.01
+SUPPRESS_EPSILON = 1e-6
 
 
 class WeightedCE(CEOnlyLoss):
     weight = 1.0
     teacher_log_probs: mx.array | None = None
+    # Unlikelihood term on one obsolete answer token, used only by Wave 25.
+    suppress_token: int | None = None
+    suppress_weight = 0.0
 
     def loss(self, fields, metrics):
         loss = self.weight * super().loss(fields, metrics)
@@ -32,6 +36,10 @@ class WeightedCE(CEOnlyLoss):
             logits = fields['output']
             student = logits - mx.logsumexp(logits)
             loss += KL_WEIGHT * mx.sum(mx.exp(teacher) * (teacher - student))
+        if self.suppress_token is not None:
+            logits = fields['output']
+            probability = mx.exp(logits[self.suppress_token] - mx.logsumexp(logits))
+            loss += self.suppress_weight * -mx.log(1.0 - probability + SUPPRESS_EPSILON)
         return loss
 
 
@@ -51,11 +59,25 @@ class ElasticOptimizer(Optimizer):
 
 def train_record(
     model: Model, record: Record, weight: float = 1.0, *,
-    teacher_log_probs: tuple[mx.array, ...] | None = None,
+    teacher_log_probs: tuple[mx.array, ...] | None = None, suppress: tuple[int, float] | None = None,
 ) -> int:
     model.reset()
     model.loss.weight = weight
     tokens = record.tokens
+    if suppress is not None:
+        # Fold an unlikelihood penalty into the one step that predicts the answer. It adds no optimizer step.
+        if teacher_log_probs is not None:
+            raise ValueError('suppression is defined only for steps without teacher distillation')
+        token, strength = suppress
+        answer_step = len(record.prompt) - 1
+        model.loss.suppress_weight = strength
+        try:
+            for step, (current, target) in enumerate(zip(tokens, tokens[1:])):
+                model.loss.suppress_token = token if step == answer_step else None
+                model.train_step((current, target, False))
+        finally:
+            model.loss.suppress_token = None
+        return record.target_tokens
     if teacher_log_probs is None:
         for current, target in zip(tokens, tokens[1:]):
             model.train_step((current, target, False))
