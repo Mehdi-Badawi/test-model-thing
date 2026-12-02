@@ -10,7 +10,7 @@
 **Raw Held-Out JSON SHA-256:** `f4d25539288ad97ec071ddeff854ebb1d20bc51f801fabecf97f763d52a42354`  
 **Held-Out Seeds:** `(27101, 27112, 27123, 27134, 27145)` (`5` seeds x `16` arms = `80` runs, `wall = 2364.80s`, `workers = 1`, `opt_step = 320`)  
 **Frozen Hyperparameters:** `rmsnorm_init_scale = 1.5`, `lowrank_rank = 4`, `lowrank_init_scale = 0.5` (`bpe_vocab_size = 1025`, `bpe_merges_count = 768`)  
-**Statistical Families:** `9` metric families, `m = 24` pairwise contrasts per family (`4` cells x `6` pairwise variant contrasts), paired two-sided Student-t (`df = 4`), `alpha = 0.05` Holm-Bonferroni per family.
+**Statistical Families:** `10` metric families, `m = 24` pairwise contrasts per family (`4` cells x `6` pairwise variant contrasts), paired two-sided Student-t (`df = 4`), `alpha = 0.05` Holm-Bonferroni per family.
 
 ---
 
@@ -57,6 +57,10 @@ LF-normalized SHA-256 digests (`git show 73a7982f3bb1df05aa0ea76672bc7e3b49c32c5
 Across all `80` held-out runs, `exact_choice_mismatches = 1/80`:
 - **`seed=27101`, `byte:tmt0x3+swa:tied_plain`:** `live_recall_choice = 0.984375` (`98.4%`) vs. `live_recall_exact = 0.9765625` (`97.7%`), driven by `multihop_choice = 0.96875` (`96.9%`) vs. `multihop_exact = 0.953125` (`95.3%`), with `assoc_choice = assoc_exact = 1.0`.
 - All remaining `79/80` held-out runs had `0` difference between candidate-restricted choice accuracy and unconstrained greedy argmax (`|choice - exact| <= 1e-9`), including every `tied_rmsnorm_scale` and `tied_lowrank_proj` run.
+
+### Protocol Note (`L2`)
+
+In the frozen held-out runner, `acquire_held_out_lock` precedes `build_w28_arm_specs` parameter-budget validation, which is intentionally conservative because it claims the atomic `O_EXCL` lock (`runs/held_out_w28_d41_decoupled_tied_head.lock`) up front before launching or validating any held-out execution.
 
 ---
 
@@ -386,6 +390,34 @@ The qualitative patterns from dev held up on held-out: `tied_rmsnorm_scale` cons
 | `bpe1025:tmt0x3+swa:tied_rmsnorm_scale - bpe1025:tmt0x3+swa:tied_plain` | −0.45 | [−0.46, −0.44] | [−0.47, −0.43] | -151.734 | <0.00001 | <0.00001 | Yes | 0/5/0 |
 | `bpe1025:tmt0x3+swa:tied_lowrank_proj - bpe1025:tmt0x3+swa:tied_plain` | −0.60 | [−0.61, −0.59] | [−0.62, −0.58] | -238.915 | <0.00001 | <0.00001 | Yes | 0/5/0 |
 | `bpe1025:tmt0x3+swa:tied_lowrank_proj - bpe1025:tmt0x3+swa:tied_rmsnorm_scale` | −0.15 | [−0.15, −0.15] | [−0.16, −0.14] | -159.874 | <0.00001 | <0.00001 | Yes | 0/5/0 |
+
+### 5.10 `tput_b1_tok_s`
+| Comparison | Mean Diff (tok/s) | 95% Paired CI | Holm-Adjusted CI | $t_4$ | $p_{\text{raw}}$ | $p_{\text{Holm}}$ | Sig | W/L/T |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | :---: | :---: |
+| `byte:tmt0:tied_plain - byte:tmt0:untied` | −66.3 | [−497.9, +365.3] | [−884.1, +751.6] | -0.426 | 0.69184 | 1.00000 | No | 3/2/0 |
+| `byte:tmt0:tied_rmsnorm_scale - byte:tmt0:untied` | −11.4 | [−731.7, +709.0] | [−731.7, +709.0] | -0.044 | 0.96710 | 1.00000 | No | 2/3/0 |
+| `byte:tmt0:tied_lowrank_proj - byte:tmt0:untied` | +42.0 | [−553.8, +637.7] | [−807.9, +891.8] | +0.196 | 0.85452 | 1.00000 | No | 1/4/0 |
+| `byte:tmt0:tied_rmsnorm_scale - byte:tmt0:tied_plain` | +54.9 | [−555.5, +665.2] | [−957.2, +1067.0] | +0.250 | 0.81516 | 1.00000 | No | 2/3/0 |
+| `byte:tmt0:tied_lowrank_proj - byte:tmt0:tied_plain` | +108.2 | [−468.2, +684.6] | [−1113.5, +1330.0] | +0.521 | 0.62970 | 1.00000 | No | 3/2/0 |
+| `byte:tmt0:tied_lowrank_proj - byte:tmt0:tied_rmsnorm_scale` | +53.3 | [−328.2, +434.8] | [−643.0, +749.6] | +0.388 | 0.71765 | 1.00000 | No | 2/3/0 |
+| `byte:tmt0x3+swa:tied_plain - byte:tmt0x3+swa:untied` | +262.9 | [−89.2, +615.0] | [−626.8, +1152.6] | +2.073 | 0.10687 | 1.00000 | No | 5/0/0 |
+| `byte:tmt0x3+swa:tied_rmsnorm_scale - byte:tmt0x3+swa:untied` | +97.7 | [−214.1, +409.5] | [−591.5, +786.9] | +0.870 | 0.43340 | 1.00000 | No | 3/2/0 |
+| `byte:tmt0x3+swa:tied_lowrank_proj - byte:tmt0x3+swa:untied` | +108.7 | [−112.4, +329.9] | [−422.3, +639.7] | +1.365 | 0.24402 | 1.00000 | No | 3/2/0 |
+| `byte:tmt0x3+swa:tied_rmsnorm_scale - byte:tmt0x3+swa:tied_plain` | −165.2 | [−319.2, −11.2] | [−558.8, +228.4] | -2.978 | 0.04082 | 0.97963 | No | 1/4/0 |
+| `byte:tmt0x3+swa:tied_lowrank_proj - byte:tmt0x3+swa:tied_plain` | −154.2 | [−400.5, +92.2] | [−769.3, +461.0] | -1.737 | 0.15732 | 1.00000 | No | 1/4/0 |
+| `byte:tmt0x3+swa:tied_lowrank_proj - byte:tmt0x3+swa:tied_rmsnorm_scale` | +11.0 | [−117.8, +139.9] | [−189.2, +211.3] | +0.238 | 0.82384 | 1.00000 | No | 3/2/0 |
+| `bpe1025:tmt0:tied_plain - bpe1025:tmt0:untied` | +78.3 | [−349.6, +506.3] | [−807.4, +964.1] | +0.508 | 0.63799 | 1.00000 | No | 3/2/0 |
+| `bpe1025:tmt0:tied_rmsnorm_scale - bpe1025:tmt0:untied` | −202.1 | [−616.4, +212.2] | [−1182.5, +778.2] | -1.355 | 0.24702 | 1.00000 | No | 2/3/0 |
+| `bpe1025:tmt0:tied_lowrank_proj - bpe1025:tmt0:untied` | +33.4 | [−569.0, +635.8] | [−725.0, +791.8] | +0.154 | 0.88519 | 1.00000 | No | 3/2/0 |
+| `bpe1025:tmt0:tied_rmsnorm_scale - bpe1025:tmt0:tied_plain` | −280.5 | [−773.4, +212.4] | [−1496.1, +935.2] | -1.580 | 0.18930 | 1.00000 | No | 1/4/0 |
+| `bpe1025:tmt0:tied_lowrank_proj - bpe1025:tmt0:tied_plain` | −45.0 | [−512.9, +423.0] | [−862.6, +772.6] | -0.267 | 0.80279 | 1.00000 | No | 1/4/0 |
+| `bpe1025:tmt0:tied_lowrank_proj - bpe1025:tmt0:tied_rmsnorm_scale` | +235.5 | [−318.0, +789.0] | [−1054.3, +1525.3] | +1.181 | 0.30293 | 1.00000 | No | 3/2/0 |
+| `bpe1025:tmt0x3+swa:tied_plain - bpe1025:tmt0x3+swa:untied` | +109.5 | [−164.6, +383.7] | [−518.9, +738.0] | +1.109 | 0.32949 | 1.00000 | No | 4/1/0 |
+| `bpe1025:tmt0x3+swa:tied_rmsnorm_scale - bpe1025:tmt0x3+swa:untied` | −65.5 | [−371.2, +240.3] | [−727.9, +596.9] | -0.595 | 0.58414 | 1.00000 | No | 2/3/0 |
+| `bpe1025:tmt0x3+swa:tied_lowrank_proj - bpe1025:tmt0x3+swa:untied` | −24.6 | [−183.0, +133.9] | [−334.8, +285.7] | -0.430 | 0.68916 | 1.00000 | No | 2/3/0 |
+| `bpe1025:tmt0x3+swa:tied_rmsnorm_scale - bpe1025:tmt0x3+swa:tied_plain` | −175.0 | [−676.0, +326.0] | [−1303.5, +953.4] | -0.970 | 0.38699 | 1.00000 | No | 1/4/0 |
+| `bpe1025:tmt0x3+swa:tied_lowrank_proj - bpe1025:tmt0x3+swa:tied_plain` | −134.1 | [−401.9, +133.7] | [−786.0, +517.8] | -1.390 | 0.23684 | 1.00000 | No | 1/4/0 |
+| `bpe1025:tmt0x3+swa:tied_lowrank_proj - bpe1025:tmt0x3+swa:tied_rmsnorm_scale` | +40.9 | [−207.3, +289.1] | [−459.4, +541.3] | +0.458 | 0.67086 | 1.00000 | No | 3/2/0 |
 
 ---
 
