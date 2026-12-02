@@ -24,6 +24,7 @@ SUPPRESS_EPSILON = 1e-6
 
 class WeightedCE(CEOnlyLoss):
     weight = 1.0
+    kl_weight = KL_WEIGHT
     teacher_log_probs: mx.array | None = None
     # Unlikelihood term on one obsolete answer token, used only by Wave 25.
     suppress_token: int | None = None
@@ -35,7 +36,7 @@ class WeightedCE(CEOnlyLoss):
         if teacher is not None:
             logits = fields['output']
             student = logits - mx.logsumexp(logits)
-            loss += KL_WEIGHT * mx.sum(mx.exp(teacher) * (teacher - student))
+            loss += self.kl_weight * mx.sum(mx.exp(teacher) * (teacher - student))
         if self.suppress_token is not None:
             logits = fields['output']
             probability = mx.exp(logits[self.suppress_token] - mx.logsumexp(logits))
@@ -59,8 +60,12 @@ class ElasticOptimizer(Optimizer):
 
 def train_record(
     model: Model, record: Record, weight: float = 1.0, *,
-    teacher_log_probs: tuple[mx.array, ...] | None = None, suppress: tuple[int, float] | None = None,
+    teacher_log_probs: tuple[mx.array | None, ...] | None = None,
+    suppress: tuple[int, float] | None = None,
+    kl_weight: float = KL_WEIGHT,
 ) -> int:
+    if kl_weight < 0:
+        raise ValueError('kl_weight must be nonnegative')
     model.reset()
     model.loss.weight = weight
     tokens = record.tokens
@@ -83,12 +88,14 @@ def train_record(
             model.train_step((current, target, False))
         return record.target_tokens
 
+    model.loss.kl_weight = kl_weight
     try:
         for current, target, teacher in zip(tokens[:-1], tokens[1:], teacher_log_probs, strict=True):
             model.loss.teacher_log_probs = teacher
             model.train_step((current, target, False))
     finally:
         model.loss.teacher_log_probs = None
+        model.loss.kl_weight = KL_WEIGHT
     return record.target_tokens
 
 
