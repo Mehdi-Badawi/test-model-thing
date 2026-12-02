@@ -4,39 +4,39 @@
 
 **Freeze commit:** `5a59caca26df5e68323a358934eba67816f29883` (`5a59cac`)  
 **Held-out lock:** `runs/held_out_w26_d51.lock` (`O_EXCL` single-attempt guard)  
-**Parameter parity:** `42,257`–`42,641` params across all 4 stacks (`0.91%` spread, `<= 3.0%` budget)
+**Parameter parity:** `42,257`–`42,641` base-stack params across all 4 stacks (`0.91%` spread, `<= 3.0%` budget; excludes uncounted training-only auxiliary heads)
 
 ---
 
 ## Executive Summary
 
-On a matched-parameter (`0.91%` spread) Host R WSL1 CPU benchmark across four 4-layer causal architectures (`tmt0`, `gdn`, `tmt0x3+swa`, and causal Transformer control `swax4`) and four training/sync regimes (`e2e_bptt`, `diffusion_blocks_k2`, `greedy_local_ce_k2`, `diloco_int8`), **decoupled `K=2` `DiffusionBlocks` transfers unevenly to non-transformer architectures and is outperformed by `diloco_int8` as a low-communication training regime at this scale**:
+On a matched-parameter (`0.91%` base-stack spread) Host R WSL1 CPU benchmark across four 4-layer causal architectures (`tmt0`, `gdn`, `tmt0x3+swa`, and causal Transformer control `swax4`) and four training/sync regimes (`e2e_bptt`, `diffusion_blocks_k2`, `greedy_local_ce_k2`, `diloco_int8`), **decoupled `K=2` `DiffusionBlocks` (implemented as a lightweight per-stage auxiliary denoising-bridge approximation rather than full Sakana `arXiv:2506.14202` noise-level partitioning across blocks) transfers unevenly to non-transformer architectures and is outperformed by `diloco_int8` as a low-communication training regime at this scale**:
 
-1. **Pure recurrent `tmt0` tolerates `diffusion_blocks_k2` on prose BPB without significant degradation** (`2.233 ± 0.092` vs `2.454 ± 0.458` `e2e_bptt`; `diff = -0.221`, `p_holm = 0.25228`) and cuts seed-to-seed BPB variance (`0.092` vs `0.458`), while halving inter-block communication (`224.0` vs `448.0 B/tok`) and activation memory proxy (`156.1` vs `312.2 KB`).
+1. **Pure recurrent `tmt0` tolerates `diffusion_blocks_k2` on held-out prose BPB without significant degradation, but flipped sign from dev:** On held-out, `tmt0` scores `2.233 ± 0.092` vs `2.454 ± 0.458` `e2e_bptt` (`diff = -0.221`, `p_holm = 0.25228`) with lower seed-to-seed BPB variance (`0.092` vs `0.458`), while halving the inter-block activation communication proxy (`224.0` vs `448.0 B/tok`) and activation memory proxy (`156.1` vs `312.2 KB`). However, on dev calibration `tmt0` diffusion BPB was worse than both `e2e_bptt` (`2.596` vs `2.286`) and `greedy_local_ce_k2` (`2.209`) before flipping nonsignificantly on held-out.
 2. **Non-transformer stacks beat the matched causal Transformer `swax4` on prose BPB under `diffusion_blocks_k2`**, with `tmt0` (`-1.621` BPB, `p_holm = 0.00102`), `gdn` (`-1.498` BPB, `p_holm = 0.00096`), and `tmt0x3+swa` (`-1.294` BPB, `p_holm = 0.00104`) all significantly lower-BPB than `swax4` (`3.854 ± 0.332`).
 3. **Honest negative — `gdn` and `swax4` degrade significantly under `diffusion_blocks_k2` vs `e2e_bptt`:** `gdn` loses `+0.563` BPB (`p_holm = 0.02384`, 5/5 seeds worse) and `swax4` loses `+0.638` BPB (`p_holm = 0.04402`, 5/5 seeds worse).
-4. **Honest null — `diffusion_blocks_k2` does not beat `greedy_local_ce_k2`:** Across all 4 architectures and all quality metrics (prose BPB, 1-hop associative recall, live recall), `diffusion_blocks_k2` shows no significant advantage over `greedy_local_ce_k2` (`all p_holm >= 0.437`), while running significantly slower in training throughput (`-18.3` to `-524.8 tok/s`, all `p_holm <= 0.02133`) due to the score/noise bridge pass.
-5. **`diloco_int8` (`H=10` local steps, 2 peers, `int8` outer delta sync) is the strongest low-communication regime:** It preserves `e2e_bptt` prose BPB and associative recall across all 4 architectures (`all p_holm >= 0.44191`) while reducing peer communication by `86.7%–92.5%` (`33.7–34.0 B/tok`).
+4. **Honest null — this `diffusion_blocks_k2` variant does not beat `greedy_local_ce_k2`:** Across all 4 architectures and all quality metrics (prose BPB, 1-hop associative recall, live recall), this lightweight auxiliary denoising-bridge approximation shows no significant advantage over `greedy_local_ce_k2` (`all p_holm >= 0.437`), while running significantly slower in training throughput (`-18.3` to `-524.8 tok/s`, all `p_holm <= 0.02133`) due to the score/noise bridge pass (and, relative to `e2e_bptt`, forwarding Stage 1 twice per step in decoupled training).
+5. **`diloco_int8` (`H=10` local steps, 2 peers, `int8` outer delta sync) is the strongest low-communication regime:** It preserves `e2e_bptt` prose BPB and associative recall across all 4 architectures (`all p_holm >= 0.44191`) while reducing reported bytes/token by `86.7%–92.5%` (`33.7–34.0 B/tok`), contrasting data-parallel outer parameter-delta sync against the pipeline-parallel activation boundary proxy (`2*dim*4` B/tok, which excludes `enc` bytes consumed by `tmt0`/`gdn` Stage 2).
 
 ---
 
 ## Experimental Protocol
 
-- **Architectures (4-layer causal stacks, `dim=64`, `vocab=256`, `seq_len=64`):**
+- **Architectures (4-layer causal stacks, `dim=64`, `vocab=256`, `seq_len=64`; `0.91%` parity covers base stacks only and excludes uncounted training-only auxiliary heads):**
   - `tmt0` (`42,257` params): `tmt0 x 4` (pure recurrent `TMT0` stack)
   - `gdn` (`42,511` params): `gdn x 4` (pure recurrent `GatedDeltaNet` stack)
   - `tmt0x3+swa` (`42,641` params): `tmt0 x 3 + CausalSWABlock` (calibrated hybrid)
   - `swax4` (`42,561` params): `CausalSWABlock x 4` (matched causal Transformer control)
 - **Regimes:**
-  - `e2e_bptt`: End-to-End BPTT baseline (`448.0 / 392.0 / 384.0 / 256.0 B/tok` comm proxy).
-  - `diffusion_blocks_k2`: `K=2` decoupled stages (`stop_gradient` between stage 1 and stage 2) with a noise/score-conditioned blockwise bridge objective (`DiffusionBridgeHead`) per `arXiv:2506.14202`. Zero cross-stage gradient flow verified in unit tests.
-  - `greedy_local_ce_k2`: `K=2` decoupled stages (`stop_gradient` between stages) with a stage-local cross-entropy head (`LocalCEHead`) control.
-  - `diloco_int8`: 2-peer `H=10` inner local steps followed by quantized `int8` outer parameter delta synchronization (`33.7–34.0 B/tok`).
+  - `e2e_bptt`: End-to-End BPTT baseline with global gradient clipping (`448.0 / 392.0 / 384.0 / 256.0 B/tok` pipeline-parallel activation boundary proxy `2*dim*4` per token; excludes `enc` bytes consumed by `tmt0`/`gdn` Stage 2).
+  - `diffusion_blocks_k2`: `K=2` decoupled stages (`stop_gradient` between stage 1 and stage 2) using a lightweight per-stage auxiliary denoising-bridge approximation (`DiffusionBridgeHead` predicting clean target embeddings from `z_tau = f(embed(tgt))`, training-only with zero eval leakage) plus a stage-1 `LocalCEHead`, rather than full Sakana `arXiv:2506.14202` noise-level partitioning across blocks. Zero cross-stage gradient flow verified in unit tests. Uses per-stage gradient clipping (vs global clipping in `e2e_bptt`), uncounted training-only auxiliary head parameters, and forwards Stage 1 twice per step (once for Stage 1 grad and once detached for Stage 2 input).
+  - `greedy_local_ce_k2`: `K=2` decoupled stages (`stop_gradient` between stages) with a stage-local cross-entropy head (`LocalCEHead`, uncounted training-only params) control, per-stage gradient clipping, and the same double Stage-1 forward per step.
+  - `diloco_int8`: 2-peer data-parallel `H=10` inner local steps followed by quantized `int8` outer parameter delta synchronization (`33.7–34.0 B/tok`; compared against the pipeline-parallel activation boundary proxy above).
 - **Strict Dev -> Freeze -> Single Held-Out Split:**
   - Calibrated exclusively on `DEV_SEEDS = (11, 22, 33)` (`updates=160`, `batch_mult=2`, `lr=5e-3`, `inner_steps=10`).
   - Frozen at commit `5a59caca26df5e68323a358934eba67816f29883` covering `src/`, `test/`, and `scripts/`.
   - Single held-out run enforced via `O_EXCL` lock (`runs/held_out_w26_d51.lock`) on `HELDOUT_SEEDS = (26101, 26112, 26123, 26134, 26145)`.
-- **Statistics:** Paired Student-$t$ (`df=4`, 95% CIs) with Holm-Bonferroni corrected $p$-values and simultaneous Holm-adjusted CIs within each comparison family.
+- **Statistics:** Paired Student-$t$ (`df=4`, 95% CIs) with Holm-Bonferroni corrected $p$-values and simultaneous Holm-adjusted CIs applied within each metric × comparison family (`m = 3–4`: `m = 4` architectures in Tables 1–3, `m = 3` non-transformer stacks vs `swax4` in Table 4). `W/L/T` counts seeds with `diff > 0` / `diff < 0` / `diff == 0` (so for lower-is-better `prose_bpb`, `5/0/0` means worse on 5/5 seeds).
 
 ---
 
@@ -62,6 +62,8 @@ Run artifact: `runs/dev_w26_d51_u160_lr5e3.json` (`wall_sec = 403.2s`, `param_sp
 | `swax4__diffusion_blocks_k2` | 42,561 | 3.784 ± 0.433 | 67.71 ± 14.09% | 51.56 ± 14.34% | 128.0 | 90.0 | 2300.2 |
 | `swax4__greedy_local_ce_k2` | 42,561 | 4.048 ± 0.880 | 37.50 ± 1.56% | 32.29 ± 4.71% | 128.0 | 90.0 | 2508.6 |
 | `swax4__diloco_int8` | 42,561 | 3.064 ± 0.079 | 67.19 ± 29.81% | 56.25 ± 20.21% | 34.0 | 90.0 | 3234.8 |
+
+*Dev-to-held-out sign flip note:* On dev, `tmt0__diffusion_blocks_k2` prose BPB (`2.596`) was worse than both `tmt0__e2e_bptt` (`2.286`) and `tmt0__greedy_local_ce_k2` (`2.209`) before flipping nonsignificantly on held-out (`2.233` vs `2.454` `e2e_bptt`, `p_holm = 0.25228`, and `2.371` `greedy_local_ce_k2`).
 
 ---
 
@@ -91,6 +93,8 @@ Run artifact: `runs/held_out_w26_d51.json` (`wall_sec = 1312.1s`, `param_spread 
 ---
 
 ## Paired Student-t (`df=4`) & Holm-Bonferroni Comparisons (Held-Out)
+
+*Conventions:* `W/L/T` counts seeds with `diff > 0` / `diff < 0` / `diff == 0` (first arm minus second arm); because `prose_bpb` is lower-is-better, `5/0/0` on `prose_bpb` means worse (higher BPB) on 5/5 seeds and `0/5/0` means better (lower BPB) on 5/5 seeds. Holm-Bonferroni correction is applied within each metric × comparison family (`m = 4` in Tables 1–3; `m = 3` in Table 4; `m = 3–4`).
 
 ### 1. `diffusion_blocks_k2` vs `e2e_bptt` (per architecture)
 
@@ -176,10 +180,13 @@ Run artifact: `runs/held_out_w26_d51.json` (`wall_sec = 1312.1s`, `param_spread 
 
 ## Honest Negatives, Nulls & Tradeoffs
 
-- **No advantage of `DiffusionBlocks` over `greedy_local_ce_k2` at `~42.5K` params:** While `diffusion_blocks_k2` reduces inter-stage communication and activation memory proxy by `50%` vs `e2e_bptt`, its noise/score-conditioned bridge head does not yield a statistically significant quality gain over a simple stage-local cross-entropy head (`greedy_local_ce_k2`), and it incurs a consistent CPU throughput penalty (`-18.3` to `-524.8 tok/s`).
+- **Variant scope & no advantage over `greedy_local_ce_k2` at `~42.5K` base params:** This `diffusion_blocks_k2` implementation is a lightweight per-stage auxiliary denoising-bridge approximation (`z_tau = f(embed(tgt))`, training-only with zero eval leakage) rather than full Sakana `arXiv:2506.14202` noise-level partitioning across blocks. Accordingly, the null quality finding vs `greedy_local_ce_k2` applies specifically to this variant: while it halves the inter-stage activation communication and activation memory proxies vs `e2e_bptt`, its auxiliary bridge head does not yield a statistically significant quality gain over a simple stage-local cross-entropy head (`greedy_local_ce_k2`) and incurs a consistent CPU throughput penalty (`-18.3` to `-524.8 tok/s`).
+- **Auxiliary head & step confounds:** The `0.91%` parameter parity (`42,257–42,641`) covers base stacks only; auxiliary heads (`DiffusionBridgeHead`, `LocalCEHead`) add uncounted training-only parameters. Decoupled regimes also clip gradients per stage whereas `e2e_bptt` clips globally across all model parameters, and Stage 1 is forwarded twice per training step (once inside Stage 1 gradient computation and once detached to feed Stage 2), contributing to CPU throughput slowdown beyond the bridge pass alone.
+- **Communication proxy scope:** The `86.7%–92.5%` communication reduction contrasts data-parallel `diloco_int8` outer parameter-delta sync (`33.7–34.0 B/tok`) against a pipeline-parallel activation boundary proxy (`2*dim*4` per token for `e2e_bptt`, `dim*4` per token for decoupled `K=2`) that excludes `enc` bytes consumed by `tmt0`/`gdn` Stage 2.
+- **Dev-to-held-out sign flip on `tmt0`:** `tmt0` diffusion BPB was worse than `e2e_bptt` (`2.596` vs `2.286`) and `greedy_local_ce_k2` (`2.209`) on dev before flipping nonsignificantly on held-out (`2.233` vs `2.454`, `p_holm = 0.25228`).
 - **`gdn` (`GatedDeltaNet`) is sensitive to stage decoupling:** Unlike `tmt0`, `gdn` degrades sharply when cross-stage gradients are cut (`+0.563` BPB for `diffusion_blocks_k2`, `+0.653` BPB for `greedy_local_ce_k2`), suggesting its delta-rule state updates rely heavily on end-to-end gradient coordination across stages.
 - **Associative recall on attention-bearing stacks (`tmt0x3+swa`, `swax4`) drops under `K=2` decoupling:** `swax4` drops from `80.62%` (`e2e_bptt`) to `58.13%` (`diffusion_blocks_k2`) and `49.69%` (`greedy_local_ce_k2`), and `tmt0x3+swa` drops from `51.25%` to `41.88%` / `40.00%`. Conversely, `diloco_int8` preserves `80.94%` on `swax4` and `44.69%` on `tmt0x3+swa` while using `34.0 B/tok` (vs `128–192 B/tok`).
-- **Single-process sequential vs pipeline-parallel wall-clock:** On a single CPU host, `K=2` decoupled training does not overlap stage 1 and stage 2 across separate accelerators, so the extra bridge pass lowers `train_tokens_per_sec` relative to `e2e_bptt`. Its primary systems benefit here is the `50%` reduction in activation memory proxy and inter-stage communication bytes.
+- **Single-process sequential vs pipeline-parallel wall-clock:** On a single CPU host, `K=2` decoupled training does not overlap stage 1 and stage 2 across separate accelerators, so the extra bridge pass and double Stage-1 forward lower `train_tokens_per_sec` relative to `e2e_bptt`. Its primary systems benefit here is the `50%` reduction in activation memory proxy and inter-stage activation communication proxy bytes.
 
 ---
 
@@ -295,17 +302,17 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=./src /root/tmt-venv-cpu/bin/python scripts
 
 ## LF-Normalized Git-Blob & Output SHA-256 Digests
 
-Tracked code/test/script blobs at freeze commit `5a59caca26df5e68323a358934eba67816f29883`:
+Tracked code/test/script LF git-blob digests at freeze commit `5a59caca26df5e68323a358934eba67816f29883` (`git show 5a59caca26df5e68323a358934eba67816f29883:<path> | sha256sum`):
 
 | File | LF-Normalized SHA-256 |
 | --- | --- |
-| `src/tmt/runtime/d51_diffusion_blocks.py` | `ec67dc74ba55e9ea7cc2f8efeab6d998038352d906259c1c03f6b4b08670f9c7` |
-| `scripts/run_d51_benchmark.py` | `256eac4542611e7474f42c83e0664f79d170b5e8c01557e99d3c141e6dcf549b` |
-| `test/runtime/test_d51_diffusion_blocks.py` | `20a3e92f35c8f673db7570ae468e3500deb7d9c18e7d60f5f75ee83d7f2dd3c9` |
+| `src/tmt/runtime/d51_diffusion_blocks.py` | `51c370d547c761f8a5d8a6e64e96fcceecf9f280a2fe724665d8529c070707d2` |
+| `scripts/run_d51_benchmark.py` | `5deaae74fed70178ca5bb2400fa4d3e1a7b33b1f0c0a063901e4768bf93d844b` |
+| `test/runtime/test_d51_diffusion_blocks.py` | `fd32da8908e6dfaec4ded2d4ca2c37e098e19d81c0b1c7439ec71baad1a323b7` |
 
-Gitignored `runs/` outputs:
+Local gitignored `runs/` outputs (from the original benchmark host):
 
 | File | SHA-256 |
 | --- | --- |
-| `runs/dev_w26_d51_u160_lr5e3.json` | `658de03afff38b8df9ad9647080928d96260b051b5c18dee9eda30b3de621bc1` |
-| `runs/held_out_w26_d51.json` | `d65828baf77d107351cfde50a1c399695e84b41bcd9bdb6c18bd359a92d8d51c` |
+| `runs/dev_w26_d51_u160_lr5e3.json` *(local gitignored artifact from original benchmark host)* | `658de03afff38b8df9ad9647080928d96260b051b5c18dee9eda30b3de621bc1` |
+| `runs/held_out_w26_d51.json` *(local gitignored artifact from original benchmark host)* | `d65828baf77d107351cfde50a1c399695e84b41bcd9bdb6c18bd359a92d8d51c` |
