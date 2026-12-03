@@ -2,13 +2,39 @@
 
 This is the contributor guide to the `mehdi/research-showcase` branch. It is written for Jack (`jrz97619761`) and everyone in the TMT community who wants to check these results, reproduce them, reuse a piece of the code, or tell me where I got something wrong.
 
-The branch is one runnable tree that combines 45 audited topics across #1–#140, including six additions from #135–#140. Each topic is available on a `feat/*` branch on the fork. [Standalone branch directory](#standalone-branch-directory)
+The branch is one runnable tree that combines 49 audited topics across #1–#144, including W40, W41, W42 and W44 as #141–#144. Each topic is available on a `feat/*` branch on the fork. [Standalone branch directory](#standalone-branch-directory)
 
 **Scale and scope.** Most experiments use small models, byte-level or small BPE vocabularies, synthetic recall tasks and small prose samples, and run on CPU. The depth experiments extend to eight layers. The results describe behavior on these tasks and at these scales.
 
-## Results from #135–#140
+## Results from #141–#144
 
 The branch audit counts below are ordered Critical / High / Medium / Low. The VPS test totals are for the individual audited branches. Integrated verification is recorded under [Full test suite](#full-test-suite).
+
+### #141 · W40 PPR OOD gate preservation
+
+Audited commit `04e6744afc66e619cd5e4d08814ad4715c5a3509` · PASS WITH FINDINGS `9/10`, `0/0/0/2` · `1,496 passed` on VPS. [`feat/w40-i15-ppr-ood-gate-preservation`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w40-i15-ppr-ood-gate-preservation)
+
+All three PPR arms improved 1-hop, 2-hop and revised recall over base GDN after Holm correction. The prose-calibrated arm reached `93.49%` 2-hop and `72.66%` revised recall, with the smallest OOD prose loss increase (`+0.138` BPB, paired 95% CI `[−0.024, +0.301]`). All three arms failed the preservation gate, which required the upper bound to be at most `+0.10` BPB. [Report](w40-i15-ppr-ood-gate-preservation.md)
+
+### #142 · W41 why SWA vs alternatives
+
+Audited commit `7b1ddce688a90e808c72ed79fd20868f2141458c` · APPROVED `9/10`, `0/0/0/2` · `1,521 passed` on VPS. [`feat/w41-d41-i48-swa-vs-alternatives`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w41-d41-i48-swa-vs-alternatives)
+
+SWA reduced peak logical attention state by `87.1%` (`2,656 B` versus `20,576 B` for global attention at 256 streamed bytes). Recall stayed near four-choice chance at every lag, including lag 16 within the window (`23.73–26.27%` versus `25%` chance). All 20 registered recall contrasts had `p_holm = 1.00`. One seed drove the apparent mean recall advantage for global attention. [Report](w41-d41-i48-swa-vs-alternatives.md)
+
+### #143 · W42 why SWA in a non-degenerate recall task
+
+Audited commit `b92d052d9153effc050840fd2f00c77fb62de15c` · APPROVED `9/10`, `0/0/0/2` · `1,517 passed` on VPS. [`feat/w42-d41-i48-why-swa-nondegen-recall`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w42-d41-i48-why-swa-nondegen-recall)
+
+At lag 16, plain SWA reached `100%` recall versus `28.32%` for `pure_gdn` (`p_holm = 1.54e-7`). Plain SWA stayed near chance beyond its window. The supervised `gdn_salience_kv` and `tmt0_swa_salience_kv` arms both reached `100%` at all four lags, using `1,524 B` and `4,128 B` of logical attention/KV state, respectively. The prose probe yielded `7.49–9.51` BPB, and all six arms trailed the train+dev byte unigram. The report retracts its interpretation of the probe as evidence of prose modeling. [Report](w42-d41-i48-why-swa-nondegen-recall.md)
+
+### #144 · W44 eight-slot overload selectivity and multi-document prose
+
+Audited commit `6eeeed58b9da12d8ffe43495469606c87a450c6c` · PASS WITH FINDINGS `9.0/10`, `0/0/0/3` · `1,928 passed` on VPS. [`feat/w44-d41-i48-d52-overload-selectivity-prose`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w44-d41-i48-d52-overload-selectivity-prose)
+
+With eight slots under overload, `gdn_salience_kv_sup` reached `85.71%` beyond-window recall and `71.53%` latest-of-four accuracy at `888 B` of logical attention/KV state. The matched `gdn_salience_kv_e2e` arm reached `24.87%` beyond-window recall (`+60.84 pp` for auxiliary supervision, `p_holm = 9.19e-8`). The supervised `tmt0_swa_salience_kv_sup` arm reached `85.42%` beyond-window recall at `3,492 B`. All six arms scored `3.43–3.64` BPB on the two-document held-out prose sample, below its `4.084265` BPB byte bigram. For the L1 key-class finding, both supervised banks always picked a value belonging to the queried key on revision probes, with the stale value chosen on about `28%` of probes. Target keys A–D and decoy keys E–P came from disjoint letter ranges, giving the model a lexical cue for assignment class. [Report](w44-d41-i48-d52-overload-selectivity-prose.md)
+
+## Results from #135–#140
 
 ### #135 · W31 early-stage SalienceKV async pipeline
 
@@ -77,6 +103,7 @@ The Wave 27 deterministic-integer Byzantine study at `df71df51` is standalone.
 
 ## Contents
 
+- [Results from #141–#144](#results-from-141144)
 - [Results from #135–#140](#results-from-135140)
 - [Experimental standards](#experimental-standards)
 - [1. Core throughput, blocks & tooling](#1-core-throughput-blocks--tooling)
@@ -255,9 +282,27 @@ pip install -e '.[test]'          # macOS; on Linux/WSL use: bash scripts/instal
 pytest -q -p no:cacheprovider
 ```
 
-`VPS-AUDIT-CLAUDE-SHOWCASE-W32` verified **1,462 passed, 0 failed, 0 skipped** on native Linux VPS for the 39-topic baseline. This refresh integrates W31, W32, W33, W36, W38b and W39. Full verification of the integrated **1,800+** test suite is deferred to a cross-family audit on native Linux VPS.
+The 45-topic showcase at `431ee975883915220a5d00706916644236229444` recorded **1,848 passed** on Linux VPS. Full-suite verification for this 49-topic refresh is scheduled for the next Linux VPS showcase audit.
 
-Host R WSL1 `Ubuntu` ran only the seven new wave test files with the gated CPU venv (Python 3.14.4). The run finished with **386 passed, 0 failed, 0 skipped in 65.44 s**. All six waves matched their audited commits byte for byte, and the existing PR #44 compatibility changes were sufficient.
+Host R Ubuntu WSL1 ran only the four integration test files for #141–#144 in a fresh checkout on the WSL filesystem, using the gated MLX CPU venv (Python 3.14.4). Each of `umask 0077` and `umask 0022` yielded **228 passed, 0 failed, 0 skipped**.
+
+```bash
+for mask in 0077 0022; do
+  (
+    umask "$mask"
+    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/src" OMP_NUM_THREADS=1 \
+      /root/tmt-venv-cpu/bin/python -m pytest -q -p no:cacheprovider \
+      test/runtime/test_w40_ppr_ood.py \
+      test/runtime/test_w41_swa_alternatives.py \
+      test/runtime/test_w42_swa_nondegen.py \
+      test/runtime/test_w44_overload_selectivity.py
+  )
+done
+```
+
+`VPS-AUDIT-CLAUDE-SHOWCASE-W32` verified **1,462 passed, 0 failed, 0 skipped** on native Linux VPS for the 39-topic baseline.
+
+During the previous refresh (#135–#140), Host R Ubuntu WSL1 ran the seven wave test files with the gated CPU venv (Python 3.14.4). The run finished with **386 passed, 0 failed, 0 skipped in 65.44 s**. All six waves matched their audited commits byte for byte, and the existing PR #44 compatibility changes were sufficient.
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/src" OMP_NUM_THREADS=1 \
@@ -366,6 +411,10 @@ Every link below was checked against the fork's branch list. The W26B consolidat
 | #138 · W38b two-hop KG, PPR and OOD preservation | [`feat/w38b-i15-d52-kg-2hop-clean`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w38b-i15-d52-kg-2hop-clean) · `91c5c5a` | yes |
 | #139 · W32 prose BPB scaling in decoupled Stage-0 KV | [`feat/w32-d51-d52-early-kv-bpb-scaling`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w32-d51-d52-early-kv-bpb-scaling) · `35c5a9c` | yes |
 | #140 · W39 long-horizon BPE weight tying | [`feat/w39-d41-bpe-long-horizon-tying`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w39-d41-bpe-long-horizon-tying) · `251aaee` | yes |
+| #141 · W40 PPR OOD gate preservation | [`feat/w40-i15-ppr-ood-gate-preservation`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w40-i15-ppr-ood-gate-preservation) · `04e6744` | yes |
+| #142 · W41 why SWA vs alternatives | [`feat/w41-d41-i48-swa-vs-alternatives`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w41-d41-i48-swa-vs-alternatives) · `7b1ddce` | yes |
+| #143 · W42 why SWA in a non-degenerate recall task | [`feat/w42-d41-i48-why-swa-nondegen-recall`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w42-d41-i48-why-swa-nondegen-recall) · `b92d052` | yes |
+| #144 · W44 eight-slot overload selectivity and multi-document prose | [`feat/w44-d41-i48-d52-overload-selectivity-prose`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w44-d41-i48-d52-overload-selectivity-prose) · `6eeeed5` | yes |
 | D#41 vectorized MoE for traces | [`feat/mlx-moe-traces-coherence-v2`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/mlx-moe-traces-coherence-v2) | no (standalone) |
 | Sleep consolidation v2 | [`feat/sleep-consolidation-v2`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/sleep-consolidation-v2) | no (standalone) |
 | Titans episodic meta-learning | [`feat/titans-episodic-meta`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/titans-episodic-meta) | no (standalone) |

@@ -43,13 +43,24 @@ _While I personally don't use LLM agents (due to $$$ requirements), LLM contribu
 
 ## Community Research & Continual Learning Showcase (`mehdi/research-showcase`)
 
-This branch is a single, runnable integration of a body of experiments I have been running on top of Jack's TMT codebase, written up so that anyone in the community can check, reproduce, cherry-pick or argue with it. It combines 45 audited topics across #1–#140, including six additions from #135–#140. See the [branch directory](docs/RESEARCH_OVERVIEW.md#standalone-branch-directory).
+This branch is a single, runnable integration of a body of experiments I have been running on top of Jack's TMT codebase, written up so that anyone in the community can check, reproduce, cherry-pick or argue with it. It combines 49 audited topics across #1–#144, including W40, W41, W42 and W44 as #141–#144. See the [branch directory](docs/RESEARCH_OVERVIEW.md#standalone-branch-directory).
 
-Showcase W32 verified **1,462 passed, 0 failed, 0 skipped** on native Linux VPS. This refresh integrates W31, W32, W33, W36, W38b and W39. Full verification of the integrated 1,800+ test suite is pending a cross-family audit on native Linux VPS. [Test suite details](docs/RESEARCH_OVERVIEW.md#full-test-suite)
+The 45-topic VPS baseline recorded **1,848 passed**. The four new integration test files ran on Host R Ubuntu WSL1 with **228 passed, 0 failed, 0 skipped** under each of `umask 0077` and `umask 0022`. Full-suite verification for the 49-topic branch is scheduled for the next Linux VPS showcase audit. [Test suite details](docs/RESEARCH_OVERVIEW.md#full-test-suite)
 
 What is in it: batched `(B, T)` training, a parallel sweep runtime, new recurrent blocks (`tmt1`, `gdn`, `cms`, `swa`, `complex_rot`, a 2x2 structured-RTRL block), a causal sliding-window-attention hybrid, memory-capped continual-learning benchmarks, DiffusionBlocks/DiLoCo comparisons, and a BPE-prose unlearning suite with a preservation-aware sleep variant, opt-in input/output weight tying (off by default), and unequal-block-size experiments for decoupled H-Net training.
 
 How the experiments are run, in short: parameter-matched stacks, development seeds kept separate from a single frozen held-out run, paired Student-t tests with Holm-Bonferroni correction, matched `FormatControl` baselines, and an exact `0.0` future-token causality check. Negative and null results are reported next to the positive ones. The full standards, per-topic numbers and caveats are in **[`docs/RESEARCH_OVERVIEW.md`](docs/RESEARCH_OVERVIEW.md)**.
+
+### Results from #141–#144
+
+| Topic | Held-out result and branch audit |
+| --- | --- |
+| #141 · PPR OOD gate preservation | All three PPR arms improved recall over base GDN after Holm correction. The best prose result was still `+0.138` BPB with a paired 95% CI upper bound of `+0.301`, above the `+0.10` preservation gate. VPS audit PASS WITH FINDINGS `9/10`. [Report](docs/w40-i15-ppr-ood-gate-preservation.md) |
+| #142 · Why SWA vs alternatives | SWA reduced peak logical attention state by `87.1%` versus global attention at 256 streamed bytes. SWA recall stayed at chance and all 20 registered recall contrasts had `p_holm = 1.00`. VPS audit APPROVED `9/10`. [Report](docs/w41-d41-i48-swa-vs-alternatives.md) |
+| #143 · SWA in a non-degenerate recall task | At lag 16, SWA reached `100%` versus `28.32%` for pure GDN. GDN with supervised SalienceKV reached `100%` across all tested lags. The prose modeling interpretation was retracted. VPS audit APPROVED `9/10`. [Report](docs/w42-d41-i48-why-swa-nondegen-recall.md) |
+| #144 · Eight-slot overload and two-document prose | The supervised GDN bank reached `85.71%` beyond-window recall at `888 B` of logical attention/KV state. It picked the latest value on `71.53%` of four-choice revision probes. All six arms beat the held-out byte bigram on the two-document prose sample. VPS audit PASS WITH FINDINGS `9.0/10`. [Report](docs/w44-d41-i48-d52-overload-selectivity-prose.md) |
+
+[Results and audit details for #141–#144](docs/RESEARCH_OVERVIEW.md#results-from-141144)
 
 ### Results from #135–#140
 
@@ -121,7 +132,7 @@ All numbers are held-out means over five fresh seeds unless noted, on small mode
 
 ```bash
 pip install -e '.[test]'
-pytest -q                       # full suite, a few minutes on CPU
+pytest -q                       # full suite for the Linux VPS showcase audit
 
 # exact online gradients of the 2x2 complex block vs unrolled BPTT (seconds)
 python scripts/run_complex_rtrl_i10.py --mode grad
