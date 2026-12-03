@@ -854,3 +854,36 @@ Targeted W35 tests: 87 passed (81 before this note, plus 6 new), run as `test/ru
 | this report, lines 1-823 (byte-identical prefix of `89824732`) | `94f56063de27a07936ebb57a273474c056ab323f8e7f3adc9134542f517f36cd` |
 
 The digest of this report after this note cannot sit inside it; the remediation commit message records it.
+
+## Post-Audit Remediation Note 5
+
+Closes `VPS-REAUDIT4-CODEX-W35-D52-MULTISCALE-TEACHER-FIX` (`0/0/1/2`). The held-out benchmark was not rerun; the prereg and the model are unchanged.
+
+### M1. Exact dyadic gate and exact 1-ulp float32 bound
+
+Note 4's `2**-21` relative bound accepted `0.5000000596046448` at `n = 64` (`5.96e-8` from `0.5`, beyond `1e-9`) and `0.9166670441627502` at `n = 12` (more than 1 float32 ulp from `float32(11 / 12)`). `_is_count_rate(value, n)` now keeps `k = round(value * n)`, `0 <= k <= n` and `abs(value - k / n) <= 1e-9`; when that gate fails it returns `False` immediately if `n` is a power of two (so `n = 64` has exactly the `1e-9` gate), if `k == 0`, if `k == n`, or if `value < 0.0`. Otherwise (non-dyadic `n`, `0 < k < n`) `value` must be an exact float32 and its IEEE-754 binary32 bit pattern must differ from that of `float32(k / n)` by at most 1. Native MLX `mx.mean` output for every `k` at `n = 12` (13 counts) and at `n = 64` (65 counts) is accepted; `0.5000000596046448` (`n = 64`), `0.9166670441627502` (`n = 12`) and all earlier off-grid values (`1/12 + 1e-6`, `1.0 - 1e-6`, `0.5 + 1e-3`, `0.5 / 3`) are rejected with `unrestricted_recall is not k/n`.
+
+Regressions: `test_off_grid_unrestricted_recall_is_still_rejected_for_float32_support` gained the `(64, 0.5000000596046448)` and `(12, 0.9166670441627502)` cases; `test_unrestricted_recall_that_is_not_k_over_n_is_rejected` gained `0.5000000596046448` through `rebuild_from_journal` (runtime path, `n = 64`).
+
+### L2. Surrogate `--lock` diagnostic and strict leafless assertions
+
+Cause: the CLI called `lock_is_canonical`, which swallows `W35ValidationError` (a `ValueError`), so a lock containing `U+DC80`/`U+DCFF` reported only the generic canonical-lock message. A new `check_lock_text` runs the strict UTF-8 and path-budget validation (`_check_path_budget(..., 'lock path', probe=False)`) before the canonical comparison, in both `resolve_pinned_lock` and the CLI, so `--lock` with a surrogate exits `2` with `lock path is not encodable as a filesystem path` and no `Traceback`. `test_cli_exits_two_for_surrogate_output_and_lock_paths` asserts that text (and the absence of the generic message); the new `test_surrogate_lock_gets_the_encodability_diagnostic_before_the_canonical_check` covers `check_lock_text`, `resolve_pinned_lock` and `lock_is_canonical`. The leafless test (`/` and `.`) now matches the full text `output must name a file, not a root or current directory` anchored at both ends for the three library entry points, and asserts it as a whole stderr line from the CLI.
+
+### L3. Post-freeze change disclosure
+
+`src/tmt/model/w35_multiscale_kv.py` changed after the freeze in `cdd4066` and has a 0-byte diff against `89824732` and `ab23795e`. `scripts/run_w35_d52_multiscale_fix.py` changed in `cdd4066` and again here (L2). The preregistration (`ab5037e3...`) and every Wave 34-and-earlier file keep a 0-byte diff against freeze `2129449e`.
+
+### Verification and digests
+
+Targeted W35 tests: 94 passed, run as `test/runtime/test_w35_multiscale_layout.py` only, on Host R WSL1 (`Ubuntu`, `/root/tmt-venv-cpu/bin/python`, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH="$PWD/src"`, `nice -n 10`). Full-suite verification is deferred to the Linux VPS cross-family re-audit. Lines 1-823 of this report remain byte-identical to `89824732`, and Notes 1-4 (lines 1-856) are intact. LF-normalized SHA-256 (`tr -d '\r' < FILE | sha256sum`):
+
+| File | SHA-256 |
+| --- | --- |
+| `src/tmt/model/w35_multiscale_kv.py` (unchanged) | `66a50f0b7c01155374b473f66a849b43e9c41fbe752790f196692f9e00217d81` |
+| `src/tmt/runtime/w35_multiscale_layout.py` | `7929e5d81ed3f7baa14f8b880c5b29d2a40c0fcdf1c1d999651e74ca46863347` |
+| `scripts/run_w35_d52_multiscale_fix.py` | `fcbe7ade9866cabcff5ebc07534a1386e04c369991c159015f340e2d79d1a7fb` |
+| `test/runtime/test_w35_multiscale_layout.py` | `c4150981b9f34802fcd48f42d68ba05da22e429706812ee95b337e890971a465` |
+| `docs/w35-d52-multiscale-teacher-overlap-fix-prereg.md` (unchanged) | `ab5037e38b6706afd436c9de1a6afcb64a72f144ff7853178b6d6a657a5299d9` |
+| this report, lines 1-823 (byte-identical prefix of `89824732`) | `94f56063de27a07936ebb57a273474c056ab323f8e7f3adc9134542f517f36cd` |
+
+The digest of this report after this note cannot sit inside it; the remediation commit message records it.

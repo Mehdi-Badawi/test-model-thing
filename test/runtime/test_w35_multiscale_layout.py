@@ -965,7 +965,7 @@ def test_unrestricted_recall_within_tolerance_cannot_move_any_contrast_or_disclo
             assert bench.seed_metric(rows[0], regime, 0.0, cell, bench.MULTI, 'unrestricted_recall') == 1.0
 
 
-@pytest.mark.parametrize('value', [0.5 + 1e-3, 1.0 - 1e-6, 0.5 / 3])
+@pytest.mark.parametrize('value', [0.5 + 1e-3, 1.0 - 1e-6, 0.5 / 3, 0.5000000596046448])
 def test_unrestricted_recall_that_is_not_k_over_n_is_rejected(tmp_path, value):
     rows = json.loads(json.dumps(_journal_rows(bench.HELDOUT_SEEDS)))
     _leaf(rows, 'reader')['unrestricted_recall'] = value
@@ -989,7 +989,8 @@ def test_every_float32_mx_mean_unrestricted_recall_is_accepted(n):
         bench._check_scores(bank, reader, 'test')
 
 
-@pytest.mark.parametrize('n,value', [(12, 1 / 12 + 1e-6), (12, 1.0 - 1e-6), (12, 0.5 + 1e-3), (64, 0.5 / 3)])
+@pytest.mark.parametrize('n,value', [(12, 1 / 12 + 1e-6), (12, 1.0 - 1e-6), (12, 0.5 + 1e-3), (64, 0.5 / 3),
+                                     (64, 0.5000000596046448), (12, 0.9166670441627502)])
 def test_off_grid_unrestricted_recall_is_still_rejected_for_float32_support(n, value):
     bank, reader = _scores_for(n, 1, value)
     with pytest.raises(bench.W35ValidationError, match='unrestricted_recall is not k/n'):
@@ -1026,16 +1027,28 @@ def test_cli_exits_two_for_surrogate_output_and_lock_paths(tmp_path, capsys, cha
     assert rejected.value.code == 2
     err = capsys.readouterr().err
     assert 'Traceback' not in err
-    assert 'held-out mode requires the canonical --lock path' in err
+    assert 'lock path is not encodable as a filesystem path' in err
+    assert 'held-out mode requires the canonical --lock path' not in err
+
+
+@pytest.mark.parametrize('char', SURROGATES)
+def test_surrogate_lock_gets_the_encodability_diagnostic_before_the_canonical_check(char):
+    text = f'/tmp/{char}.lock'
+    with pytest.raises(bench.W35ValidationError, match='^lock path is not encodable as a filesystem path$'):
+        bench.check_lock_text(text)
+    with pytest.raises(bench.W35ValidationError, match='^lock path is not encodable as a filesystem path$'):
+        bench.resolve_pinned_lock(text)
+    assert not bench.lock_is_canonical(text)
 
 
 @pytest.mark.parametrize('leafless', ['/', '.'])
 def test_leafless_destinations_are_rejected_before_any_sibling_is_built(tmp_path, capsys, leafless):
-    with pytest.raises(bench.W35ValidationError, match='must name a file'):
+    full = 'output must name a file, not a root or current directory'
+    with pytest.raises(bench.W35ValidationError, match=f'^{full}$'):
         bench.preflight_new_path(leafless)
-    with pytest.raises(bench.W35ValidationError, match='must name a file'):
+    with pytest.raises(bench.W35ValidationError, match=f'^{full}$'):
         bench.write_json_excl(leafless, {})
-    with pytest.raises(bench.W35ValidationError, match='must name a file'):
+    with pytest.raises(bench.W35ValidationError, match=f'^{full}$'):
         bench.publish_payload(leafless, {})
     journal = _write_rows(tmp_path, _journal_rows(bench.HELDOUT_SEEDS))
     with pytest.raises(SystemExit) as rejected:
@@ -1043,7 +1056,7 @@ def test_leafless_destinations_are_rejected_before_any_sibling_is_built(tmp_path
     assert rejected.value.code == 2
     err = capsys.readouterr().err
     assert 'Traceback' not in err
-    assert 'must name a file' in err
+    assert f'{full}\n' in err
     assert 'collides with the held-out lock' not in err
 
 

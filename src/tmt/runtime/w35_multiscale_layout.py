@@ -189,6 +189,12 @@ def preflight_new_path(text, label='output'):
     return raw
 
 
+def check_lock_text(text):
+    """Run strict UTF-8 and path-budget validation on a lock path before any canonical comparison."""
+    if type(text) is str:
+        _check_path_budget(Path(text), 'lock path', probe=False)
+
+
 def resolve_pinned_lock(text):
     """Return the canonical lock path, or reject aliases, parent segments, and symlink cycles."""
     if type(text) is not str:
@@ -197,7 +203,7 @@ def resolve_pinned_lock(text):
         raw = Path(text)
     except UnicodeError as exc:
         raise W35ValidationError('lock path is not encodable as a filesystem path') from exc
-    _require_encodable(raw, 'lock path')
+    check_lock_text(text)
     if any(part == '..' for part in raw.parts):
         raise W35ValidationError('lock path contains a parent segment')
     if text != CANONICAL_LOCK:
@@ -971,20 +977,24 @@ def _rate_matches(cached, numerator, denominator):
 
 
 def _is_count_rate(value, n):
-    """True when value is k/n within tolerance, as float64 or as the float32 that mx.mean returns."""
+    """True when value is k/n within 1e-9, or an exact float32 within 1 binary32 ulp of float32(k/n) for non-dyadic n."""
     k = round(value * n)
     if not 0 <= k <= n:
         return False
     exact = k / n
     if abs(value - exact) <= RATE_TOLERANCE:
         return True
-    # mx.mean is float32 and can sit a few ulps from float32(k/n); accept only exact float32 values
-    # within 4 float32 ulps (2**-21 relative) of k/n. Dyadic n (such as 64) never needs this path.
+    # Past the 1e-9 gate only a non-dyadic n with 0 < k < n can hold a float32 mx.mean result. Dyadic n
+    # (such as 64) is exact in float32, so it gets no slack; neither do k == 0, k == n or a negative value.
+    if (n & (n - 1)) == 0 or k == 0 or k == n or value < 0.0:
+        return False
     try:
         is_float32 = struct.unpack('!f', struct.pack('!f', value))[0] == value
+        value_bits = struct.unpack('!I', struct.pack('!f', value))[0]
+        exact_bits = struct.unpack('!I', struct.pack('!f', exact))[0]
     except OverflowError:
         return False
-    return is_float32 and abs(value - exact) <= exact * 2.0 ** -21
+    return is_float32 and abs(value_bits - exact_bits) <= 1
 
 
 def _check_scores(bank, reader, location):

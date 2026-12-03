@@ -4,7 +4,7 @@ import argparse
 from dataclasses import replace
 
 from tmt.util.validation import ValidationError
-from tmt.runtime.w35_multiscale_layout import BANK, HP, lock_is_canonical, publish_from_journal, run_benchmark
+from tmt.runtime.w35_multiscale_layout import BANK, HP, check_lock_text, lock_is_canonical, publish_from_journal, run_benchmark
 
 
 def main(argv=None):
@@ -31,6 +31,11 @@ def main(argv=None):
         return
     if args.out is not None:
         parser.error('--out requires --publish-from-journal')
+    if args.mode == 'held_out':
+        try:
+            check_lock_text(args.lock)
+        except ValidationError as exc:
+            parser.error(str(exc))
     if args.mode == 'held_out' and not lock_is_canonical(args.lock):
         parser.error('held-out mode requires the canonical --lock path')
     if args.mode == 'held_out' and (not args.freeze or any(value is not None for value in overrides)):
