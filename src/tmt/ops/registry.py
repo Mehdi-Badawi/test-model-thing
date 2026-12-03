@@ -8,6 +8,7 @@ import tmt.util.validation as validation
 from tmt.ops.compiled import COMPILED_CHUNKED_BACKEND
 from tmt.ops.generic import GENERIC_MLX_BACKEND
 from tmt.ops.protocol import BackendOps, UnsupportedOpError
+from tmt.ops.salience import SalienceStep
 
 DEFAULT_BACKEND_NAME: str = 'generic_mlx'
 
@@ -235,3 +236,32 @@ def dispatch_batched_lm_head(
     except (NotImplementedError, UnsupportedOpError) as exc:
         _record_dispatch_fallback('batched_lm_head', type(exc).__name__)
         return GENERIC_MLX_BACKEND.batched_lm_head(x, weight, bias = bias)
+
+
+def _dispatch_salience(name: str, backend: str | BackendOps | None, x: mx.array, args: tuple) -> Any:
+    ops = get_backend(backend) if backend is None or isinstance(backend, str) else backend
+    generic = getattr(GENERIC_MLX_BACKEND, name)
+    if ops is GENERIC_MLX_BACKEND:
+        return generic(*args)
+    fn = getattr(ops, name, None)
+    if fn is None or not ops.supports(name, shape=x.shape, dtype=x.dtype):
+        _record_dispatch_fallback(name, 'supports_false')
+        return generic(*args)
+    try:
+        return fn(*args)
+    except (NotImplementedError, UnsupportedOpError) as exc:
+        _record_dispatch_fallback(name, type(exc).__name__)
+        return generic(*args)
+
+
+def dispatch_salience_kv_step(
+    backend: str | BackendOps | None, spec: SalienceStep, x: mx.array, probe: mx.array, state: tuple, params: tuple,
+    projected: tuple | None = None,
+) -> tuple:
+    """Dispatch one fixed-capacity transition and retain compatibility with older plugins."""
+    return _dispatch_salience('salience_kv_step', backend, x, (spec, x, probe, state, params, projected))
+
+
+def dispatch_salience_kv_attention(backend: str | BackendOps | None, q: mx.array, *args: mx.array) -> mx.array:
+    """Dispatch joint attention over the selected local window and memory rows."""
+    return _dispatch_salience('salience_kv_attention', backend, q, (q, *args))

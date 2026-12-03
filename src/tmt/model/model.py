@@ -10,6 +10,7 @@ import tmt.model.blocks as blocks
 import tmt.model.tokenizers as tokenizers
 import tmt.util.validation as validation
 from tmt.model import TIED_HEAD_MODES
+from tmt.model.salience_kv import SalienceKVSWABlock
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -316,7 +317,6 @@ class Model(nn.Module):
             self.config = config
 
         blocks.window_sizes(self.config)
-        self.ops_backend = ops_backend if ops_backend is not None else self.config.get('ops_backend')
 
         self.aux: blocks.Config = {'vocab': self.tokenizer.size}
 
@@ -345,6 +345,7 @@ class Model(nn.Module):
         self.optimizer = Optimizer(self.config, self.aux)
 
         self.blocks: list[blocks.Block] = [blocks.BLOCKS[name](self.config, self.aux) for name in stack]
+        self.ops_backend = ops_backend if ops_backend is not None else self.config.get('ops_backend')
         self.loss: blocks.Loss = blocks.LOSSES[self.config['loss']](self.config, self.aux)
 
         for block in self.blocks:
@@ -356,6 +357,17 @@ class Model(nn.Module):
         mx.eval(self.parameters())
 
     # utility
+
+    @property
+    def ops_backend(self) -> str | BackendOps | None:
+        return self._ops_backend
+
+    @ops_backend.setter
+    def ops_backend(self, backend: str | BackendOps | None) -> None:
+        self._ops_backend = backend
+        for block in self.blocks:
+            if isinstance(block, SalienceKVSWABlock):
+                block._ops_backend = backend
 
     def count(self) -> int:
         return sum(value.size for _, value in util.tree_flatten(self.trainable_parameters()))
@@ -423,10 +435,12 @@ class Model(nn.Module):
         for i, block in enumerate(self.blocks):
             fields = {'enc': enc, 'x': x}
             if extra: fields.update(extra)
-            (x, state, aux) = block(fields, probes[i])
-            block.validate_output(x, enc, state)
-
-            if frozen: block.commit(state, {})
+            if frozen and isinstance(block, SalienceKVSWABlock) and block.fixed_backend is not None:
+                x, state, aux = block.commit_frozen_step(fields, probes[i])
+            else:
+                x, state, aux = block(fields, probes[i])
+                block.validate_output(x, enc, state)
+                if frozen: block.commit(state, {})
 
             states.append(state)
             auxiliary.append(aux)

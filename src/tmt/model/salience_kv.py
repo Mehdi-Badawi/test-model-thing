@@ -7,6 +7,9 @@ import mlx.nn as nn
 
 import tmt.util.validation as validation
 from tmt.model.blocks import Block, BwdOutput, Config, FieldNames, Fields, FwdOutput, GradTree
+from tmt.ops.protocol import BackendOps
+from tmt.ops.registry import dispatch_salience_kv_attention, dispatch_salience_kv_step
+from tmt.ops.salience import SalienceStep
 
 LOCAL_WINDOW = 24  # dense local causal window (identical receptive field to Wave 26 `CausalSWABlock(W=24)`)
 MAX_SLOTS = 16  # bounded memory bank: at most 16 (k, v) slots, so at most 24 + 16 = 40 attended keys per step
@@ -21,6 +24,7 @@ MODES: dict[str, int] = {'salience': MODE_SALIENCE, 'slot': MODE_SLOT, 'stride':
 NEG = -1e9
 WRITE_CAP = 1.0 - 1e-6  # keeps `log(1 - alpha)` finite in both the step and the closed-form batched slot recurrence
 MASS_EPS = 1e-6
+STEP_FIELDS = ('window_x', 'window_filled', 'step_count', 'bank_k', 'bank_v', 'bank_s', 'bank_pos', 'bank_filled')
 
 def _option(config: Config, name: str, default: int) -> int:
     if name not in config: return default
@@ -86,6 +90,11 @@ class SalienceKVSWABlock(Block):
         self.stride = o['stride']
         self.num_heads = heads
         self.head_dim = head_dim
+        self._step_spec = SalienceStep(self.mode, self.stride, self.window, self.slots, heads, head_dim)
+        self._fixed_buffer = config.get('kv_fixed_buffer', False)
+        validation.instance(self._fixed_buffer, bool, 'kv_fixed_buffer')
+        self._ops_backend = config.get('ops_backend')
+        object.__setattr__(self, '_projected_window', None)
         slots = self.slots
 
         # frozen runtime state: right-aligned window FIFO + bank + absolute position counter
@@ -134,6 +143,17 @@ class SalienceKVSWABlock(Block):
 
     def features(self, x: mx.array) -> mx.array: return self.readout
 
+    def validate(self, names: FieldNames, fields: Fields, strict: bool = True, *, batch_size: int | None = None):
+        # The fixed step has a static scalar schema. Check it directly in the hot
+        # path, with the standard validator supplying diagnostics on mismatch.
+        if names == self.statefields and self.fixed_backend is not None and self.schema is not None:
+            if batch_size in (None, 1) and fields.keys() == self.schema.keys() and all(
+                isinstance(fields[name], mx.array) and (fields[name].shape, fields[name].dtype) == (shape, dtype)
+                for name, (shape, dtype) in self.schema.items()
+            ):
+                return
+        super().validate(names, fields, strict, batch_size=batch_size)
+
     def validate_runtime(self, fields: Fields) -> None:
         self.validate(self.fields(), fields)
         for name, value in fields.items():
@@ -163,6 +183,9 @@ class SalienceKVSWABlock(Block):
         return self.mem_bias, bank_filled
 
     def __call__(self, inputs: Fields, probe: mx.array) -> FwdOutput:
+        if self.fixed_backend is not None:
+            return self.fixed_step(inputs['x'], probe, self.fields_for_step())
+
         cur_x = inputs['x']
         window, slots, heads, head_dim = self.window, self.slots, self.num_heads, self.head_dim
 
@@ -209,6 +232,62 @@ class SalienceKVSWABlock(Block):
             'window_x': buf_x, 'window_filled': buf_filled, 'readout': readout, 'step_count': self.step_count + 1.0, **bank,
         }
         return pred, state, {'weights': weights}
+
+    @property
+    def fixed_backend(self) -> str | BackendOps | None:
+        backend = self._ops_backend
+        if self._fixed_buffer or getattr(backend, 'name', backend) == 'compiled_chunked':
+            return backend if backend is not None else 'generic_mlx'
+        return None
+
+    def fields_for_step(self) -> Fields:
+        return {name: getattr(self, name) for name in STEP_FIELDS}
+
+    def _step_params(self) -> tuple[mx.array, ...]:
+        params = (
+            self.norm.weight, self.norm.bias, self.q_proj.weight, self.k_proj.weight,
+            self.k_prev_proj.weight, self.v_proj.weight, self.out_proj.weight, self.rel_bias,
+            self.mem_bias, self.ffn_norm.weight, self.ffn_norm.bias, self.ffn.weight,
+        )
+        if self.mode == MODE_SALIENCE:
+            params += (self.sal_cur.weight, self.sal_cur.bias, self.sal_prev.weight)
+        elif self.mode == MODE_SLOT:
+            params += (self.addr.weight, self.addr.bias, self.write_gate.weight, self.write_gate.bias)
+        return params
+
+    def _fixed_transition(
+        self, x: mx.array, probe: mx.array, state: Fields, params: tuple[mx.array, ...],
+        projected: tuple[mx.array, ...] | None = None,
+    ) -> tuple[FwdOutput, tuple[mx.array, ...]]:
+        pred, next_state, readout, weights, projected = dispatch_salience_kv_step(
+            self.fixed_backend, self._step_spec, x, probe, tuple(state[name] for name in STEP_FIELDS), params, projected,
+        )
+        return (pred, {**dict(zip(STEP_FIELDS, next_state)), 'readout': readout}, {'weights': weights}), projected
+
+    def fixed_step(self, x: mx.array, probe: mx.array, state: Fields) -> FwdOutput:
+        """Consume scalar or (B, dim) inputs with matching fixed-capacity state fields."""
+        output, _ = self._fixed_transition(x, probe, state, self._step_params())
+        return output
+
+    def commit_frozen_step(self, inputs: Fields, probe: mx.array) -> FwdOutput:
+        """Reuse frozen projections while the runtime window and weights have the same owners."""
+        params = self._step_params()
+        cache = self._projected_window
+        projected = ()
+        if cache is not None:
+            cached_x, cached_filled, cached_params, cached_projections = cache
+            if cached_x is self.window_x and cached_filled is self.window_filled and all(
+                a is b for a, b in zip(cached_params, params)
+            ):
+                projected = cached_projections
+        output, projected = self._fixed_transition(inputs['x'], probe, self.fields_for_step(), params, projected)
+        pred, state, _ = output
+        validation.array_match(pred, inputs['enc'], 'model block output x')
+        self.commit(state, {})
+        object.__setattr__(self, '_projected_window', (
+            self.window_x, self.window_filled, params, tuple(mx.stop_gradient(a) for a in projected),
+        ))
+        return output
 
     def update_bank(self, cand_k: mx.array, cand_v: mx.array, cand_normed: mx.array, cand_prev: mx.array, cand_filled: mx.array) -> Fields:
         """Offer the token that just left the local window (lag `W - 1`, absolute position `step_count - (W - 1)`)."""
@@ -332,7 +411,7 @@ def slot_bank(block: SalienceKVSWABlock, k: mx.array, v: mx.array) -> tuple[mx.a
         mx.transpose(delayed(mass), (0, 2, 1)),
     )
 
-def batched_forward(block: SalienceKVSWABlock, x: mx.array) -> mx.array:
+def batched_forward(block: SalienceKVSWABlock, x: mx.array, *, backend: str | BackendOps | None = None) -> mx.array:
     """Vectorized causal forward over `(B, T, dim)`; equal to unrolling `SalienceKVSWABlock.__call__` per token."""
 
     bsz, seq_len = int(x.shape[0]), int(x.shape[1])
@@ -352,9 +431,6 @@ def batched_forward(block: SalienceKVSWABlock, x: mx.array) -> mx.array:
     src = mx.maximum(src, 0)
     k_local = k_flat.reshape((bsz, seq_len, heads, head_dim))[:, src]  # (B, T, W, H, D)
     v_local = v_flat.reshape((bsz, seq_len, heads, head_dim))[:, src]
-
-    scale = 1.0 / math.sqrt(float(head_dim))
-    local_scores = mx.sum(q[:, :, None, :, :] * k_local, axis = -1) * scale + mx.transpose(block.rel_bias)[None, None, :, :]  # (B, T, W, H)
 
     # bank: gather at most M rows per step (O(T * M))
     if block.mode == MODE_SLOT:
@@ -377,10 +453,22 @@ def batched_forward(block: SalienceKVSWABlock, x: mx.array) -> mx.array:
 
     mem_k = mem_k_flat.reshape((bsz, seq_len, slots, heads, head_dim))
     mem_v = mem_v_flat.reshape((bsz, seq_len, slots, heads, head_dim))
+    local_valid = mx.broadcast_to(local_valid[None], (bsz, seq_len, window))
+    rel_bias = block.rel_bias.T[None, None, :, :]
+    selected = backend if backend is not None else block.fixed_backend
+    if selected is not None:
+        ctx = dispatch_salience_kv_attention(
+            selected, q, k_local, v_local, rel_bias, local_valid, mem_k, mem_v, mem_extra, mem_valid,
+        )
+        pred = x + block.out_proj(ctx)
+        return pred + block.silu(block.ffn(block.ffn_norm(pred)))
+
+    scale = 1.0 / math.sqrt(float(head_dim))
+    local_scores = mx.sum(q[:, :, None, :, :] * k_local, axis = -1) * scale + rel_bias
     mem_scores = mx.sum(q[:, :, None, :, :] * mem_k, axis = -1) * scale + mem_extra  # (B, T, M, H)
 
     scores = mx.concatenate([local_scores, mem_scores], axis = 2)  # (B, T, W + M, H)
-    mask = mx.concatenate([mx.broadcast_to(local_valid[None], (bsz, seq_len, window)), mem_valid], axis = 2)[..., None]
+    mask = mx.concatenate([local_valid, mem_valid], axis = 2)[..., None]
     masked = mx.where(mask > 0.5, scores, mx.array(NEG, dtype = scores.dtype))
     weights = mx.softmax(masked, axis = 2) * mask
     weights = weights / mx.maximum(mx.sum(weights, axis = 2, keepdims = True), 1e-12)
