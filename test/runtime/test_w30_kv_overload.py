@@ -438,3 +438,61 @@ def test_frozen_defaults_are_the_dev_calibrated_values():
     assert (hp.lr, hp.updates, hp.batch_mult, hp.kv_ow_milli, hp.k_curriculum, hp.train_ks, hp.revision_frac) == (8e-3, 800, 8, 950, True, KS, 0.25)
     assert hp.eval_per_cell == 128 and hp.eval_spans == w30.SPANS and w30.REVISION_K == 8 and w30.REVISION_R == 4
     assert w30.DEFAULT_OW_MILLI == 950 if hasattr(w30, 'DEFAULT_OW_MILLI') else True
+
+def _load_script(name):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(name, REPO / 'scripts' / f'{name}.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+def test_score_cell_conditional_accuracy_is_none_when_the_conditioning_set_is_empty():
+    probes = [(b'', b'', '1', {'old_char': '2'})] * 2
+    all_hit = w30.score_cell({'pred': [0, 1], 'truth': [0, 0], 'flags': {'value': [True, True], 'key': [False] * 2, 'sep': [False] * 2, 'old': [False] * 2}}, probes, revised = False)
+    assert all_hit['acc_given_miss'] is None and all_hit['n_miss'] == 0.0 and all_hit['acc_given_hit'] == 0.5 and all_hit['n_hit'] == 2.0
+    all_miss = w30.score_cell({'pred': [0, 1], 'truth': [0, 0], 'flags': {'value': [False, False], 'key': [False] * 2, 'sep': [False] * 2, 'old': [False] * 2}}, probes, revised = False)
+    assert all_miss['acc_given_hit'] is None and all_miss['acc_given_miss'] == 0.5
+
+def test_summarize_averages_conditional_accuracy_only_over_seeds_with_misses():
+    """Four zero-miss seeds and one seed with a single (correct) miss: 1/1 = 100%, not (1 + 0 + 0 + 0 + 0) / 5 or 20%."""
+
+    hp = Hyperparams()
+    runs = [row for seed in HELDOUT_SEEDS for row in fake_rows(seed, ARM_ORDER, hp, PASSING)]
+    name = 'K4_span48'
+    for row in runs:
+        if row['arm'] != OVERWRITE_ARM: continue
+        single = row['seed'] == HELDOUT_SEEDS[0]
+        row['diagnostics'].update({f'acc_given_miss_{name}': 1.0 if single else None, f'n_miss_{name}': 1.0 if single else 0.0,
+                                   f'acc_given_hit_{name}': 1.0, f'n_hit_{name}': 127.0 if single else 128.0})
+    d = summarize(runs, HELDOUT_SEEDS, ARM_ORDER)['arms'][OVERWRITE_ARM]['diagnostics']
+    assert d[f'acc_given_miss_{name}']['mean'] == 1.0 and d[f'acc_given_miss_{name}']['n_total'] == 1 and d[f'acc_given_miss_{name}']['n_seeds_defined'] == 1
+    assert d[f'acc_given_hit_{name}']['n_total'] == 127 + 128 * (len(HELDOUT_SEEDS) - 1)
+
+    report = _load_script('w30_report')
+    cell = report.cond_acc(d, f'acc_given_miss_{name}', f'n_miss_{name}')
+    assert cell == '100.0% (1/1 misses)'
+    for row in runs:
+        if row['arm'] == OVERWRITE_ARM: row['diagnostics'].update({f'acc_given_miss_{name}': None, f'n_miss_{name}': 0.0})
+    d0 = summarize(runs, HELDOUT_SEEDS, ARM_ORDER)['arms'][OVERWRITE_ARM]['diagnostics']
+    assert d0[f'acc_given_miss_{name}']['mean'] is None and report.cond_acc(d0, f'acc_given_miss_{name}', f'n_miss_{name}') == 'n/a (0 misses)'
+
+def test_holm_table_omits_the_rank_local_holm_adjusted_ci_and_explains_the_unadjusted_ci():
+    report = _load_script('w30_report')
+    row = {'arm_a': 'tmt0_multiscalex3+swa+salience_kv', 'arm_b': 'tmt0_multiscalex3+swa+stride_kv', 'mean_diff': 0.4, 'ci95_low': 0.0134, 'ci95_high': 0.8585, 't_stat': 2.9,
+           'p_raw': 0.0443, 'p_holm': 0.05618, 'holm_significant': False, 'wins': 4, 'losses': 1, 'ties': 0}
+    text = '\n'.join(report.holm_table([row], 100, 'pp', '{:.2f}'))
+    assert 'Holm-Adjusted CI' not in text and 'holm_ci' not in text
+    assert '| Comparison | Mean Diff (pp) | 95% Paired CI | t | p_raw | p_holm | Sig | W/L/T |' in text
+    assert 'unadjusted' in text and 'step-down `p_holm`' in text and '0.05618' in text
+
+@pytest.mark.parametrize('flags', [['--workers', '3', '--workers', '9'], ['--workers=9'], ['--workers', '9', '--workers', '3'], ['--workers=3', '--workers=0'],
+                                   ['--workers'], ['--workers', 'x'], ['--workers='], ['--workers=2', '--workers', '5']])
+def test_cap_workers_rejects_any_out_of_range_or_invalid_occurrence(flags):
+    run = _load_script('w30_kv_overload_run')
+    with pytest.raises(SystemExit): run.cap_workers(list(flags))
+
+def test_cap_workers_accepts_valid_forms_and_defaults():
+    run = _load_script('w30_kv_overload_run')
+    assert run.cap_workers(['--seeds', '1']) == ['--seeds', '1', '--workers', str(run.MAX_WORKERS)]
+    assert run.cap_workers(['--workers', '3']) == ['--workers', '3'] and run.cap_workers(['--workers=4', '--workers', '1']) == ['--workers=4', '--workers', '1']

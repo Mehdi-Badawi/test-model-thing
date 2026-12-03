@@ -16,27 +16,39 @@ def pct(x: float) -> str: return f'{x * 100:.1f}'
 def ms(stat: dict, scale: float = 1.0, fmt: str = '{:.2f}') -> str:
     return (fmt + ' ± ' + fmt).format(stat['mean'] * scale, stat['sd'] * scale)
 
+def cond_acc(d: dict, name: str, count_name: str) -> str:
+    """Accuracy conditional on a bank hit / miss with its conditioning-set size (`correct/n`); `n/a` when no seed has such a probe."""
+
+    kind = 'misses' if 'miss' in name else 'hits'
+    entry, counts = d[name], d.get(count_name, {}).get('values')
+    if entry['mean'] is None: return f'n/a (0 {kind})'
+    if counts is None: return f"{pct(entry['mean'])}%"
+    correct = round(sum(v * n for v, n in zip(entry['values'], counts) if v is not None))
+    return f"{pct(entry['mean'])}% ({correct}/{round(sum(counts))} {kind})"
+
 def signed(x: float, fmt: str) -> str: return ('+' if x >= 0 else '−') + fmt.format(abs(x))
 
 def p_text(p: float) -> str: return '<0.00001' if p < 1e-5 else f'{p:.5f}'
 
 def short(arm: str) -> str: return arm.replace('tmt0_multiscalex3+', '')
 
+HOLM_NOTE = ('*`95% Paired CI` is the unadjusted per-comparison interval; multiplicity is controlled only by the monotone step-down `p_holm`, '
+             'so an interval may exclude 0 while `p_holm` ≥ 0.05 (no rank-local Holm-adjusted interval is reported).*')
+
 def holm_table(rows: list[dict], scale: float, unit: str, fmt: str) -> list[str]:
     out = [
-        f'| Comparison | Mean Diff ({unit}) | 95% Paired CI | Holm-Adjusted CI | t | p_raw | p_holm | Sig | W/L/T |',
-        '| --- | ---: | --- | --- | ---: | ---: | ---: | :---: | :---: |',
+        f'| Comparison | Mean Diff ({unit}) | 95% Paired CI | t | p_raw | p_holm | Sig | W/L/T |',
+        '| --- | ---: | --- | ---: | ---: | ---: | :---: | :---: |',
     ]
     for r in sorted(rows, key = lambda r: r['p_raw']):
         t = r['t_stat'] if isinstance(r['t_stat'], str) else f"{r['t_stat']:+.3f}"
         out.append(
             f"| `{short(r['arm_a'])} − {short(r['arm_b'])}` | {signed(r['mean_diff'] * scale, fmt)} "
             f"| [{signed(r['ci95_low'] * scale, fmt)}, {signed(r['ci95_high'] * scale, fmt)}] "
-            f"| [{signed(r['holm_ci_low'] * scale, fmt)}, {signed(r['holm_ci_high'] * scale, fmt)}] "
             f"| {t} | {p_text(r['p_raw'])} | {p_text(r['p_holm'])} | {'Yes' if r['holm_significant'] else 'No'} "
             f"| {r['wins']}/{r['losses']}/{r['ties']} |"
         )
-    return out
+    return [*out, '', HOLM_NOTE]
 
 def capacity_tables(criterion: dict) -> list[str]:
     cap = criterion['capacity']
@@ -114,14 +126,14 @@ def render(payload: dict, per_seed: bool) -> str:
 
     diag_arms = {arm: info['diagnostics'] for arm, info in arms.items() if info.get('diagnostics')}
     if diag_arms:
-        lines += ['#### Bank diagnostics (mean over seeds; value token / definition neighbourhood in the bank at the answer position; accuracy given hit / miss)', '',
+        lines += ['#### Bank diagnostics (mean over seeds; value token / definition neighbourhood in the bank at the answer position; accuracy given hit / miss, averaged only over seeds with ≥ 1 such probe; `correct/n` pooled over seeds)', '',
                   '| Arm | K | span | value in bank | neighbourhood in bank | acc given hit | acc given miss |', '| --- | ---: | ---: | ---: | ---: | ---: | ---: |']
         for arm, d in diag_arms.items():
             for k in KS:
                 for s in (s for s in spans if s in (48, 128)):
                     if f'bank_hit_value_K{k}_span{s}' not in d: continue
                     lines.append(f"| `{short(arm)}` | {k} | {s} | {pct(d[f'bank_hit_value_K{k}_span{s}']['mean'])}% | {pct(d[f'bank_hit_any3_K{k}_span{s}']['mean'])}% "
-                                 f"| {pct(d[f'acc_given_hit_K{k}_span{s}']['mean'])}% | {pct(d[f'acc_given_miss_K{k}_span{s}']['mean'])}% |")
+                                 f"| {cond_acc(d, f'acc_given_hit_K{k}_span{s}', f'n_hit_K{k}_span{s}')} | {cond_acc(d, f'acc_given_miss_K{k}_span{s}', f'n_miss_K{k}_span{s}')} |")
         lines += ['', '#### Overwrite diagnostics, revision cells beyond the window (mean over seeds)', '',
                   '| Arm | latest in bank | obsolete still in bank | clean overwrite (latest ∧ ¬obsolete) |', '| --- | ---: | ---: | ---: |']
         for arm, d in diag_arms.items():

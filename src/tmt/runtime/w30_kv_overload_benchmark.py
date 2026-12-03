@@ -498,7 +498,7 @@ def run_probes(model: Model, probes: Sequence[tuple[bytes, bytes, str, dict]], c
 
 def _rate(values: Sequence[bool]) -> float: return sum(values) / len(values) if values else 0.0
 
-def score_cell(result: dict[str, Any], probes: Sequence[tuple[bytes, bytes, str, dict]], *, revised: bool) -> dict[str, float]:
+def score_cell(result: dict[str, Any], probes: Sequence[tuple[bytes, bytes, str, dict]], *, revised: bool) -> dict[str, float | None]:
     pred, truth = result['pred'], result['truth']
     correct = [p == t for p, t in zip(pred, truth)]
     out = {'acc': _rate(correct)}
@@ -511,7 +511,8 @@ def score_cell(result: dict[str, Any], probes: Sequence[tuple[bytes, bytes, str,
         out['bank_hit_any3'] = _rate([a or b or c for a, b, c in zip(flags['value'], flags['key'], flags['sep'])])  # definition neighbourhood
         hit = [c for c, h in zip(correct, flags['value']) if h]
         miss = [c for c, h in zip(correct, flags['value']) if not h]
-        out['acc_given_hit'], out['acc_given_miss'] = _rate(hit), _rate(miss)
+        out['acc_given_hit'] = _rate(hit) if hit else None  # undefined (not 0.0) when the conditioning set is empty
+        out['acc_given_miss'] = _rate(miss) if miss else None
         out['n_hit'], out['n_miss'] = float(len(hit)), float(len(miss))
         if revised:
             out['new_in_bank'] = out['bank_hit_value']
@@ -546,7 +547,7 @@ def run_arm_seed(arm: str, config: Config, seed: int, datasets: dict[str, Any], 
         cell = score_cell(res, probes, revised = False)
         cells_k[(k, span)] = cell
         metrics[f'recall_K{k}_span{span}'] = cell['acc']
-        for name in ('bank_hit_value', 'bank_hit_any3', 'acc_given_hit', 'acc_given_miss'):
+        for name in ('bank_hit_value', 'bank_hit_any3', 'acc_given_hit', 'acc_given_miss', 'n_hit', 'n_miss'):
             if name in cell: diagnostics[f'{name}_K{k}_span{span}'] = cell[name]
 
     for k in KS:
@@ -639,7 +640,15 @@ def summarize(runs: list[dict[str, Any]], seeds: Sequence[int], arms: Sequence[s
             stats['metrics'][name] = {'mean': mean, 'sd': sd, 'values': vals}
         for name in ordered[0].get('diagnostics', {}):
             vals = [row['diagnostics'][name] for row in ordered]
-            stats['diagnostics'][name] = {'mean': sum(vals) / len(vals), 'values': vals}
+            defined = [v for v in vals if v is not None]  # conditional accuracies are None on seeds whose conditioning set is empty
+            entry: dict[str, Any] = {'mean': sum(defined) / len(defined) if defined else None, 'values': vals}
+            if name.startswith(('acc_given_hit_', 'acc_given_miss_')):
+                count_name = name.replace('acc_given_hit_', 'n_hit_').replace('acc_given_miss_', 'n_miss_')
+                counts = [row['diagnostics'].get(count_name) for row in ordered]
+                if all(c is not None for c in counts):
+                    entry['n_total'] = int(round(sum(counts)))  # probes in the conditioning set, summed over seeds
+                    entry['n_seeds_defined'] = len(defined)
+            stats['diagnostics'][name] = entry
         arm_summaries[arm] = stats
 
     metrics = [m for m in HOLM_METRICS if m in runs[0]['metrics']] if len(seeds) >= 2 else []

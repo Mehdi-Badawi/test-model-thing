@@ -29,13 +29,18 @@ def configure_environment() -> None:
     if src not in sys.path: sys.path.insert(0, src)
 
 def cap_workers(flags: list[str]) -> list[str]:
-    """Return `flags` with `--workers` defaulted to (and rejected above) `MAX_WORKERS`."""
+    """Return `flags` with `--workers` defaulted to `MAX_WORKERS`; every `--workers` occurrence must be an integer in `[1, MAX_WORKERS]`."""
 
-    if '--workers' not in flags: return [*flags, '--workers', str(MAX_WORKERS)]
-
-    value = int(flags[flags.index('--workers') + 1])
-    if not 1 <= value <= MAX_WORKERS: raise SystemExit(f'--workers must be in [1, {MAX_WORKERS}] on the shared Host R machine, got {value}')
-    return flags
+    found = False
+    for i, flag in enumerate(flags):
+        if flag == '--workers': raw = flags[i + 1] if i + 1 < len(flags) else ''
+        elif flag.startswith('--workers='): raw = flag.split('=', 1)[1]
+        else: continue
+        found = True
+        try: value = int(raw)
+        except ValueError: raise SystemExit(f'--workers must be an integer in [1, {MAX_WORKERS}], got {raw!r}') from None
+        if not 1 <= value <= MAX_WORKERS: raise SystemExit(f'--workers must be in [1, {MAX_WORKERS}] on the shared Host R machine, got {value}')
+    return flags if found else [*flags, '--workers', str(MAX_WORKERS)]
 
 def main(argv: list[str]) -> None:
     if len(argv) < 2 or argv[0] not in ('dev', 'held_out'): raise SystemExit(__doc__)
