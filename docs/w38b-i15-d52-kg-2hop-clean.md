@@ -146,3 +146,30 @@ Frozen blobs and the untracked run artifacts have these LF SHA-256 digests.
 | `/var/tmp/tmt-w38b-i15-d52-kg-2hop-clean/held_out.json` | `7e4dba80dc9a00db5c8b16c1b6381ae68e430459bae2e8f228f8753e15624c54` |
 | `/var/tmp/tmt-w38b-i15-d52-kg-2hop-clean/targeted-pytest.txt` | `404aa58407d63df27ffb4b5a2d67c6d6fc2f35a4efa5679c787117bd6a3519db` |
 | `/var/tmp/tmt-w38b-i15-d52-kg-2hop-clean/full-pytest.txt` | `740f98f566455e811ac18e9b1cd1d1bc443d34d5f4629ea827ffbf5960e0290f` |
+
+## Post-Audit Remediation Note 1
+
+**M1, M2, and L5.** Output preflight now enforces the 4,095-byte limit on the raw and normalized absolute output paths and the worst-case staging sibling. It scans the staging path’s prefixes with `lstat` and reports invalid filesystem encodings, including unpaired surrogates in output and pinned-lock paths, as validation errors. The API and CLI regressions cover staging overflow from a 4,095-byte output path, staging `ENAMETOOLONG`, and surrogate rejection before any lock, directory, or temporary file is created. The CLI exits with status 2. A committed causality test perturbs bytes `[104:112]` in a 112-byte sequence and checks for an exact `0.0` change in `logits[:, :104, :]` for all four arms. After linking the JSON output and removing the staging name, `publish_json` calls `fsync` on the already-open parent directory descriptor and tolerates platforms that reject directory sync. The targeted tests also exercise journal identity checks and held-out preflight.
+
+Host R WSL1 Ubuntu ran only `test/runtime/test_w38b_kg.py` using the gated venv Python with `PYTHONDONTWRITEBYTECODE=1` and `PYTHONPATH="$PWD/src"`. The result was **35 passed in 12.16s**. The held-out benchmark was not rerun. Full-suite verification (1,488+ tests) is deferred to the cross-family re-audit and will run natively on Linux VPS.
+
+**L3 (recipe scope).** The near-chance `gdn_salience_kv` scores (`0.22/0.23/0.25` for 1-hop, 2-hop, and revised recall) and the null PPR+KV versus PPR contrast apply to the undertrained 96-update recipe.
+
+**L4 (historical verification).** The `VPS-AUDIT-CLAUDE-W38B` cross-family audit ran natively on Linux VPS with 1,488 passed, 0 failed, and 0 skipped, including `test_optimizer_traces_once` and the #131 `renameat2` test. The historical Host R WSL1 run had 1,487 passed and 1 skipped. `test_optimizer_traces_once` passed on Host R, where the sole skip was #131 because `renameat2(RENAME_NOREPLACE)` returned `ENOSYS`.
+
+**L5 (journal recovery).** `publish_from_journal` validates the frozen commit’s tree and blobs. Its provenance check does not attest to the runtime bytecode of analysis functions outside that freeze. The `os.path.lexists(JOURNAL)` pre-check in `run_held_out` is advisory. Exclusive creation with `O_EXCL` provides the actual mutual-exclusion guard.
+
+**L6 (report provenance).** The Markdown prose in lines 1–148 was hand-edited over the numeric output of `scripts/run_w38b_report.py`. The report script prints the trained dev means directly from `dev.json` without publication-style schema validation. Those lines reference untracked Host R JSON and text artifacts under `/var/tmp/tmt-w38b-i15-d52-kg-2hop-clean/`.
+
+The LF SHA-256 of lines 1–148 is `6fd25e8067c7e41c525a30213268303ba3b646cd3ba1741c1797d72a454cd96f`. The table below records the LF SHA-256 digests of the current copies of the eight registered freeze files. The original freeze digests remain in the table above.
+
+| File | LF SHA-256 |
+| --- | --- |
+| `docs/w38b-i15-d52-kg-2hop-clean-prereg.md` | `e255574d660b7c2e1655265292b3b3bc8403afa2c5e6e8524e7f16979b17420f` |
+| `scripts/run_w38b_kg.py` | `30156895b0847fdfe10ec458428b314646fda82aaaf5dae1d14de1960c9e52f6` |
+| `scripts/run_w38b_report.py` | `8b965a7b8bb0747925cc1731783696282ba6c7d30649e757154960fac3249f2d` |
+| `src/tmt/model/w38b_kg_ppr.py` | `b0627cff85e5c7e6feb32165726da74f4f2185b02558b0a75e9bd04a8bb6d710` |
+| `src/tmt/runtime/w38b_kg_benchmark.py` | `3d0d8f53b687d988634e96f99f87a093a4a6c2a50b533b044ddde6ae4ddb18eb` |
+| `src/tmt/runtime/w38b_kg_publication.py` | `f09be3de99407ff5aaaaa96c458d93363c0a600faafece6abe48ac78a6bf3a8a` |
+| `src/tmt/runtime/w38b_kg_task.py` | `96652511495d62176de1996155fd20d9af6d48e2522319f1e469e98bda5e728c` |
+| `test/runtime/test_w38b_kg.py` | `339c27124d42b4a72d209df3a4146dd5f149263dd05ca3925e8602ce9f785198` |

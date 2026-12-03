@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import secrets
 import stat
+import sys
 
 from tmt.util.validation import ValidationError
 
@@ -15,21 +16,41 @@ LOCK = ROOT / 'held_out_w38b.lock'
 JOURNAL = ROOT / 'held_out.rows.jsonl'
 DEV = ROOT / 'dev.json'
 _PATH_TYPE = type(ROOT)
+_PATH_MAX = 4095
+_STAGING_BYTES = 8
 
 
-def _checked_path(value):
+def _staging_name(suffix):
+    return f'.w38b-{suffix}.tmp'
+
+
+def _checked_path(value, *, check_staging=False):
     if type(value) is not str and type(value) is not _PATH_TYPE:
         raise ValidationError('path must be a plain string or Path')
     raw = os.fspath(value)
     if not raw.startswith('/') or raw.startswith('//') or raw.split('/')[-1] in ('', '.'):
         raise ValidationError('expected an absolute path with a nonempty basename')
+    path = Path(raw)
     parts = [part for part in raw.split('/') if part]
+    staging = path.with_name(_staging_name('0' * (2 * _STAGING_BYTES))) if check_staging else None
+    encoding = sys.getfilesystemencoding()
     try:
-        invalid = '..' in parts or any('\0' in part or len(os.fsencode(part)) > 255 for part in parts)
+        if any(len(candidate.encode(encoding)) > _PATH_MAX for candidate in (raw, str(path))):
+            raise ValidationError(f'path exceeds the {_PATH_MAX}-byte limit')
+        if staging is not None and len(str(staging).encode(encoding)) > _PATH_MAX:
+            raise ValidationError(f'staging path exceeds the {_PATH_MAX}-byte limit')
+        invalid = '..' in parts or any('\0' in part or len(part.encode(encoding)) > 255 for part in parts)
     except UnicodeError as exc:
         raise ValidationError('invalid raw path encoding') from exc
     if invalid:
         raise ValidationError('invalid raw path component')
+    info = _scan_prefixes(parts)
+    if staging is not None:
+        _scan_prefixes(staging.parts[1:])
+    return path, raw, info
+
+
+def _scan_prefixes(parts):
     prefix = ''
     for i, part in enumerate(parts):
         prefix += '/' + part
@@ -44,7 +65,7 @@ def _checked_path(value):
             raise ValidationError(f'symlink component {prefix}')
         if i < len(parts) - 1 and not stat.S_ISDIR(info.st_mode):
             raise ValidationError(f'non-directory path component {prefix}')
-    return Path(raw), raw, info
+    return info
 
 
 def resolve_pinned_lock(value):
@@ -61,7 +82,7 @@ def _overlap(a, b):
 
 
 def reject_unsafe_out_path(value, *, reserved=None):
-    path, _, info = _checked_path(value)
+    path, _, info = _checked_path(value, check_staging=True)
     blocked = (LOCK, JOURNAL, DEV) if reserved is None else (*reserved, LOCK, JOURNAL, DEV)
     if ROOT not in path.parents or any(_overlap(path, item) for item in blocked):
         raise ValidationError('output must lie under the artifact root and outside reserved paths')
@@ -118,7 +139,7 @@ def exclusive_file(path):
 def publish_json(path, payload):
     data = encode_json(payload)
     with directory_fd(path.parent, create=True) as parent:
-        temp = f'.w38b-{secrets.token_hex(8)}.tmp'
+        temp = _staging_name(secrets.token_hex(_STAGING_BYTES))
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
         fd = os.open(temp, flags, 0o600, dir_fd=parent)
         try:
@@ -129,6 +150,11 @@ def publish_json(path, payload):
             os.link(temp, path.name, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
         finally:
             os.unlink(temp, dir_fd=parent)
+        try:
+            os.fsync(parent)
+        except OSError:
+            # Some platforms do not support syncing directory descriptors.
+            pass
 
 
 def _no_duplicates(fields):

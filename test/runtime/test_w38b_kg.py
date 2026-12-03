@@ -1,15 +1,17 @@
 from copy import deepcopy
 import errno
 import importlib.util
+import json
 import math
 import os
 from pathlib import Path
+import stat
 
 import mlx.core as mx
 import pytest
 
 from tmt.model.w38b_kg_ppr import ARMS, PARAM_COUNTS, validate_parameter_match
-from tmt.runtime import w38b_kg_publication as publication
+from tmt.runtime import w38b_kg_benchmark as benchmark, w38b_kg_publication as publication
 from tmt.runtime.w38b_kg_benchmark import FROZEN_FILES, analysis, dev_controls, validate_journal
 from tmt.runtime.w38b_kg_task import CELLS, DEV_SEEDS, HELDOUT_SEEDS, OOD_BYTES, PROBES, cell_probes, models
 from tmt.util.validation import ValidationError
@@ -50,6 +52,16 @@ def test_final_only_and_full_forward_match_and_are_causal():
         full = net(tokens, final_only=False)
         final = net(tokens[:, :-1], final_only=True)
         assert mx.allclose(full[:, -2:-1], final, atol=5e-6).item()
+
+
+def test_future_bytes_do_not_change_earlier_logits_at_long_lag():
+    nets, _ = models(11)
+    tokens = mx.arange(112, dtype=mx.int32)[None, :]
+    perturbed = mx.concatenate((tokens[:, :104], mx.arange(248, 256, dtype=mx.int32)[None, :]), axis=1)
+    for arm, net in zip(ARMS, nets, strict=True):
+        original = net(tokens, final_only=False)
+        changed = net(perturbed, final_only=False)
+        assert mx.max(mx.abs(original[:, :104, :] - changed[:, :104, :])).item() == 0.0, arm
 
 
 def test_plain_sequence_and_parameter_spread():
@@ -126,6 +138,27 @@ def test_symlink_guards_and_exclusive_publication(paths):
     assert not list(paths.glob('.w38b-*'))
 
 
+@pytest.mark.parametrize('unsupported', (False, True), ids=('directory-sync', 'unsupported'))
+def test_publish_syncs_directory_after_link(paths, monkeypatch, unsupported):
+    dest = publication.reject_unsafe_out_path(paths / 'nested' / 'out')
+    fsync = os.fsync
+    directory_syncs = []
+
+    def sync(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            assert dest.read_bytes() == b'{"value":1}\n'
+            assert os.path.samestat(os.fstat(fd), dest.parent.stat())
+            assert not list(dest.parent.glob('.w38b-*'))
+            directory_syncs.append(fd)
+            if unsupported:
+                raise OSError(errno.EINVAL, os.strerror(errno.EINVAL))
+        fsync(fd)
+
+    monkeypatch.setattr(os, 'fsync', sync)
+    publication.publish_json(dest, {'value': 1})
+    assert len(directory_syncs) == 1
+
+
 @pytest.fixture
 def cli_main():
     script = Path(__file__).resolve().parents[2] / 'scripts/run_w38b_kg.py'
@@ -141,6 +174,52 @@ def test_cli_rejects_overlap_before_freeze_or_creation(paths, cli_main, capsys):
                   '--out', str(publication.LOCK)])
     assert exc.value.code == 2
     assert 'outside reserved paths' in capsys.readouterr().err
+    assert not paths.exists()
+
+
+@pytest.mark.parametrize('case', ('raw-overflow', 'sibling-overflow', 'sibling-lstat', 'out-surrogate', 'lock-surrogate'))
+def test_invalid_paths_fail_before_held_out_side_effects(paths, cli_main, capsys, monkeypatch, forbid_call, case):
+    lock, out = publication.LOCK, paths / 'nested' / 'out'
+    monkeypatch.setattr(benchmark, 'frozen_identity', forbid_call)
+    monkeypatch.setattr(benchmark, 'exclusive_file', forbid_call)
+    if case == 'raw-overflow':
+        out = f'{paths}/' + './' * 2048 + 'out'
+        message = 'path exceeds the 4095-byte limit'
+    elif case == 'sibling-overflow':
+        parent = paths / ('é' * 100)
+        while len(os.fsencode(parent)) < 4093 - 256:
+            parent /= 'x' * 200
+        parent /= 'x' * (4093 - len(os.fsencode(parent)) - 1)
+        out = parent / 'o'
+        assert len(os.fsencode(out)) == 4095
+        message = 'staging path exceeds the 4095-byte limit'
+    elif case == 'sibling-lstat':
+        staging = str(out.with_name('.w38b-' + '0' * 16 + '.tmp'))
+        lstat = os.lstat
+
+        def fail_on_staging(path, *args, **kwargs):
+            if path == staging:
+                raise OSError(errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG))
+            return lstat(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, 'lstat', fail_on_staging)
+        message = 'unusable path component'
+    else:
+        bad = paths / '\ud800'
+        if case == 'lock-surrogate':
+            lock = bad
+        else:
+            out = bad
+        message = 'invalid raw path encoding'
+
+    freeze = '0' * 40
+    with pytest.raises(ValidationError, match=message):
+        benchmark.run_held_out(lock, out, freeze)
+    assert not paths.exists()
+    with pytest.raises(SystemExit) as exc:
+        cli_main(['--mode', 'held_out', '--freeze', freeze, '--pinned-lock', str(lock), '--out', str(out)])
+    assert exc.value.code == 2
+    assert message in capsys.readouterr().err
     assert not paths.exists()
 
 
@@ -164,6 +243,30 @@ def synthetic_journal():
                  ood=dict(nll=OOD_BYTES * math.log(2), bytes=OOD_BYTES, bpb=1.0))
             for seed in HELDOUT_SEEDS for arm, count in zip(ARMS, PARAM_COUNTS, strict=True)]
     return [header, *rows]
+
+
+def test_publish_from_journal_checks_freeze_identity_before_writing(paths, monkeypatch, synthetic_journal):
+    paths.mkdir()
+    source, dest = paths / 'source.jsonl', paths / 'nested' / 'out'
+    source.write_bytes(b''.join(publication.encode_json(record) for record in synthetic_journal))
+    identity = synthetic_journal[0]['freeze']
+    frozen = deepcopy(identity)
+    frozen['lf_sha256'][FROZEN_FILES[0]] = 'c' * 64
+
+    def frozen_identity(commit, *, running=False):
+        assert commit == identity['commit']
+        assert not running
+        return frozen
+
+    monkeypatch.setattr(benchmark, 'frozen_identity', frozen_identity)
+    with pytest.raises(ValidationError, match='freeze provenance differs from Git'):
+        benchmark.publish_from_journal(source, dest)
+    assert list(paths.iterdir()) == [source]
+
+    frozen['lf_sha256'] = identity['lf_sha256']
+    benchmark.publish_from_journal(source, dest)
+    assert json.loads(dest.read_bytes())['freeze'] == identity
+    assert not publication.LOCK.exists()
 
 
 @pytest.mark.parametrize('defect', ('duplicate', 'ratio', 'ood', 'unknown', 'seed', 'nan', 'params'))
