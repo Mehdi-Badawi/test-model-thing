@@ -271,3 +271,58 @@ def test_mini_end_to_end_smoke_and_exact_holm_family_sizes():
     md = mod.format_report_markdown(payload)
     assert '95% Paired CI' in md
     assert 'Family A' in md and 'Family B' in md and 'Family C' in md
+
+
+def _load_cli():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        'run_w31_early_kv_pipeline_cli',
+        Path(__file__).resolve().parents[2] / 'scripts' / 'run_w31_early_kv_pipeline.py',
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_cli_heldout_rejects_noncanonical_lock_override(tmp_path: Path, capsys, monkeypatch):
+    cli = _load_cli()
+    assert cli.resolve_heldout_lock(None) == cli.CANONICAL_HELDOUT_LOCK
+    assert cli.resolve_heldout_lock(cli.CANONICAL_HELDOUT_LOCK) == cli.CANONICAL_HELDOUT_LOCK
+
+    custom = tmp_path / 'custom.lock'
+    with pytest.raises(validation.ValidationError):
+        cli.resolve_heldout_lock(custom)
+    with pytest.raises(validation.ValidationError):
+        cli.resolve_heldout_lock(Path('custom.lock'))
+
+    # Fail closed: run_benchmark must never be reached and no lock/output may be created.
+    def _boom(**_kwargs):
+        raise AssertionError('run_benchmark must not run with a non-canonical --lock')
+
+    monkeypatch.setattr(cli, 'run_benchmark', _boom)
+    out = tmp_path / 'held_out.json'
+    rc = cli.main(['held_out', str(out), '--lock', str(custom)])
+    assert rc == 2
+    assert 'canonical' in capsys.readouterr().err
+    assert not custom.exists() and not out.exists()
+
+
+def test_cli_atomic_json_publish_leaves_no_partial_or_temp_file(tmp_path: Path):
+    cli = _load_cli()
+    out = tmp_path / 'nested' / 'held_out.json'
+    cli.write_json_atomic_excl(out, {'ok': True})
+    assert json.loads(out.read_text(encoding = 'utf-8')) == {'ok': True}
+    assert [p.name for p in out.parent.iterdir()] == ['held_out.json']
+
+    with pytest.raises(validation.ValidationError):
+        cli.write_json_atomic_excl(out, {'ok': False})
+    assert json.loads(out.read_text(encoding = 'utf-8')) == {'ok': True}
+    assert [p.name for p in out.parent.iterdir()] == ['held_out.json']
+
+    # A serialization failure must not leave a partial final file or a stray temp file.
+    bad = tmp_path / 'bad.json'
+    with pytest.raises(TypeError):
+        cli.write_json_atomic_excl(bad, {'x': object()})
+    assert not bad.exists()
+    assert not [p for p in tmp_path.iterdir() if p.name.endswith('.tmp')]

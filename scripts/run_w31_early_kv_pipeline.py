@@ -6,11 +6,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sys
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import tmt.util.validation as validation
 from tmt.runtime.w31_early_kv_pipeline import (
     BACKBONE_EARLY_KV,
     DEFAULT_HELDOUT_LOCK,
@@ -30,6 +32,52 @@ FREEZE_FILES: tuple[str, ...] = (
     'test/runtime/test_w31_early_kv_pipeline.py',
     'docs/w31-d51-d52-early-stage-kv-pipeline-prereg.md',
 )
+
+
+CANONICAL_HELDOUT_LOCK: Path = (REPO_ROOT / DEFAULT_HELDOUT_LOCK).resolve()
+
+
+def resolve_heldout_lock(lock_arg: Path | None) -> Path:
+    """Pin `held_out` to the canonical single-attempt lock; reject any other `--lock` override."""
+
+    if lock_arg is None:
+        return CANONICAL_HELDOUT_LOCK
+    candidate = Path(lock_arg).expanduser()
+    if not candidate.is_absolute():
+        candidate = Path.cwd() / candidate
+    if candidate.resolve() != CANONICAL_HELDOUT_LOCK:
+        raise validation.ValidationError(
+            f'held_out requires the canonical lock {CANONICAL_HELDOUT_LOCK}; '
+            f'custom --lock {lock_arg} would bypass single-attempt exclusivity'
+        )
+    return CANONICAL_HELDOUT_LOCK
+
+
+def write_json_atomic_excl(out_path: Path, payload: dict[str, Any]) -> Path:
+    """Stage JSON in a temp file, then publish with an atomic no-overwrite `os.link`.
+
+    The final path either does not exist or holds the complete JSON; never a partial file.
+    """
+
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents = True, exist_ok = True)
+    tmp_path = out_path.with_name(f'.{out_path.name}.{os.getpid()}.tmp')
+    fd = os.open(str(tmp_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+    try:
+        with os.fdopen(fd, 'w', encoding = 'utf-8') as handle:
+            json.dump(payload, handle, indent = 2)
+            handle.write('\n')
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.link(tmp_path, out_path)
+        except FileExistsError as exc:
+            raise validation.ValidationError(
+                f'refusing to overwrite existing output file at {out_path}'
+            ) from exc
+    finally:
+        tmp_path.unlink(missing_ok = True)
+    return out_path
 
 
 def lf_sha256(path: Path) -> str:
@@ -257,7 +305,12 @@ def main(argv: list[str] | None = None) -> int:
     p_ho = sub.add_parser('held_out', help = 'Run single O_EXCL-locked held-out on frozen HELDOUT_SEEDS')
     p_ho.add_argument('out', type = Path)
     p_ho.add_argument('--workers', type = int, default = 3)
-    p_ho.add_argument('--lock', type = Path, default = DEFAULT_HELDOUT_LOCK)
+    p_ho.add_argument(
+        '--lock',
+        type = Path,
+        default = None,
+        help = 'Optional; must resolve to the canonical held-out lock (custom paths are rejected)',
+    )
 
     p_rep = sub.add_parser('report', help = 'Format Markdown tables from a saved JSON payload')
     p_rep.add_argument('json_path', type = Path)
@@ -282,16 +335,25 @@ def main(argv: list[str] | None = None) -> int:
         print('\n' + format_report_markdown(payload))
         return 0
     if args.cmd == 'held_out':
+        try:
+            lock_path = resolve_heldout_lock(args.lock)
+        except validation.ValidationError as exc:
+            print(f'error: {exc}', file = sys.stderr)
+            return 2
+        if args.out.exists():
+            print(f'error: refusing to run held_out: output file already exists at {args.out}', file = sys.stderr)
+            return 2
         payload = run_benchmark(
             mode = 'held_out',
             seeds = HELDOUT_SEEDS,
             hp = W31Hyperparams(),
             cell_pairs = FOCUSED_CELL_PAIRS,
             workers = args.workers,
-            lock_path = args.lock,
-            out_path = args.out,
+            lock_path = lock_path,
+            out_path = None,
             verbose = True,
         )
+        write_json_atomic_excl(args.out, payload)
         print('\n' + format_report_markdown(payload))
         return 0
     if args.cmd == 'report':

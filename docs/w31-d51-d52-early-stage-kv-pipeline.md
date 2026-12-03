@@ -219,3 +219,64 @@ nice -n 10 /root/tmt-venv-cpu/bin/python scripts/run_w31_early_kv_pipeline.py he
 | `runs/held_out_w31_d51_d52_early_kv_pipeline.lock` *(gitignored)* | `69ed8e0ecaecdb68fd1cdf341984d8ba72c7e356efe527a7685f955c88efda91` |
 | `runs/dev_w31_early_kv_pipeline.json` *(gitignored)* | `c7dbba4b48056df61c0027f11ed3b2526d82bf04c391c6e10536950dbc3bdb26` |
 | `runs/dev_sweep_w31_h0_fwd.json` *(gitignored)* | `282dd47a9a424a355b91b140f9b38ed5d238b11ccc3f76a914c9d2e3c5732579` |
+
+## Post-Audit Remediation Note (`VPS-AUDIT-CODEX-W31-D51-D52-EARLY-KV`: `0 Crit / 2 High / 3 Med / 3 Low`)
+
+Everything above this heading is unchanged. This note only adds disclosures and tightens the CLI. **No held-out number, table row, seed, hyperparameter, or analysis was re-run or altered.** `src/tmt/runtime/w31_early_kv_pipeline.py` and `docs/w31-d51-d52-early-stage-kv-pipeline-prereg.md` have a **`0` byte** diff against freeze `f870fe932cf820ee2cff566034b867da25e2352c`. The held-out run is not repeated: the single-attempt lock is spent.
+
+**Integrity record (LF-normalized SHA-256):**
+
+| File | SHA-256 |
+| --- | --- |
+| `docs/w31-d51-d52-early-stage-kv-pipeline.md` *(before this note, `4fc2db84`)* | `e065aa88718c28aed7679ad8ff66c251c689c10d833e0b0d3cffe2d99ea1d578` |
+| `scripts/run_w31_early_kv_pipeline.py` *(updated)* | `42894c74b735922fab4da2a02fb3ef7cf91d0d7037a6034d6d7450b45689bcdb` |
+| `test/runtime/test_w31_early_kv_pipeline.py` *(updated)* | `d2f61d73ae2898f5344ac3c3a59ece10b8aa11554fe80e6973420bd15c1a47d3` |
+
+The `Frozen Artifacts` digests above for the script and test describe the freeze; the two rows here supersede them for the current tree. The `src/` and prereg digests there are still correct.
+
+### H2 — Held-out lock override and non-atomic output (`scripts/run_w31_early_kv_pipeline.py`)
+
+* **Before:** `held_out --lock <any path>` was accepted, so a caller could point at a fresh lock file and re-run the identical `HELDOUT_SEEDS` cohort, bypassing single-attempt exclusivity.
+* **Now:** `held_out` pins the lock to the canonical `runs/held_out_w31_d51_d52_early_kv_pipeline.lock` (resolved against the repo root, so it is independent of the working directory). Any `--lock` that does not resolve to that path exits with code `2` before the benchmark, the lock, or the output is touched.
+* **Tests:** `test_cli_heldout_rejects_noncanonical_lock_override` covers absolute and relative custom paths, the exit code, and that no lock or output file is created and `run_benchmark` is never reached.
+
+### L1 — Partial JSON on held-out output
+
+`write_json_excl` in `src/` (unchanged, by constraint) opens the final path with `O_EXCL` and then streams JSON into it, so a crash mid-write could leave a partial file. The CLI no longer relies on it: it calls `run_benchmark(..., out_path = None)` and publishes via `write_json_atomic_excl`. That function writes a temp file in the same directory, `fsync`s it, and publishes with an atomic no-overwrite `os.link`, so the final path is either absent or complete, and an existing output is never overwritten. `test_cli_atomic_json_publish_leaves_no_partial_or_temp_file` covers success, refusal to overwrite, and a serialization failure leaving neither a final nor a temp file. **Scope:** this guard is script-level only. Calling `tmt.runtime.w31_early_kv_pipeline.run_benchmark(mode = 'held_out', out_path = ...)` directly still uses the non-staged `src/` writer, and the lock itself is still only `O_EXCL` (a deleted lock file re-opens the attempt).
+
+### H1 — Dev calibration cross-platform drift
+
+* **Host R (WSL1 `Ubuntu`, this remediation):** `dev` and `dev_sweep` on `DEV_SEEDS = (11, 22, 33)`, written to `/var/tmp/` (nothing under `runs/` and nothing tracked). **All 10 rows of the dev calibration table and all 5 rows of the Stage-0 forwarding sweep reproduce the preregistered tables exactly** (compared on every column except process-dependent `Peak RSS` and `train tok/s`). `early_stage_kv::local_ce_k4_1124_tau1` = `63.02%` and `periodic_fb_k4_1124_tau1` = `60.76%` beyond-window, so the frozen `rear_residual`, `alpha = 0.5` choice is reproduced (`64.93%`). On the same host the preregistered numbers are self-deterministic.
+* **VPS Linux x86_64, MLX `0.32.5` (audit observation, not re-run here):** the same dev procedure gave `68.75%` (`local_ce`) and `69.27%` (`periodic_fb`). That reverses the Host R ordering of those two cells, by about `+5.7 pp` and `+8.5 pp`. Host R and VPS therefore disagree on the dev numbers even though each is internally reproducible. `rear_residual`, `alpha = 0.5` still ranked `#1` on both platforms.
+* **Interpretation:** dev calibration is platform-sensitive. With three seeds and per-seed beyond-window recall ranging from about `25%` to `98%`, small floating-point differences can move a seed between basins. The dev-set ordering of `local_ce` vs `periodic_fb` is not portable. The held-out run was executed on Host R only (`wall = 359.5 s`) and has not been cross-platform replicated; its numbers should be read as Host R MLX results.
+
+### M1 — Mixed-schedule bubble definition
+
+The `9.4% / 10.9%` effective bubble (`0.89x / 0.73x`) for `periodic_fb_k4_1124_tau1` weights the decoupled critical-path ratio and the flush idle ratio separately. Applying the inherited critical-path definition to the mixed schedule gives **`11.1% / 27.3%`** (`c = 0 / 4`). Treat `9.4% / 10.9%` as a weighted-mix figure, and `11.1% / 27.3%` as the number comparable to earlier waves. The qualitative conclusion (periodic feedback adds bubble and is slower than pure decoupling) is unchanged and, under this definition, stronger.
+
+### M2 — Memory aggregation
+
+* `452.2 / 482.4 KB` (`sync_step_mem_peak_bytes`, `rear_salience_kv` / `tmt0x7+swa`) is the **mean over seeds of per-seed analytic ceilings**, not a single measured allocation. The seed maximum is `455.6 / 486.0 KB`, and the sync-step maximum is `443.0 / 472.5 KB`.
+* `Peak RSS` (`ru_maxrss`) is a process-lifetime high-water mark. Reused `spawn` pool workers carry the peak of earlier cells into later ones, so per-cell `Peak RSS` values are upper bounds and are not independent across cells. The `163.6–183.2 MB` range is therefore not a per-cell footprint comparison.
+
+### M3 — Strength of conclusions and multiplicity sensitivity
+
+* **Tested contrast:** `early_stage_kv::local_ce` vs `rear_salience_kv::local_ce` beyond-window, `+54.17 pp`, `p_holm = 0.03571`. This is the supported result: one pre-registered Holm-significant contrast at `n = 5` seeds, with very large inter-seed variance (`82.50 ± 23.86%`).
+* **Not established:** `early_local` vs `early_e2e` (`p_holm = 0.37092`) and `periodic` vs `local` (`p_holm = 0.29718`) are not significant. So "exceeds `e2e_k1`" and "periodic feedback hurts `early_stage_kv`" are directional observations, not tested findings. The Stage-0 gradient-path account, the "Stage-0 placement is the primary mechanism" claim from the `h0_fwd` ablation, and the equivalence of `h0_fwd` and `local_ce` (`p_holm = 0.95324` is absence of evidence, not equivalence) remain **hypotheses**. No ablation here isolates the mechanism.
+* **Multiplicity sensitivity:** significance depends on how the metrics are corrected. With Holm applied **per metric** within each family (`m = 5 / 6 / 6`), `12` contrasts are significant. With Holm applied **pooled across the five metrics** (`m = 25 / 30 / 30`), **`0`** are significant. The per-metric correction is the pre-registered one and every headline above uses it, but the `+54.17 pp` effect does not survive the stricter pooled correction.
+* **Reading:** the evidence supports "large, seed-heterogeneous recall improvement for Stage-0 KV placement over the rear placement at `n = 5`", not a decisive or mechanistic claim. The verdict wording above ("Decisive", "shatters", "proving") should be read with this qualification.
+
+### L2 — Parameter parity scope
+
+The `1.10%` spread is the backbone parameter spread. Including the training-only `LocalCEHead` parameters, the totals are `52,697` and `53,940` across the compared local-CE configurations, a **`2.36%`** spread. Those heads are discarded at inference, but they are trained, so training-compute parity is looser than the `<= 2.00%` target stated for the backbone.
+
+### L3 — Seed-freshness check cutoff
+
+The preregistered freshness check (`git log --all --oneline -G '...'` over `33201/33212/33223/33234/33245`) was made against history up to the historical cutoff `f870fe93~1`, so it excludes the freeze commit and everything after it, including this remediation. Seeds are only known fresh as of that cutoff.
+
+### Verification
+
+* Held-out table rows, seeds, and analysis: **`0`** altered. `git diff f870fe93 -- src/tmt/runtime/w31_early_kv_pipeline.py docs/w31-d51-d52-early-stage-kv-pipeline-prereg.md` is **`0` bytes**.
+* Dev reproduction on Host R: 10/10 calibration rows and 5/5 sweep rows identical to the prereg tables. Outputs are in `/var/tmp/w31-hostR/` (not tracked).
+* No tracked `runs/` files and no `.local` author emails (checked at commit time). The commit was made by `Mehdi-Badawi`'s noreply address.
+* Pytest results are in the commit message and the PR/hand-off report.
