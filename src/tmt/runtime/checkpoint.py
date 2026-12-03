@@ -19,6 +19,13 @@ if TYPE_CHECKING:
     import tmt.model.blocks as blocks
     import tmt.model.tokenizers as tokenizers
 
+def __getattr__(name: str) -> Any:
+    # Keep the model module available without loading MLX in a sweep coordinator.
+    if name == 'model':
+        from tmt.model import model
+        return model
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
+
 # seed
 
 @contextmanager

@@ -2,11 +2,20 @@
 
 This is the contributor guide to the `mehdi/research-showcase` branch. It is written for Jack (`jrz97619761`) and everyone in the TMT community who wants to check these results, reproduce them, reuse a piece of the code, or tell me where I got something wrong.
 
-The branch is one runnable tree that combines 35 audited topics, including four additions from PRs #127–#130. Each topic is available on a `feat/*` branch on the fork. [Standalone branch directory](#standalone-branch-directory)
+The branch is one runnable tree that combines 39 audited topics, including four additions from PRs #131–#134. Each topic is available on a `feat/*` branch on the fork. [Standalone branch directory](#standalone-branch-directory)
 
 **Scale and scope.** Most experiments use small models, byte-level or small BPE vocabularies, synthetic recall tasks and small prose samples, and run on CPU. The depth experiments extend to eight layers. The results describe behavior on these tasks and at these scales.
 
-## Latest Wave 30–32b results
+## Results from #131–#134
+
+- **#131 · Hybrid SWA active unlearning (R12).** All four confirmatory contrasts had Holm-adjusted `p = 1`. The hybrid left the `5x` repeated-stale lag unresolved, and unchanged-recall non-inferiority was inconclusive (`−2.97 pp`, 95% CI `[−17.17, +11.23]` against a `−2 pp` margin). Both backbones recorded zero wrong or stale pooled writes under R12 and R12b, with a peak preservation sidecar of `885 B`. [Wave 29 report](w29-r12-hybrid-swa-active-unlearning.md)
+- **#132 · Non-adjacent layout generalization (D#52).** At code load `0.40` on the two non-adjacent layouts, the context arm improved K16 and revised retention by `28.5–35.1 pp` and four-choice recall by `21.1–23.8 pp` over the carried arm (all Holm-adjusted `p < 0.001`). Conditional recall was `98.2–99.4%` on retained probes. With lexical overlap, the context writer admitted `39.80%` of eligible code bytes, exceeding the `1%` target. [Wave 33 layout report](w33-d52-nonadjacent-layout-generalization.md)
+- **#133 · Byzantine pipeline activation verification (D#51 × D#47).** Full stage re-execution detected every malicious transfer and recovered clean BPB and recall in the four tested cells. Commitments detected post-commit equivocation and accepted attacks that committed to the corrupt payload. Spot checks at probabilities `0.10 / 0.25 / 0.50` detected `9.2% / 25.5% / 50.9%` of binding-consistent attacks. Clean recall was near four-choice chance, and zero recall contrasts survived Holm correction. [Wave 33 activation report](w33-d51-d47-pipeline-activation-byzantine.md)
+- **#134 · Multi-scale conditional KV (D#52).** The multi-scale arm reached K16 retention of `100.00% / 100.00% / 99.61%` on the adjacent, multi-byte and lexical-overlap layouts at code load `0.40`. Code-write rates were `0.00% / 0.00% / 2.09%`, so lexical overlap missed the `1%` cap. On both broken layouts, retention and four-choice recall improved over the context arm while conditional accuracy on retained K16 and revised probes fell. [Wave 34 report](w34-d52-multiscale-conditional-kv.md)
+
+The showcase excludes W31 early-stage KV, W32 early-KV BPB scaling, W33 early-KV bimodal stability, and the Wave 27 deterministic-integer Byzantine study at `df71df51`.
+
+## Wave 30–32b results
 
 - **#122 · Rear SalienceKV in a decoupled pipeline (D#51 × D#52).** End-to-end training (`e2e_k1`) gained `14.27 pp` of beyond-window recall over dense SWA (`p_holm = 0.00676` per metric, about `0.0338` with pooled metrics). The prose BPB difference was `−0.0003` (95% paired CI `[−0.2119, +0.2114]`), leaving equivalence uncertain. The matched `K = 2` and `K = 4` stop-gradient comparisons showed no significant recall advantage. The rear SalienceKV arm fell to near chance, and boundary alignment did not restore its end-to-end recall. Pipeline bubble estimates come from a simulator. [Wave 30 report](w30-d51-d52-salience-kv-pipeline-recall.md)
 - **#123 · High-power partial-vocabulary tying (D#41).** At `n = 8`, prefix-only and gradient-decoupled tying improved BPE hybrid live recall by `42.77 pp` and `30.37 pp` over plain tying (`p_holm = 0.00189` for each). Three of four gates passed. The joint gate failed because the gradient arm's mean `byte:tmt0` prose BPB rose by `0.049` (95% paired CI `[-0.099, +0.196]`). [Wave 31 report](w31-d41-partial-vocab-high-power.md)
@@ -290,6 +299,10 @@ Every link below was checked against the fork's branch list. The W26B consolidat
 | #128 · W32 D#52 deterministic reader alignment | [`feat/w32-d52-unsupervised-reader-alignment`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w32-d52-unsupervised-reader-alignment) | yes |
 | #129 · W30 I#48 × D#52 SalienceKV continual learning | [`feat/w30-i48-d52-salience-kv-cl-consolidation`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w30-i48-d52-salience-kv-cl-consolidation) | yes |
 | #130 · W32b D#52 retention and learned reader | [`feat/w32b-d52-unsupervised-retention-neural`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w32b-d52-unsupervised-retention-neural) | yes |
+| #131 · W29 R12 hybrid SWA active unlearning | [`feat/w29-r12-hybrid-swa-unlearning-v2`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w29-r12-hybrid-swa-unlearning-v2) · `6ce74c0` | yes |
+| #132 · W33 D#52 non-adjacent layout generalization | [`feat/w33-d52-nonadjacent-layout-generalization`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w33-d52-nonadjacent-layout-generalization) · `e1465d2` | yes |
+| #133 · W33 D#51 × D#47 pipeline activation verification | [`feat/w33-d51-d47-pipeline-activation-byzantine`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w33-d51-d47-pipeline-activation-byzantine) · `e445bf6` | yes |
+| #134 · W34 D#52 multi-scale conditional KV | [`feat/w34-d52-multiscale-conditional-kv`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w34-d52-multiscale-conditional-kv) · `87e984b` | yes |
 | D#41 vectorized MoE for traces | [`feat/mlx-moe-traces-coherence-v2`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/mlx-moe-traces-coherence-v2) | no (standalone) |
 | Sleep consolidation v2 | [`feat/sleep-consolidation-v2`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/sleep-consolidation-v2) | no (standalone) |
 | Titans episodic meta-learning | [`feat/titans-episodic-meta`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/titans-episodic-meta) | no (standalone) |

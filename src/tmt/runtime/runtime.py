@@ -19,6 +19,16 @@ if TYPE_CHECKING:
     import tmt.model.blocks as blocks
     import tmt.model.tokenizers as tokenizers
 
+def __getattr__(name: str) -> Any:
+    # These modules load MLX, so defer access until model work is needed.
+    if name == 'model':
+        from tmt.model import model
+        return model
+    if name == 'benchmark':
+        from tmt.runtime import benchmark
+        return benchmark
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
+
 # util
 
 def sample(model: model.Model, prompt: str, steps: int, seed: int):

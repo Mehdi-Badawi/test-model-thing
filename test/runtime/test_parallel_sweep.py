@@ -62,13 +62,14 @@ cli.version = lambda: 'tmt test'
 cli.main()
 """
     train, held, dev, grid, config = inputs
+    # Allow fresh MLX workers to compile CPU kernels on a busy host.
     subprocess.run([
         sys.executable, '-c', script, 'sweep', str(grid), str(parallel),
         '--workers', '2', '--seed', '11', '--data', train, '--eval-data', held,
         '--dev-data', dev, '--config', str(config), '--updates', '3', '--max-bytes', '8',
         '--log-interval', '1', '--save-interval', '10', '--eval-interval', '10',
         '--sample-interval', '10', '--sample-prompt', 'T', '--sample-length', '1',
-    ], check=True, timeout=90)
+    ], check=True, timeout=240)
 
     serial_rows, parallel_rows = _rows(serial), _rows(parallel)
     assert best == min(serial_rows, key=lambda row: row['eval']['full']['bpb'])

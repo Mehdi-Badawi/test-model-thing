@@ -13,6 +13,12 @@ import math
 import sys
 from pathlib import Path
 
+def __getattr__(name: str):
+    if name == 'benchmark':
+        from tmt.runtime import benchmark
+        return benchmark
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
+
 # handlers
 
 def _finite_report(value):
@@ -148,6 +154,9 @@ def handle_train(args: argparse.Namespace, parser: argparse.ArgumentParser) -> N
 
     # run
 
+    window = {name: size for name, size in (
+        ('batch_size', args.batch_size), ('seq_len', args.seq_len)
+    ) if size is not None}
     runtime.TrainingRun(
         checkpoint_path, args.data, args.eval_data, config, merges,
         args.seed, args.updates,
@@ -156,7 +165,7 @@ def handle_train(args: argparse.Namespace, parser: argparse.ArgumentParser) -> N
         (args.sample_prompt, args.sample_seed, args.sample_length),
 
         args.resume, args.max_bytes, new,
-        batch_size = args.batch_size, seq_len = args.seq_len
+        **window
     ).run()
 
 def handle_evaluate(args: argparse.Namespace, _: argparse.ArgumentParser) -> None:
@@ -195,13 +204,14 @@ def handle_generate(args: argparse.Namespace, _: argparse.ArgumentParser) -> Non
 def handle_sweep(args: argparse.Namespace, _: argparse.ArgumentParser) -> None:
     validation.positive(args.max_bytes, 'max bytes')
 
+    parallel = {} if args.workers == 1 else {'workers': args.workers}
     runtime.sweep(
         args.data, args.eval_data, args.dev_data, args.grid, args.config, args.output,
         args.name, args.seed, args.updates,
         
         (args.log_interval, args.save_interval, args.eval_interval, args.sample_interval),
         (args.sample_prompt, args.sample_seed, args.sample_length), args.max_bytes,
-        workers = args.workers
+        **parallel
     )
 
 def handle_inspect(args: argparse.Namespace, _: argparse.ArgumentParser) -> None:

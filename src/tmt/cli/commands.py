@@ -4,6 +4,8 @@ import argparse
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from tmt.util import validation
+
 # setup
 
 type Arguments = dict[str, dict[str, Any]]
@@ -261,6 +263,14 @@ DISTRACTION_BENCHMARK: Arguments = {
     '--output': {'help': 'write results to a new JSON file; default: stdout'},
 }
 
+def generation_temperature(raw: str) -> float:
+    # Argparse converts explicit values only; the numeric default is the runtime sentinel.
+    temperature = float(raw)
+    validation.finite(temperature, 'temperature')
+    validation.positive(temperature, 'temperature', strict = False)
+    return temperature
+
+
 GENERATE: Arguments = {
     'checkpoint': {
         'help': 'strict checkpoint for frozen generation'
@@ -284,9 +294,9 @@ GENERATE: Arguments = {
         'help': 'maximum output steps (default 512)'
     },
     '--temperature': {
-        'type': float,
+        'type': generation_temperature,
         'default': -1.0,
-        'help': 'pass a finite, nonnegative temperature explicitly (effective minimum 0.1)'
+        'help': 'finite, nonnegative sampling temperature; default: checkpoint value'
     }
 }
 
