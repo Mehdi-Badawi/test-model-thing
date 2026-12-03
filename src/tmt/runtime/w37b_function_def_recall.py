@@ -100,6 +100,7 @@ LINE = OP_OFFSET + 3
 BOOTSTRAP_RESAMPLES = 4000
 UINT32 = 2 ** 32
 MICRO = 10 ** 6
+MAX_BITS_PER_BYTE = 40  # -log2(1e-12) = 39.87: the per-byte clip in _bits
 CODE_SNIPPETS = (
     'def f(x):return x+1', 'def g(n):return n*2', 'def {H}({H}):return {H}-3', 'def {H}({H}):return {H}*4',
     'return a if b else c', 'for i in xs:s+=i', 'x=f(y)*z', 'def {H}(x):return x+y', 'return y-{H}',
@@ -1054,7 +1055,7 @@ def load_journal(path):
         text = Path(path).read_text(encoding='utf-8')
         rows = [json.loads(line) for line in text.splitlines() if line]
         rows.sort(key=lambda row: row['seed'])
-    except (OSError, ValueError, KeyError, TypeError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
         raise JournalError(f'unreadable journal: {exc}') from exc
     return rows
 
@@ -1103,9 +1104,16 @@ def _require_complete_rows(rows, seeds, per_cell):
         raise JournalError('parameter record is incomplete or has unregistered keys')
     if any(type(params[key]) is not int or params[key] < 1 for key in (*ARMS, 'base', 'reader')):
         raise JournalError('parameter counts must be positive integers')
+    try:
+        counts_finite = all(math.isfinite(float(params[key])) for key in (*ARMS, 'base', 'reader'))
+        spread = parameter_spread({arm: params[arm] for arm in ARMS}) if counts_finite else None
+    except OverflowError as exc:
+        raise JournalError('parameter counts are not finite') from exc
+    if not counts_finite:
+        raise JournalError('parameter counts are not finite')
     if not isinstance(params['spread'], float) or not 0 <= params['spread'] <= PARAM_TOLERANCE:
         raise JournalError('parameter spread is outside tolerance')
-    if params['spread'] != parameter_spread({arm: params[arm] for arm in ARMS}):
+    if params['spread'] != spread:
         raise JournalError('parameter spread disagrees with the arm counts')
 
     def require_keys(mapping, keys, location):
@@ -1128,13 +1136,12 @@ def _require_complete_rows(rows, seeds, per_cell):
                     raise JournalError(f'invalid {field} count at {location}')
             if type(node.get('ubits')) is not int or node['ubits'] < 0:
                 raise JournalError(f'invalid ubits at {location}')
-            try:
-                finite = math.isfinite(float(node['ubits']))
-            except OverflowError as exc:
-                raise JournalError(f'ubits is not finite at {location}') from exc
-            if not finite:
-                raise JournalError(f'ubits is not finite at {location}')
-            if not node['exact'] <= node['semantic'] <= node['ast'] <= count:
+            if node['ubits'] > count * GENERATED * MAX_BITS_PER_BYTE * MICRO:
+                raise JournalError(f'ubits exceed the clipped likelihood bound at {location}')
+            # `exact` reads only the first len(body) bytes while ast and semantic read the whole line, so
+            # exact may exceed semantic. A probe that is exact and terminated is the gold line itself.
+            if (not node['semantic'] <= node['ast'] <= count
+                    or node['exact'] + node['terminated'] - count > node['semantic']):
                 raise JournalError(f'inconsistent scorer counts at {location}')
             if node['exact'] + node['obsolete'] > count or (location[2] == 'unrevised' and node['obsolete']):
                 raise JournalError(f'inconsistent obsolete count at {location}')
@@ -1198,7 +1205,7 @@ def recover_freeze(lock):
     """The freeze identity the run recorded in its single-use lock; nothing else holds it."""
     try:
         record = json.loads(Path(lock).read_text(encoding='utf-8'))
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         raise JournalError(f'unreadable held-out lock: {exc}') from exc
     freeze = record.get('freeze') if isinstance(record, dict) else None
     _require_freeze(freeze)

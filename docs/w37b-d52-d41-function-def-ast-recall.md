@@ -325,3 +325,18 @@ Only `src/tmt/runtime/w37b_function_def_recall.py`, `test/runtime/test_w37b_func
 - `test/runtime/test_w37b_function_def_recall.py` `adcc035ea6fff9e8fbc67e434f67da32993314e77a6035e23f301c262d5c6e88`
 
 Only `test/runtime/test_w37b_function_def_recall.py` was run on Host R WSL1 (331 passed). Full-suite verification is deferred to the Linux VPS re-audit.
+
+## Verification Note 3 — Scorer Invariant & JSON Boundary Guards
+
+Closes the three remaining findings of `VPS-REAUDIT2-CODEX-W37B` (0 Crit / 0 High / 1 Med / 2 Low) without re-running held-out; the frozen scorer, prereg, `w37b_function_ast.py` and `i48_benchmark.py` are unchanged.
+
+- **M1.** `_score_line` reads `exact` from the first `len(body)` bytes but `ast` and `semantic` from the whole line up to the newline, so `*12` against gold `*1` scores `exact=1, terminated=0, ast=1, semantic=0`. The journal check `exact <= semantic` therefore rejected valid rows, including the committed `summary` / load `0.0` / unrevised rates in this report (`exact` 0.908 > `semantic` 0.874). It is replaced by the invariants the scorer guarantees: `semantic <= ast <= n` and `exact + terminated - n <= semantic` (an exact, terminated probe is the gold line itself).
+- **L1.** `load_journal` and `recover_freeze` now also catch `RecursionError` from deeply nested JSON and raise `JournalError`.
+- **L2.** Parameter counts must convert to a finite float and `parameter_spread` is guarded against `OverflowError`; `ubits` is bounded by `n * GENERATED * 40 * MICRO` (40 >= -log2(1e-12), the per-byte clip in `_bits`), so `10**308` can no longer overflow `paired_t_summary`.
+
+Tests added for the real `_score_line` on `*12` vs `*1`, accepted `exact > semantic` (0.908 / 0.874 counts) and rejected true impossibilities, nested JSON in both readers (depth 2000 and 200000), and `10**400` params / `10**308` ubits through `_require_complete_rows` and `rebuild_from_journal`.
+
+- `src/tmt/runtime/w37b_function_def_recall.py` `7fd48fc80f1a596d2213e7f568c0fa13eaf631780dcfcb06f047db121d0c4487`
+- `test/runtime/test_w37b_function_def_recall.py` `e6249c131721a755ffd63bb336f20afe148c2b9d212f12fc170c0d1a95c4a51a`
+
+Only `test/runtime/test_w37b_*.py` was run on Host R WSL1. Full-suite verification stays deferred to the Linux VPS re-audit.

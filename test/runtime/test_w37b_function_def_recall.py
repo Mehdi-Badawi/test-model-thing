@@ -826,7 +826,8 @@ def _impossible_exact_hit(rows):
 
 
 def _impossible_semantic(rows):
-    _set(rows, 0, exact=3, semantic=2, ast=4)
+    n = bench.HP.per_cell
+    _set(rows, 0, exact=n, terminated=n, semantic=n - 1, ast=n)
 
 
 def _impossible_ast(rows):
@@ -1880,3 +1881,79 @@ def test_w37b_adds_only_registered_files_and_never_reuses_retired_paths():
     assert bench.RUN_ROOT == Path('/var/tmp/tmt-w37b-d52-d41-function-def-ast-recall')
     assert bench.CANONICAL_LOCK == '/var/tmp/tmt-w37b-d52-d41-function-def-ast-recall/held_out_w37b.lock'
     assert bench.STAGING_PREFIX == '.w37btmp.'
+
+
+# ---- scorer invariant and JSON boundary guards ----------------------------
+
+def _swa(rows, **fields):
+    node = rows[0]['cells']['0.0']['revised']['48'][bench.SWA]
+    node.update(fields)
+    return node
+
+
+def test_real_scorer_scores_an_unterminated_exact_prefix_as_exact_but_not_semantic():
+    ep = replace(bench.make_probes(11, 0.0, 'revised', 48, 4)[0], body = '*1')
+    scored = bench._score_line(ep, list(b'*12'))
+    assert (scored['exact'], scored['semantic'], scored['ast'], scored['terminated']) == (1, 0, 1, 0)
+    assert scored['exact'] > scored['semantic']
+    clean = bench._score_line(ep, list(b'*1' + bytes([10])))
+    assert (clean['exact'], clean['semantic'], clean['ast'], clean['terminated']) == (1, 1, 1, 1)
+
+
+def test_scorer_invariants_hold_for_every_outcome_of_the_real_scorer():
+    ep = replace(bench.make_probes(11, 0.0, 'revised', 48, 4)[0], body = '*1')
+    for generated in ([42, 49, 10], [42, 49, 50], [42, 50, 10], [43, 49, 10], [42, 49, 32], [10, 10, 10]):
+        got = bench._score_line(ep, generated)
+        assert got['semantic'] <= got['ast']
+        assert got['exact'] + got['terminated'] - 1 <= got['semantic']
+
+
+def test_journal_accepts_exact_above_semantic_and_rejects_the_true_impossibilities():
+    n = bench.HP.per_cell
+    rows = _rows(bench.HELDOUT_SEEDS)
+    semantic = round(n * 0.874)
+    _swa(rows, exact = round(n * 0.908), semantic = semantic, ast = n, terminated = semantic, obsolete = 0)
+    assert rows[0]['cells']['0.0']['revised']['48'][bench.SWA]['exact'] > semantic
+    bench._require_complete_rows(rows, bench.HELDOUT_SEEDS, n)
+    for bad in (dict(exact = 2, semantic = 4, ast = 3, terminated = 0),
+                dict(exact = n, semantic = n - 1, ast = n, terminated = n),
+                dict(exact = n, semantic = n - 1, ast = n - 2, terminated = 0)):
+        broken = _rows(bench.HELDOUT_SEEDS)
+        _swa(broken, **bad)
+        with pytest.raises(bench.JournalError, match = 'scorer counts'):
+            bench._require_complete_rows(broken, bench.HELDOUT_SEEDS, n)
+
+
+@pytest.mark.parametrize('depth', [2000, 200000])
+def test_deeply_nested_json_is_a_journal_error_in_load_and_recovery(tmp_path, depth):
+    nested = '[' * depth + ']' * depth
+    journal, lock = tmp_path / 'journal', tmp_path / 'lock'
+    journal.write_text(nested + chr(10), encoding = 'utf-8')
+    lock.write_text(nested, encoding = 'utf-8')
+    with pytest.raises(bench.JournalError, match = 'unreadable journal'):
+        bench.load_journal(journal)
+    with pytest.raises(bench.JournalError):
+        bench.recover_freeze(lock)
+
+
+@pytest.mark.parametrize('kind', ['params_huge', 'ubits_float_max', 'ubits_above_clip'])
+def test_huge_integers_raise_journal_errors_through_validation_and_rebuild(tmp_path, kind):
+    rows = _rows(bench.HELDOUT_SEEDS)
+    if kind == 'params_huge':
+        for row in rows:
+            row['params'][bench.SWA] = 10 ** 400
+    elif kind == 'ubits_float_max':
+        _swa(rows, ubits = 10 ** 308)
+    else:
+        _swa(rows, ubits = bench.HP.per_cell * bench.GENERATED * bench.MAX_BITS_PER_BYTE * bench.MICRO + 1)
+    with pytest.raises(bench.JournalError):
+        bench._require_complete_rows(rows, bench.HELDOUT_SEEDS, bench.HP.per_cell)
+    journal = tmp_path / 'recorded.rows.jsonl'
+    _write_journal(journal, rows)
+    with pytest.raises(bench.JournalError):
+        bench.rebuild_from_journal(journal, FREEZE)
+
+
+def test_clipped_likelihood_bound_covers_the_scorer_maximum():
+    assert bench.MAX_BITS_PER_BYTE >= -math.log2(1e-12)
+
