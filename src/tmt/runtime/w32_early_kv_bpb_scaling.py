@@ -184,9 +184,18 @@ def cell_key(backbone: str, regime: str) -> str:
 
 def verify_seed_split(seeds: Sequence[int], mode: Literal['dev', 'held_out']) -> tuple[int, ...]:
     validation.require(mode in ('dev', 'held_out'), f'invalid benchmark mode {mode!r}')
+    validation.require(
+        not isinstance(seeds, (str, bytes, bytearray)) and isinstance(seeds, (tuple, list, range)),
+        f'seeds must be a tuple/list of exact ints, got {type(seeds).__name__}',
+    )
     validation.require(len(seeds) > 0, 'seeds must be non-empty')
+    # Exact-int check BEFORE any int() coercion (rejects 33401.0, 33401.5, "33401", True).
+    validation.require(
+        all(type(s) is int for s in seeds),
+        f'seeds must all be exact int (no float/str/bool coercion), got {[type(s).__name__ for s in seeds]}',
+    )
 
-    checked = tuple(int(s) for s in seeds)
+    checked = tuple(seeds)
     for s in checked:
         validation.seed(s)
 
@@ -1345,6 +1354,24 @@ def summarize_results(
     }
 
 
+def _exact_typed_equal(got: Any, want: Any) -> bool:
+    """Recursive equality that also requires identical types at every nesting level."""
+    if type(got) is not type(want):
+        return False
+    if isinstance(want, (tuple, list)):
+        return len(got) == len(want) and all(_exact_typed_equal(g, w) for g, w in zip(got, want))
+    if isinstance(want, dict):
+        if list(got.keys()) != list(want.keys()):
+            return False
+        return all(
+            _exact_typed_equal(k, k2) and _exact_typed_equal(got[k], want[k2])
+            for k, k2 in zip(got.keys(), want.keys())
+        )
+    if isinstance(got, float) and got != got:
+        return False
+    return bool(got == want)
+
+
 def run_benchmark(
     *,
     mode: Literal['dev', 'held_out'],
@@ -1359,6 +1386,24 @@ def run_benchmark(
     hp = hp if hp is not None else W32Hyperparams()
     if seeds is None:
         seeds = DEV_SEEDS if mode == 'dev' else HELDOUT_SEEDS
+    if mode == 'held_out':
+        # Raw-container + exact-type guards BEFORE any coercion or lock acquisition.
+        validation.require(
+            not isinstance(seeds, (str, bytes, bytearray)) and isinstance(seeds, (tuple, list)),
+            f'held_out requires seeds as a tuple/list of exact ints, got {type(seeds).__name__}',
+        )
+        validation.require(
+            all(type(s) is int for s in seeds),
+            'held_out requires exact int seeds (no float/str/bool)',
+        )
+        validation.require(
+            not isinstance(cell_pairs, (str, bytes, bytearray))
+            and all(
+                isinstance(p, (tuple, list)) and len(p) == 2 and type(p[0]) is str and type(p[1]) is str
+                for p in cell_pairs
+            ),
+            'held_out requires cell_pairs of exact (str, str) pairs',
+        )
     checked_seeds = verify_seed_split(seeds, mode)
 
     if mode == 'held_out':
@@ -1369,7 +1414,7 @@ def run_benchmark(
         for f in dataclasses.fields(W32Hyperparams):
             got, want = getattr(hp, f.name), getattr(default_hp, f.name)
             validation.require(
-                type(got) is type(want) and got == want,
+                _exact_typed_equal(got, want),
                 f'held_out requires the frozen default W32Hyperparams(): field {f.name!r} '
                 f'is {got!r} ({type(got).__name__}), expected {want!r} ({type(want).__name__})',
             )

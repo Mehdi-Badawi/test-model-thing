@@ -406,6 +406,100 @@ def test_run_benchmark_held_out_rejects_equal_but_wrong_typed_hp_before_any_lock
     assert not canon.exists() and not canon.parent.exists()
 
 
+def _count_acquire(monkeypatch) -> list[int]:
+    calls: list[int] = []
+    real = w32.acquire_heldout_lock
+
+    def spy(*a, **k):
+        calls.append(1)
+        return real(*a, **k)
+
+    monkeypatch.setattr(w32, 'acquire_heldout_lock', spy)
+    return calls
+
+
+@pytest.mark.parametrize(
+    'bad_seeds',
+    [
+        (33401.0,) + tuple(w32.HELDOUT_SEEDS[1:]),
+        (33401.5,) + tuple(w32.HELDOUT_SEEDS[1:]),
+        ('33401',) + tuple(w32.HELDOUT_SEEDS[1:]),
+        (True,) + tuple(w32.HELDOUT_SEEDS[1:]),
+        ('bad',) + tuple(w32.HELDOUT_SEEDS[1:]),
+        '33401',
+        b'33401',
+        [float(s) for s in w32.HELDOUT_SEEDS],
+    ],
+)
+def test_run_benchmark_held_out_rejects_non_exact_int_seeds_before_any_lock(
+    tmp_path: Path, monkeypatch, bad_seeds
+):
+    canon = tmp_path / 'canon' / w32.DEFAULT_HELDOUT_LOCK.name
+    monkeypatch.setattr(w32, 'DEFAULT_HELDOUT_LOCK', canon)
+    calls = _count_acquire(monkeypatch)
+    with pytest.raises(validation.ValidationError):
+        w32.run_benchmark(mode = 'held_out', seeds = bad_seeds, lock_path = canon, verbose = False)
+    assert len(calls) == 0
+    assert not canon.exists() and not canon.parent.exists()
+    with pytest.raises(validation.ValidationError):
+        w32.verify_seed_split(bad_seeds, 'held_out')
+    with pytest.raises(validation.ValidationError):
+        w32.verify_seed_split(bad_seeds, 'dev')
+
+
+@pytest.mark.parametrize(
+    'bad_pairs',
+    [
+        [(1, 'a')],
+        [('a', 2.0)],
+        'ab',
+        [('a',)],
+    ],
+)
+def test_run_benchmark_held_out_rejects_non_str_cell_pairs_before_any_lock(
+    tmp_path: Path, monkeypatch, bad_pairs
+):
+    canon = tmp_path / 'canon' / w32.DEFAULT_HELDOUT_LOCK.name
+    monkeypatch.setattr(w32, 'DEFAULT_HELDOUT_LOCK', canon)
+    calls = _count_acquire(monkeypatch)
+    with pytest.raises(validation.ValidationError):
+        w32.run_benchmark(mode = 'held_out', cell_pairs = bad_pairs, lock_path = canon, verbose = False)
+    assert len(calls) == 0
+    assert not canon.exists() and not canon.parent.exists()
+
+
+@pytest.mark.parametrize(
+    'override',
+    [{'eval_spans': (16.0, 48.0, 80.0)}, {'eval_spans': (16, 48, True)}, {'eval_spans': [16, 48, 80]}],
+)
+def test_run_benchmark_held_out_rejects_nested_wrong_typed_hp_before_any_lock(
+    tmp_path: Path, monkeypatch, override
+):
+    canon = tmp_path / 'canon' / w32.DEFAULT_HELDOUT_LOCK.name
+    monkeypatch.setattr(w32, 'DEFAULT_HELDOUT_LOCK', canon)
+    calls = _count_acquire(monkeypatch)
+    with pytest.raises(validation.ValidationError, match = 'W32Hyperparams'):
+        w32.run_benchmark(
+            mode = 'held_out',
+            hp = w32.W32Hyperparams(**override),
+            lock_path = canon,
+            verbose = False,
+        )
+    assert len(calls) == 0
+    assert not canon.exists() and not canon.parent.exists()
+
+
+def test_exact_typed_equal_recursion():
+    f = w32._exact_typed_equal
+    assert f((16, 48), (16, 48))
+    assert not f((16.0, 48), (16, 48))
+    assert not f((16, True), (16, 1))
+    assert not f([16, 48], (16, 48))
+    assert not f({'a': 1.0}, {'a': 1})
+    assert f({'a': (1, 2)}, {'a': (1, 2)})
+    assert not f(float('nan'), float('nan'))
+
+
 def test_run_benchmark_held_out_rejects_non_int_workers_before_any_lock(
     tmp_path: Path, monkeypatch
 ):

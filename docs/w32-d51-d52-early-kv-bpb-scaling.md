@@ -219,3 +219,22 @@ LF SHA-256 (CRLF stripped, cut expression `tr -d '\r' < FILE | sha256sum`):
 | `src/tmt/runtime/w32_early_kv_bpb_scaling.py` (after) | `91a15eef1b2538ca374032abddf215d70007a9a00e8591a815e653a0cf4302c5` |
 | `scripts/run_w32_early_kv_bpb_scaling.py` (unchanged) | `bb72208ec1d3dddf9070eae94fc81d4c3fd83629b720bde877ce853eecce37dc` |
 | `test/runtime/test_w32_early_kv_bpb_scaling.py` (after) | `08c8cbea346fe20b40d594a9f39537ffb29e08bb330ae4360fb5ebc6678d7edc` |
+
+## Post-Audit Remediation Note 3 (`VPS-REAUDIT2-CODEX-W32-D51-D52-EARLY-KV-BPB`, `5502161e`)
+
+Closed without re-running held-out (`0` held-out reruns; `docs/w32-d51-d52-early-kv-bpb-scaling-prereg.md` is `0B` diff vs `fdbeb56d`; `0` changes to model/training/optimizer/eval/stats code). All `114` original table rows and Notes 1-2 are byte-identical.
+
+- **M1a:** `verify_seed_split` called `int(s)` before the exact-`int` check, so `33401.0`, `33401.5` and `"33401"` reached `acquire_heldout_lock`. `verify_seed_split` now rejects non-`tuple`/`list`/`range` containers (including `str`/`bytes`) and requires `type(s) is int` for every element **before** any coercion or cohort check. `run_benchmark(mode='held_out')` validates the raw `seeds` container, exact `int` elements and exact `(str, str)` `cell_pairs` **before** `verify_seed_split` and `acquire_heldout_lock`. All raise `validation.ValidationError`.
+- **M1b:** the shallow `type(got) is type(want) and got == want` hyperparameter guard let `eval_spans=(16.0, 48.0, 80.0)` through (`== (16, 48, 80)`). New recursive `_exact_typed_equal(got, want)` checks `type` at every nesting level (`tuple`, `list`, `dict`), rejects `NaN`, and is applied to every `dataclasses.fields(W32Hyperparams)` before `acquire_heldout_lock`.
+- **Tests:** adversarial regressions for seeds `33401.0`, `33401.5`, `"33401"`, `True`, `"bad"`, `str`/`bytes` containers, float-seed lists, non-`str` `cell_pairs`, `eval_spans=(16.0, 48.0, 80.0)`, `(16, 48, True)` and list-typed `eval_spans`, each asserting `acquire_calls == 0`, `not canon.exists()` and `not canon.parent.exists()`; plus `_exact_typed_equal` unit tests.
+
+Full suite on Host R WSL1 `Ubuntu`: `781 passed` (`0` failed, `0` skipped; `+16` new tests) in `426.30 s`.
+
+LF SHA-256 (CRLF stripped, `tr -d '\r' < FILE | sha256sum`):
+
+| File | SHA-256 |
+| --- | --- |
+| this doc before this note (`acc38262`) | `cbeff27dfc2e8657fdc99b6f18bb37edc9098510986f951babb34cd9ed5bdc81` |
+| `src/tmt/runtime/w32_early_kv_bpb_scaling.py` (after) | `06925c9bfc9320b79e3127d9f422e8fc1678eb9d5c7fc07dee8ee49dc40445ca` |
+| `scripts/run_w32_early_kv_bpb_scaling.py` (unchanged) | `bb72208ec1d3dddf9070eae94fc81d4c3fd83629b720bde877ce853eecce37dc` |
+| `test/runtime/test_w32_early_kv_bpb_scaling.py` (after) | `8c2a1eb5941a162f0221524c8dab01eb3957336998479ae3897f00a695d97668` |
