@@ -1,0 +1,30 @@
+> **DRAFT FOR OWNER REVIEW — DO NOT OPEN ON `jrz97619761/test-model-thing` WITHOUT EXPLICIT APPROVAL**
+>
+> - **Fork Branch:** `Mehdi-Badawi/test-model-thing:feat/w29-d51-local-ce-async-pipeline-scaling` *(pushed on `origin`)* -> **Target:** `jrz97619761/test-model-thing:experiments`
+> - **Commit SHA:** `c3665517193261ad49575421ca0b2e52909718a9` *(docs Post-Audit Remediation Note over code/test remediation `bc551ad286079b757a6b8f8b63d6751d5e2ffe47`, prior report `f17275b5f838b869a1bf99e87853297abc9f8d77`, freeze `382917ef482d1357424ef7b659239031ef286fdd`; `git diff --binary 382917ef482d1357424ef7b659239031ef286fdd..HEAD -- docs/w29-d51-local-ce-async-pipeline-scaling-prereg.md` is `0` bytes; `git diff f17275b5..HEAD` adds only `--out` path/O_EXCL guards + 4 tests + wording clarifications with ZERO math or table changes; `0` `.local` emails; `0` tracked `runs/`)*
+> - **Cross-Family Audit Verdict:** **`APPROVED` (`0 Critical / 0 High / 0 Medium / 0 Low`, `0` blockers)** (`VPS-REAUDIT-CLAUDE-W29-D51-LOCAL-CE-ASYNC`, `claudeAgent/claude-sonnet-5-5`, **`206 passed, 0 failed, 0 skipped in 25.76s`** VPS Linux CPU with `PYTHONPATH=$PWD/src`; closes prior `M1` `--out` pre-run `exists()` refusal + atomic `O_EXCL` create with 4 new unit tests and `L1–L3` wording clarifications; Codex remediation `206 passed in 35.99s` Host R WSL1 `Ubuntu`)
+
+# PR Title: `D#51`: `local_ce` & `local_ce_boundary_distill` `K = 4` Async (`tau = 1`) Pipeline Scaling
+
+## Summary & Held-Out Results (`(27801, 27812, 27823, 27834, 27845)`, `wall = 3,248.6 s`, `workers = 3`, `nice -n 10`, `150` runs, `df = 4`, `m = 9` Holm)
+Follow-up to Wave 29 `D#51` (`1ed10eb2`) evaluating `local_ce`, `local_ce_boundary_distill` (`w = 0.02, T = 1.0`), `diffusion`, and `e2e_k1` across `tmt0`, `gdn`, and 8-layer hybrid `tmt0x7+swa` (`W = 24`, `0.0` causality) over `[2,2,2,2]`, `[1,2,2,3]`, and `[1,1,2,4]` at `tau = 1` async staleness behind a single `O_EXCL` lock (`runs/held_out_w29_d51_local_ce_async_pipeline.lock`):
+
+- **`local_ce` vs `diffusion`:** `local_ce` improves mean prose BPB over `diffusion` in **`8/9` `(arch, partition)` cells** (`−0.494` BPB on `tmt0 [1,2,2,3]`, `0/5` worse, `t_4 = −3.52, p_raw = 0.02453, p_holm = 0.19622`; `−0.721` BPB on `gdn [1,2,2,3]`, `0/5` worse, `t_4 = −3.48, p_raw = 0.02538, p_holm = 0.22845`; lower on `3/3` `tmt0x7+swa` partitions with `ce_k4_1124_tau1` at **`3.253 ± 0.203`** vs `2.832 ± 0.176` `e2e_k1`, `p_holm = 0.08995`) at **`37.5%` lower** analytic full-inventory peak stage hidden activation memory (`301.0 KB` vs `481.6 KB` on `[2,2,2,2]` / `[1,2,2,3]`, vocab-wide logits excluded consistently across all regimes; measured `Peak RSS 86–97 MB`; `100%` simulated `tau = 1` sync bubble elimination). However, **`0/9` contrasts clear `m = 9` Holm-Bonferroni at `n = 5`**, and `gdn [2,2,2,2]` is `+0.399` BPB higher (`5.876` vs `5.477`, `p_raw = 0.599`).
+- **Honest Critical Finding (`tmt0x7+swa` Associative Recall Drop):** Decoupled `K = 4` (`tau = 1`) training degrades `tmt0x7+swa` live recall (`e2e_k1` `37.7%`, `40.6%` 1-hop / `34.7%` 2-hop) by **`−7.7%` to `−10.6%`** across **`45/45` seed-cells** (`5/5` seeds in all `9/9` decoupled regimes, **`3/9` Holm-significant**: `diff_k4_2222 −9.1%` `p_holm = 0.02747`, `diff_k4_1124 −10.6%` `p_holm = 0.00876`, `distill_k4_1223 −10.2%` `p_holm = 0.02000`; `ce_k4_1223 −7.7%` `p_raw = 0.00855, p_holm = 0.05127`). By contrast, `gdn` (`e2e_k1` `25.0%`) incurs **zero recall penalty** (`25.6–28.6%`), and `tmt0` `ce/distill [1,2,2,3]` (`30.6% / 31.6%`) stay within `−1.6%` to `−2.5%` of `e2e_k1` (`33.1%`, `p_holm = 0.8996`).
+- **Honest Null on `local_ce_boundary_distill` (`w = 0.02, T = 1.0`):** `0/9` Holm-significant vs `local_ce` on prose BPB or recall across all three architectures (`359.8 KB` full fp32 `(B, T, 257)` / `22.4 KB` sparse top-8 teacher payload disclosed separately; `~10–20%` sequential single-process CPU `tok/s` overhead; simulated overlap via `sim_*` discrete-event DAG model).
+
+## Remediation Closure (`VPS-AUDIT-CLAUDE-W29-D51-LOCAL-CE-ASYNC` -> `APPROVED 0/0/0/0`)
+- **`M1` (`bc551ad2`):** Added pre-run `out_path.exists()` refusal in both `run_benchmark` (`FileExistsError` before starting work) and CLI `scripts/run_d51_local_ce_async_pipeline.py`, plus serialized JSON output via atomic `os.open(..., os.O_CREAT | os.O_EXCL | os.O_WRONLY)`, covered by 4 new tests in `test/runtime/test_d51_local_ce_async_pipeline.py` (`test_run_benchmark_rejects_existing_output`, `test_cli_rejects_existing_output`, `test_benchmark_output_write[fresh-output|late-collision]`).
+- **`L1–L3` (`docs/w29-d51-local-ce-async-pipeline-scaling.md`):** Clarified sequential CPU `distill` `tok/s` vs `sim_*` overlap model, documented hidden-activation inventory exclusion of `LocalCE` logits, and scoped the Family C table header as selected contrasts.
+
+## LF-Normalized SHA-256 Digest Manifest
+- **Freeze `382917ef482d1357424ef7b659239031ef286fdd`:**
+  - `src/tmt/runtime/d51_local_ce_async_pipeline.py`: `443f8fec85e5527335ddc3ec5a171782a75fe6b124c088f9ce401688a43761bb`
+  - `scripts/run_d51_local_ce_async_pipeline.py`: `1f1d07057c11453a72e84bff07810e032b65ef677c6394e899eac899225bb081`
+  - `test/runtime/test_d51_local_ce_async_pipeline.py`: `7a6e3da52ea790acc4983af8dd0af86023b2604d8a11c8329ff06bb12de1f5b2`
+  - `docs/w29-d51-local-ce-async-pipeline-scaling-prereg.md`: `d24bee6cd1f1ce581255eb781c668cb3e027bc7b647f2780123851d768c98815` *(unchanged through `HEAD`)*
+- **Remediated `bc551ad286079b757a6b8f8b63d6751d5e2ffe47` (`HEAD` `c3665517193261ad49575421ca0b2e52909718a9`):**
+  - `src/tmt/runtime/d51_local_ce_async_pipeline.py`: `fb359d51c6f41a550d3babe228dea7f4d23abc0bfe8018c06d7fab8da02f3caf`
+  - `scripts/run_d51_local_ce_async_pipeline.py`: `7dfe776c0f0c8a8d1b302fcca188b5149b9e0a8710002ec8386dddd44f548a18`
+  - `test/runtime/test_d51_local_ce_async_pipeline.py`: `7a1c5bdc3fae0da17f43f44d9becf9c4ece8f8f20414ab60dac6f61fa1a24faa`
+  - `docs/w29-d51-local-ce-async-pipeline-scaling.md` *(pre-note)*: `a17642159a95bdb9771c1c63b2c10613c4a9119adbf7e3d93515619536cf8998`
