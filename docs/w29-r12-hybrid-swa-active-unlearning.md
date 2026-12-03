@@ -507,6 +507,11 @@ Audit `VPS-AUDIT-CODEX-W29-R12-HYBRID-SWA-UNLEARNING` (`0` Critical / `0` High /
   - `src/tmt/runtime/w29_hybrid_report.py`: `cf0019dac3c537ff5ea77cd567d97de3074bc97295ad299306b03b0b9cbb8e42`
   - `scripts/run_w29_hybrid_r12_unlearning.py`: `c611b55d288a25aa57c25eb468ce68d326bbacf4aa7c566425fe38ed90c0fb33`
   - `test/runtime/test_w29_hybrid_r12_unlearning.py`: `7522b12630614e7a8cef700f12923f1abf451ac9c2910d7bdc50c1184183a967`
+- Re-audit `VPS-REAUDIT-CODEX-W29-R12-HYBRID-SWA-UNLEARNING` (`0` Critical / `0` High / `1` Medium / `1` Low) was closed on top of `65c3ef135ef9bfbaeab7e034e8e8187ff0443f6c` by code/test/docs commit `9261ab929f747790e6c590320b79d3764b2d022c` (M1: `.resume.lock` is now an active-execution lock taken by fresh runs right after `mkdir` and by `--resume-incomplete` before `verify_resume_lock`, released in the outer `finally`; `acquire_resume_lock` unlinks the lock on write/fsync failure; three regression tests. L1: the `R12b at 10x` summary line now states the single `tmt0` unchanged-recall exception, `96.09%` vs `96.25%`). No held-out number or table changed.
+- LF SHA-256 at `9261ab929f747790e6c590320b79d3764b2d022c`:
+  - `src/tmt/runtime/w29_hybrid_report.py`: `cf0019dac3c537ff5ea77cd567d97de3074bc97295ad299306b03b0b9cbb8e42` (unchanged)
+  - `scripts/run_w29_hybrid_r12_unlearning.py`: `aa609e3e03a1fb325efb8681ecb14fedb4ab350137e8664c8e648567bd31a3f4`
+  - `test/runtime/test_w29_hybrid_r12_unlearning.py`: `6636c9a6ffaa8351060e4a7d6bd39926112feb1dc6f2809716e5de7e17729f05`
 
 ## Held-out SHA-256
 
