@@ -1,8 +1,8 @@
-# Wave 31 D#52. Sparse salience KV under code distractors
+# Wave 31 D#52. Supervised sparse salience KV across code ratios
 
-Run `R-W31-CODEX-D52-SALIENCE-KV-CODE-DISTRACTORS-OVERWRITE`. The sparse arm **met** the preregistered absolute recall and false-write criterion. At 40% code pieces its K = 16 recall was **100.00%**, latest recall was **100.00%**, and it wrote **0 of 194,163** eligible code-origin tokens. Ordinary overwrite **did not meet the joint criterion at any ratio**.
+Run `R-W31-CODEX-D52-SALIENCE-KV-CODE-DISTRACTORS-OVERWRITE`. The sparse arm received **oracle training-time layout supervision** (ground-truth `is_definition` positions and key-identity margin targets), whereas `salience_kv` and `salience_kv_overwrite` baselines were unsupervised. There is **no ablation isolating architecture from supervision**; there was **0 evaluation-time label leakage**, and label-free regularization is evaluated separately. The sparse arm **met** the preregistered absolute recall and false-write criterion. At 40% code pieces its K = 16 recall was **100.00%**, latest recall was **100.00%**, and it wrote **0 of 194,163** eligible code-origin tokens. Ordinary overwrite **did not meet the joint criterion at any ratio**.
 
-The result applies to the combined supervised admission, write regularization and margin-gated overwrite recipe. The task uses compact synthetic function definitions, disjoint distractor and function vocabularies, and mixed-ratio training. It measures code-load sensitivity at evaluation and differs from the Wave 30 training setup. [Frozen protocol](w31-d52-salience-kv-code-distractors-prereg.md)
+The baselines showed no statistically significant degradation across 0% / 15% / 40% code ratios in K = 8, K = 16 and latest recall (all corresponding load-change Holm p >= 0.44). At 40%, latest recall changed by -0.07 pp for salience and -0.78 pp for overwrite. Ordinary overwrite already failed the joint criterion at 0% code. The sparse advantage is constant across ratios rather than code-load-specific. The result applies to the combined supervised admission, write regularization and margin-gated overwrite recipe. The task uses compact synthetic function definitions, disjoint distractor and function vocabularies, and mixed-ratio training. Code distractors contain no `~`, `?`, newline, or uppercase letters, making definitions and distractors separable at the byte-class level. It measures code-load sensitivity at evaluation and differs from the Wave 30 training setup. [Frozen protocol](w31-d52-salience-kv-code-distractors-prereg.md)
 
 ## Overwrite resolution
 
@@ -49,7 +49,7 @@ Hit rates average across seeds and spans. Code and definition write rates pool e
 | 0.40 | Overwrite | 58.79% | 53.26% | 48.70% | 3.78% | 47.66% | 100,723 / 194,163 | 51.88% | 51.71% | 48.54% | 27.21% | 10,907 | 92.55% |
 | 0.40 | Sparse | 100.00% | 100.00% | 100.00% | 0.26% | 99.74% | 0 / 194,163 | 0.00% | 0.00% | 0.01% | 0.00% | 0 | 100.00% |
 
-At 0.40 code, code tokens occupied 12.97% of filled salience slots and 27.21% of ordinary overwrite slots at the query. Code-origin offers displaced 2,066 and 10,907 definition values, respectively. Sparse admission prevented all such displacements. On revised probes the sparse bank always held the latest value and retained the obsolete value in 0.26% of cases. Prediction chose the latest value on every probe.
+At 0.40 code, code tokens occupied 12.97% of filled salience slots and 27.21% of ordinary overwrite slots at the query. Code-origin offers displaced 2,066 and 10,907 definition values, respectively. Sparse admission prevented all such displacements. Pooled sparse code-origin writes: 0/98,266 at 15% + 0/194,163 at 40% = **0/292,429**. On revised probes the sparse bank always held the latest value and retained the obsolete value in 0.26% of cases. Prediction chose the latest value on every probe.
 
 ## Per-seed results
 
@@ -166,7 +166,7 @@ At 0.40 code, code tokens occupied 12.97% of filled salience slots and 27.21% of
 
 ## Paired contrasts
 
-Effect sizes and nominal 95% paired confidence intervals are in percentage points. The direction column counts seeds with positive, negative and tied differences, in that order. Holm–Bonferroni pools 18 arm/ratio tests per metric. The load analysis uses its own family of four tests per metric.
+Effect sizes and nominal 95% paired confidence intervals are in percentage points. The direction column counts seeds with positive, negative and tied differences, in that order. Holm–Bonferroni pools 18 arm/ratio tests per metric, without across-metric correction. The load analysis uses its own family of four tests per metric.
 
 ### K = 8 recall
 
@@ -350,3 +350,7 @@ ed508ff57ee94cc0bc8038afb7989ff924f32fa781f7f069678b4b5eec682d9c  src/tmt/model/
 9426d0bdc2f0c6ea8cd7af477c2a8c0650e270722dfdc982280c6a58ce308a3d  test/runtime/test_w31_code_distractors.py
 4b993abe28f7d5230090c2de9e106dc0eb0c0883ccafa142929c94431bd636b9  docs/w31-d52-salience-kv-code-distractors-prereg.md
 ```
+
+## Post-Audit Disclosure Note
+
+Remediation of VPS-AUDIT-CLAUDE-W31-D52-CODE-DISTRACTORS addresses M1, M2, L1, L2 and L3 through disclosures only. All held-out numeric table rows are unchanged. LF SHA-256 of this document before this appended note (all preceding bytes, excluding the separating blank line): a8481e7863cab93da2418ea5bf71b076a9c8264df655327594c6402283f10123. This explicit scope avoids a self-referential checksum. Freeze diff against 427c5ffa34f8d3641e1fc73fbb4c1967543a4f3d across src/, test/, scripts/ and the preregistration: **0B**.
