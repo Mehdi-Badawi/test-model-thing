@@ -2,13 +2,17 @@
 
 At 0.40 code load, K16 retention moved from 22.92% to 100.00% and pooled code writes fell from 3.61% to 0.00%. The learned reader reached 100.00% K16 and 97.72% revised four-choice recall. The respective W32 Neural baselines were 25.59% and 24.61%.
 
-The two preregistered practical bank targets were met and both paired improvements passed their Holm-adjusted threshold. The four primary learned-reader gains over W32 Neural passed and the four noninferiority tests passed at the 2-percentage-point margin.
+The two preregistered practical bank targets were met and both paired improvements passed their Holm-adjusted threshold. The four primary learned-reader gains over W32 Neural passed. Learned and Aligned tied on every seed for all four noninferiority comparisons at the 2-percentage-point margin.
 
 ## Design
 
 Eight seeds contributed 18,432 probes and 73,728 reader predictions. The grid took 474.8 seconds on four workers on Host R WSL1 Ubuntu. Both banks hold 16 positions outside the 24-byte local window. The frozen baseline has 42,646 parameters. The learned readout uses 32,898 additional fitted parameters and the count writer fitted 1,780 to 1,793 supported contexts across seeds. W32 Aligned and Aligned apply the same copy rule to the original and new banks respectively. Learned and Aligned share the new bank and the W32 Neural fallback. [Preregistration](w32b-d52-unsupervised-retention-neural-prereg.md)
 
-The primary outcomes measure transfer within the synthetic Wave 32 generator. That generator uses a shared predecessor byte as the retrieval address across contexts. The writer uses fitted transition counts and its cutoff was selected on development data. The reader learned its projections and decoder from unit-weight raw successors and its pointer calibration used the raw alignment teacher. The learned reader returns a normalized probability vector and the scorer uses ranks for every arm. A repeated predecessor has the same learned key embedding in the bank. Because that embedding also addresses slots, the bank result combines admission and overwrite-address changes. Learned and Aligned use the same retained probes for conditional recall. The cross-bank conditional difference against W32 Neural can also reflect the change in which probes the bank retained.
+The primary outcomes measure transfer within the synthetic Wave 32 generator under two constraints identified by the cross-family audit. Held-out code distractors draw from the same closed 14-entry `CODE_SNIPPETS` pool used to fit the writer's transition counts. In the audit, eight unseen synthetic code snippets increased code writes from 0/3,441 (0.00%) to 31/3,524 (0.88%) and reduced retention in one cell to 94%. The reported 0 / 192,328 code writes applies to the closed pool. The generator uses a shared one-byte adjacent predecessor as the retrieval address across contexts. Under a non-adjacent layout (`~k=v\n`, query `?k=`), Learned and Aligned both fell to 25% four-choice chance. The one-byte adjacent predecessor is a hard requirement for these results. Wave 33 investigates non-adjacent layouts further.
+
+Zero explicit labels reached model training or inference. The transition-count writer cutoff was selected on the development seeds using a provenance-based code/definition score audit. Those provenance labels informed hyperparameter threshold selection, as documented in the preregistration.
+
+The reader learned its projections and decoder from unit-weight raw successors and its pointer calibration used the raw alignment teacher. The learned reader returns a normalized probability vector and the scorer uses ranks for every arm. A repeated predecessor has the same learned key embedding in the bank. Because that embedding also addresses slots, the bank result combines admission and overwrite-address changes. Learned and Aligned use the same retained probes for conditional recall. The cross-bank conditional difference against W32 Neural can also reflect the change in which probes the bank retained.
 
 The paired W32 baseline was retrained on this run's seed cohort. The earlier Wave 32 report recorded 47.72% K16 retention at 0.40 on its own eight-seed cohort. [Wave 32 report](w32-d52-unsupervised-reader-alignment.md)
 
@@ -171,7 +175,7 @@ The pairing unit is the seed, with n = 8 and df = 7 for estimable comparisons. I
 
 ### Noninferiority at 0.40
 
-The one-sided null places Learned at least 2 percentage points below Aligned. Perfectly constant seed gaps use the preregistered zero-variation convention.
+The one-sided null places Learned at least 2 percentage points below Aligned. Each of the four Holm-adjusted p-values of 0 comes from the preregistered zero-variation convention. Learned and Aligned tied at +0.00 percentage points on every seed, so the seed-gap variance was zero. Both reached exactly 100% for K16 four-choice recall and for K16 and revised recall given a hit. Revised four-choice recall tied at 97.72% overall, the shared bank-hit ceiling in that cell. These degenerate tests verify matched performance at the observed ceilings and provide no statistical power to assess differences beyond this setup.
 
 | Outcome | Cell | Learned minus Aligned (pp) | One-sided raw p | Holm p |
 | --- | --- | --- | --- | --- |
@@ -200,3 +204,13 @@ The run artifacts live on Host R under `/var/tmp/tmt-w32b-d52-retention-neural/`
 | `scripts/w32b_retention_neural_run.py` | `14d872a5781d0945da92643f90a2d9c616d6d2ce74548f2e6b22de8e76245a6f` |
 | `test/runtime/test_w32b_retention_neural.py` | `2b00a5d7a3dfd2ba9305915ada5ed1b20c9a1b11524d30d8f0c63734edd11cd6` |
 | `docs/w32b-d52-unsupervised-retention-neural-prereg.md` | `92e46e32cc0e125fce8c0bd5060c864f9e937bd5a7863877f72eb0437647a336` |
+
+## Post-Audit Disclosure Note
+
+This disclosure addresses M1, M2, and L1 from `VPS-AUDIT-CLAUDE-W32B-D52-RETENTION-NEURAL` (`67d5a7d1`).
+
+- **M1 (writer cutoff).** Zero explicit labels reached model training or inference. The transition-count writer cutoff was selected on the development seeds using a provenance-based code/definition score audit. The preregistration documents this use of labels for hyperparameter threshold selection.
+- **M2 (transfer scope).** Transfer within the synthetic Wave 32 generator uses held-out code distractors from the same closed 14-entry `CODE_SNIPPETS` pool on which the writer's transition counts were fitted. The pooled 0 / 192,328 code writes applies to that closed pool. With eight unseen synthetic code snippets, the audit measured an increase from 0/3,441 (0.00%) to 31/3,524 (0.88%) code writes and retention fell to 94% in one cell. In the non-adjacent layout (`~k=v\n`, query `?k=`), both Learned and Aligned fell to 25% four-choice chance. The one-byte adjacent predecessor is a hard scope requirement. Wave 33 investigates non-adjacent layouts further.
+- **L1 (noninferiority).** The four Holm-adjusted p-values of 0 reflect zero seed-gap variance. Learned equaled Aligned at +0.00 percentage points on every seed. K16 four-choice recall and both given-hit comparisons tied at the exact 100% ceiling. Revised four-choice recall tied at 97.72% overall, the shared bank-hit ceiling for that cell. The degenerate tests verify these ceiling matches and provide no statistical power to assess differences beyond this setup.
+
+The original report at `b8aa62913d9533878f69c3dc4103d7a06b22dd34` has LF SHA-256 `7eb177c2bd17d0f0c7a9d0f89f3e1bc8ef47813186784d976ac8fee425312147`. Its cut is at the end of the file, after the LF terminating the last frozen-file table row (16800 bytes, 202 lines). The revised report body before this note has LF SHA-256 `4089d91d098ee63831450682489b4ae05137f9d26868221ad563985de54e06ed`. Its cut is at the same last table row, including its terminating LF and excluding the blank line and heading that introduce this note (18161 bytes, 206 lines). All five frozen LF SHA-256 digests listed above remain unchanged from `d4e29bf2cdb80fd4f4df5e3454249a017430bfc1`.
