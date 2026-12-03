@@ -83,7 +83,7 @@ def test_cli_lock_path_pin_returns_two_without_traceback(tmp_path, flag):
     if flag == 'cycle':
         alias.symlink_to(alias)
     proc = subprocess.run(
-        [sys.executable, str(SCRIPT), 'held_out', str(runner.HELDOUT_OUTPUT), '--lock', str(alias)],
+        [sys.executable, str(SCRIPT), 'held_out', str(w33.HELDOUT_OUTPUT), '--lock', str(alias)],
         capture_output=True, text=True, check=False,
     )
     assert proc.returncode == 2
@@ -95,10 +95,10 @@ def test_cli_lock_path_pin_returns_two_without_traceback(tmp_path, flag):
 
 def test_canonical_lock_stays_exclusive(tmp_path, monkeypatch):
     lock = tmp_path / 'held_out.lock'
-    monkeypatch.setattr(runner, 'LOCK', lock)
-    runner.acquire_lock(w33.DEV_SEEDS, 'dev-check')
+    monkeypatch.setattr(w33, 'LOCK', lock)
+    w33.acquire_lock(w33.DEV_SEEDS, 'dev-check')
     with pytest.raises(FileExistsError):
-        runner.acquire_lock(w33.DEV_SEEDS, 'second-attempt')
+        w33.acquire_lock(w33.DEV_SEEDS, 'second-attempt')
     assert json.loads(lock.read_text())['freeze_sha'] == 'dev-check'
 
 
@@ -113,19 +113,186 @@ def test_atomic_json_refuses_collision_and_cleans_up(tmp_path):
     assert list(tmp_path.iterdir()) == [target]
 
 
-@pytest.mark.parametrize('partition', w33.PARTITIONS)
-def test_real_decoupled_step_checks_both_inbound_paths(partition):
+@pytest.fixture
+def protocol_paths(tmp_path, monkeypatch):
+    lock = tmp_path / 'held_out.lock'
+    output = tmp_path / 'held_out.json'
+    monkeypatch.setattr(w33, 'ROOT', tmp_path)
+    monkeypatch.setattr(w33, 'LOCK', lock)
+    monkeypatch.setattr(w33, 'HELDOUT_OUTPUT', output)
+    return lock, output
+
+
+@pytest.mark.parametrize(('case', 'message'), [
+    ('missing_freeze', 'pinned freeze SHA'),
+    ('wrong_freeze', 'pinned freeze SHA'),
+    ('missing_output', 'output must be specified'),
+    ('wrong_output', 'reserved for held_out'),
+    ('missing_lock', 'canonical path'),
+    ('aliased_lock', 'canonical path'),
+    ('symlink_lock', 'canonical path'),
+    ('workers', '4 workers'),
+    ('nice', 'nice -n 10'),
+    ('wrong_parent', 'HEAD\u005e == BASE'),
+    ('changed_freeze', 'intact frozen files'),
+    ('dirty_tree', 'clean checkout'),
+    ('collision', 'output already exists'),
+])
+def test_direct_held_out_rejects_before_lock_or_work(case, message, protocol_paths, monkeypatch):
+    lock, output = protocol_paths
+    args = {'workers': 4, 'freeze_sha': w33.BASE, 'output': output, 'lock': lock}
+    args.update({
+        'missing_freeze': {'freeze_sha': None}, 'wrong_freeze': {'freeze_sha': 'bogus'},
+        'missing_output': {'output': None}, 'wrong_output': {'output': output.with_name('other.json')},
+        'missing_lock': {'lock': None}, 'aliased_lock': {'lock': lock.with_name('alias.lock')},
+        'workers': {'workers': 3},
+    }.get(case, {}))
+    if case == 'symlink_lock':
+        lock.symlink_to(lock.with_name('other.lock'))
+    if case == 'collision':
+        output.write_text('existing result')
+    monkeypatch.setattr(w33.os, 'nice', lambda _: 9 if case == 'nice' else 10)
+
+    def git(command, *_):
+        return {
+            'rev-list': f'launch {"wrong" if case == "wrong_parent" else w33.BASE}',
+            'status': '?? untracked' if case == 'dirty_tree' else '',
+            'diff': w33.FREEZE_FILES[0] if case == 'changed_freeze' else '',
+        }[command]
+
+    monkeypatch.setattr(w33, '_git', git)
+    monkeypatch.setattr(w33, 'acquire_lock', lambda *_: pytest.fail('attempted to create held-out lock'))
+    monkeypatch.setattr(w33, 'ProcessPoolExecutor', lambda **_: pytest.fail('attempted to start held-out work'))
+    with pytest.raises((ValueError, FileExistsError)) as error:
+        w33.run('held_out', **args)
+    assert message in str(error.value)
+    assert not lock.exists()
+
+
+def test_cli_exits_two_if_atomic_publication_loses_race(protocol_paths, monkeypatch, capsys):
+    lock, held_out = protocol_paths
+    target = held_out.with_name('dev.json')
+
+    def run_dev(mode, workers):
+        assert mode == 'dev'
+        target.write_text('racing result')
+        return {'wall_sec': 0.0}
+
+    monkeypatch.setattr(w33, 'run', run_dev)
+    with pytest.raises(SystemExit) as error:
+        runner.main(['dev', str(target), '--lock', str(lock)])
+    assert error.value.code == 2
+    stderr = capsys.readouterr().err
+    assert f'error: output already exists at {target}' in stderr
+    assert 'Traceback' not in stderr
+    assert target.read_text() == 'racing result'
+    assert list(target.parent.iterdir()) == [target]
+
+
+@pytest.mark.parametrize('nice', [13, None])
+def test_report_uses_payload_metadata_from_any_commit(nice, protocol_paths, monkeypatch, capsys):
+    lock, output = protocol_paths
+    payload = {
+        'mode': 'held_out', 'seeds': w33.HELDOUT_SEEDS, 'freeze_sha': w33.BASE,
+        'workers': 4, 'wall_sec': 1.5, 'summary': {'rates': [], 'contrasts': []},
+        'backbone_spread': 0.01, 'head_spread': 0.02, 'trainable_spread': 0.03,
+        'cells': [{
+            'cell': 'example', 'dim': 30, 'backbone_params': 20, 'eval_microbatches': 1,
+            'train': {'steps': 1, 'checked_paths': 6, 'max_abs_cross_grad': 0.0, 'local_ce_params': 2},
+            'arms': {'clean': {w33.FULL: {'stage_constraint_totals': [1, 2, 3]}}},
+        }],
+    }
+    if nice is not None:
+        payload['nice'] = nice
+    output.write_text(json.dumps(payload))
+    monkeypatch.setattr(w33, '_git', lambda *_: pytest.fail('report checked Git'))
+    monkeypatch.setattr(w33, 'run', lambda *_: pytest.fail('report started work'))
+    runner.main(['report', str(output), '--lock', str(lock)])
+    report = capsys.readouterr().out
+    assert ('4 workers, nice 13' if nice is not None else '4 workers, niceness unrecorded') in report
+    assert '`HEAD^ == BASE`' in report
+    assert '`report` mode can render the artifact from any commit' in report
+    # Exercise the formatter independently of the four-worker held-out contract.
+    runner.render_report(dict(payload, workers=2), 'hash')
+    assert '2 concurrent workers' in capsys.readouterr().out
+
+
+def _train_fixture(partition, backbone=w30.BACKBONE_SWA):
     seed = w33.DEV_SEEDS[0]
-    config = w30.build_backbone_configs(w33.HP)[w30.BACKBONE_SWA]
+    config = w30.build_backbone_configs(w33.HP)[backbone]
     model = build_stack_model(config, model_seed=seed)
     bounds = d51._partition_bounds(partition, len(model.blocks))
     batch = w26.build_seed_datasets(seed, w33.HP)['batches'][:1]
-    result = w33.train(model, config, bounds, partition, batch, seed)
+    return model, config, bounds, partition, batch, seed
+
+
+@pytest.mark.parametrize('partition', w33.PARTITIONS)
+@pytest.mark.parametrize('backbone', tuple(w30.build_backbone_configs(w33.HP)))
+def test_real_decoupled_step_checks_every_stage(partition, backbone, monkeypatch):
+    verify = w33._verify_upstream_gradients
+    require_finite = w33._require_finite
+    upstream_counts = []
+    finite_stages = []
+
+    def record_closure_check(loss, upstream, location):
+        upstream_counts.append(len(upstream))
+        verify(loss, upstream, location)
+
+    def record_finite_check(tree, description, location):
+        if description == 'updated own-stage parameters':
+            finite_stages.append(int(location.rsplit(' ', 1)[1]))
+        require_finite(tree, description, location)
+
+    monkeypatch.setattr(w33, '_verify_upstream_gradients', record_closure_check)
+    monkeypatch.setattr(w33, '_require_finite', record_finite_check)
+    args = _train_fixture(partition, backbone)
+    model, config = args[:2]
+    result = w33.train(*args)
+    assert upstream_counts == [1, 2, 3]
+    assert finite_stages == [0, 1, 2, 3]
     assert result['steps'] == 1
     assert result['checked_paths'] == 6
     assert result['max_abs_cross_grad'] == 0.0
     dim, vocab = config['dim'], model.aux['vocab']
     assert result['local_ce_params'] == 3 * (2 * dim + dim * vocab + vocab)
+
+
+@pytest.mark.parametrize('leaking_stage', range(3))
+def test_parameter_closure_detects_leak_in_any_upstream_tree(leaking_stage):
+    upstream = [{'blocks': [{'weight': mx.array([2.0])}]} for _ in range(3)]
+
+    def loss(traced):
+        hidden = traced[leaking_stage]['blocks'][0]['weight'] * 3
+        stopped_hidden, _ = w33._receive(hidden, hidden)
+        return mx.sum(stopped_hidden + hidden)
+
+    with pytest.raises(ValueError, match=f'upstream parameter gradient from stage {leaking_stage}'):
+        w33._verify_upstream_gradients(loss, upstream, 'test')
+
+
+@pytest.mark.parametrize('path', ['hidden', 'skip'])
+def test_real_step_parameter_closure_detects_unstopped_input(path, monkeypatch):
+    def receive(hidden, skip):
+        if path == 'hidden':
+            return hidden, mx.stop_gradient(skip)
+        return mx.stop_gradient(hidden), skip
+
+    monkeypatch.setattr(w33, '_receive', receive)
+    with pytest.raises(ValueError, match=r'upstream parameter gradient from stage 0.*step 0, stage 1'):
+        w33.train(*_train_fixture(w33.PARTITIONS[0]))
+
+
+def test_stage_zero_checks_own_parameters(monkeypatch):
+    update = w33.opt.AdamW.apply_gradients
+
+    def nonfinite_update(self, gradients, params):
+        updated = update(self, gradients, params)
+        updated['head']['decode']['bias'] = updated['head']['decode']['bias'] * float('nan')
+        return updated
+
+    monkeypatch.setattr(w33.opt.AdamW, 'apply_gradients', nonfinite_update)
+    with pytest.raises(ValueError, match=r'non-finite updated own-stage parameters.*step 0, stage 0'):
+        w33.train(*_train_fixture(w33.PARTITIONS[0]))
 
 
 def test_unstopped_boundary_has_nonzero_gradient():

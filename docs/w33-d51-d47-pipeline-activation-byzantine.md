@@ -10,10 +10,16 @@ Wave 31 measured 2.07× for full gradient re-execution, 1.16–1.57× for spot c
 
 The clean full-reexecution control covered 4,032 messages. The broader honest-replica count below also includes spot checks and honest transmitters in attacked chains. Replica parity uses the same Host R CPU kernels and weights. The experiment attacks evaluation messages and measures immediate recovery on independent batches. See the [frozen preregistration](w33-d51-d47-pipeline-activation-byzantine-prereg.md) for the threat model and metric definitions.
 
+Each downstream spot check verifies the local transfer on the input that stage received. An honest stage can propagate upstream corruption and still pass its own check. Spot checks catch binding-consistent upstream corruption only when they select the corrupted upstream transfer itself.
+
 Freeze commit `5c7bf9d4d5a3d3ab2034c2e25145582a6347a8ec`. Artifact `/var/tmp/tmt-w33-d51-d47-pipe-byz/held_out.json` (SHA-256 `06cd9339ddf0a04cdd75e93b27d3d88d6921f6fe5b59612285535717e976b79b`).
 Held-out seeds `(41101, 41112, 41123, 41134, 41145, 41156, 41167, 41178)`. Four workers, nice 10, 700.3 s elapsed. All paired contrasts use eight seeds and seven degrees of freedom.
 
-Every clean decoupled training step passed the backward isolation check (3,840/3,840 steps, 23,040 receiving paths, max absolute gradient `0.0`). Independent replica output differed in **0/27,734** audited honest transfers (233,061,552 fixed-point scalars). Separate clean full-reexecution arms covered every stage and batch.
+The remediated launcher requires `HEAD^ == BASE` in `held_out` mode, with `BASE` pinned to freeze commit `5c7bf9d4`. `report` mode reads the existing artifact from any commit. The legacy artifact records the worker count. The recorded launch used nice 10, and the legacy JSON has no niceness field.
+
+Every clean decoupled training step passed the receiving-activation gradient check (3,840/3,840 steps, 23,040 receiving paths, max absolute gradient `0.0`). Independent replica output differed in **0/27,734** audited honest transfers (233,061,552 fixed-point scalars). Separate clean full-reexecution arms covered every stage and batch.
+
+The wire encoding rounds `hidden.astype(float32) * 2^20` to signed int64. Its nominal grid spacing is `2^-20`, and the effective resolution at `|x| >= 16` is one float32 ULP. The **0/27,734** count measures exact integer-payload parity on identical hardware.
 
 ## Parameters and analytic verification count
 
@@ -581,3 +587,16 @@ Unverified rows compare the attacked chain against its clean control. All other 
 | post_commit_equivocation | spotcheck_p0.50 | recall_span16 | -0.521 [-8.127, +7.085] | 0.8759 | 1 | 1 |
 | post_commit_equivocation | spotcheck_p0.50 | recall_span48 | -1.042 [-6.308, +4.225] | 0.6542 | 1 | 1 |
 | post_commit_equivocation | spotcheck_p0.50 | recall_span80 | +2.083 [-3.345, +7.512] | 0.3943 | 1 | 1 |
+
+## Post-Audit Remediation Note
+
+Addresses M1, M2, L1, L2 and L3 from VPS-AUDIT-CLAUDE-W33-D51-D47-BYZANTINE (`961a6390`). The held-out experiment was not rerun.
+
+The frozen `3,840/3,840` result differentiated each downstream loss with respect to its incoming activation and encoder skip. Both inputs passed through `stop_gradient` inside the differentiated function, which forced zero gradients on those paths. The frozen check covered the three receiving stages. The new verifier rebuilds the stale forward inside a differentiated closure and checks the loss gradients for every upstream parameter tree. Each stage, including Stage 0, also checks its own input parameters, loss, gradients and updated parameters for finiteness. Development-seed unit tests exercise clean steps and deliberately leaking paths.
+
+SHA-256 digests use LF-normalized UTF-8 bytes. The pre-note digest covers every byte before this heading.
+
+- Pre-note report `ddaed16bdaee7bc1ffc647c137d7f5e257bc56b14bd1cd8ab4e651185dfb6d88`
+- Launcher `scripts/w33_pipeline_byzantine_run.py` `1cd2f465e2c19b011216b7e87f94a7ac6234f67d60fefe29d104c5f1960551c8`
+- Runtime `src/tmt/runtime/w33_pipeline_activation_byzantine.py` `bb59372b7a06becfbcb23d4f3e5af0d1bbe4b43db079f28d97a72078cde40a70`
+- Tests `test/runtime/test_w33_pipeline_byzantine.py` `296c44023f578aad1d8a6433cd59506470e7b5d4308a051a2fc11d18f96a915f`

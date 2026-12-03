@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import multiprocessing
+import os
 import random
 import struct
+import subprocess
 import sys
 import time
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass
+from pathlib import Path
 from statistics import fmean
 
 import mlx.core as mx
@@ -27,6 +31,17 @@ from tmt.runtime.w31_d47_zk_bound_benchmark import wilson
 
 DEV_SEEDS = (11, 22, 33)
 HELDOUT_SEEDS = (41101, 41112, 41123, 41134, 41145, 41156, 41167, 41178)
+ROOT = Path('/var/tmp/tmt-w33-d51-d47-pipe-byz')
+LOCK = ROOT / 'held_out.lock'
+HELDOUT_OUTPUT = ROOT / 'held_out.json'
+REPO = Path(__file__).resolve().parents[3]
+BASE = '5c7bf9d4d5a3d3ab2034c2e25145582a6347a8ec'
+FREEZE_FILES = (
+    'src/tmt/runtime/w33_pipeline_activation_byzantine.py',
+    'scripts/w33_pipeline_byzantine_run.py',
+    'test/runtime/test_w33_pipeline_byzantine.py',
+    'docs/w33-d51-d47-pipeline-activation-byzantine-prereg.md',
+)
 PARTITIONS = ((2, 1, 2, 3), (1, 1, 2, 4))
 HP = w30.W30Hyperparams(updates=120, eval_per_span=48, eval_prose_docs=24)
 MICROBATCH = 4
@@ -46,7 +61,7 @@ METRICS = ('prose_bpb', 'recall_span16', 'recall_span48', 'recall_span80')
 
 
 def quantize(hidden: mx.array) -> mx.array:
-    """Canonical signed int64 at 2^-20 resolution using MLX round-to-nearest."""
+    """Round float32-scaled activations to signed int64 on a nominal 2^-20 grid."""
     scaled = mx.round(hidden.astype(mx.float32) * SCALE)
     maximum = float(mx.max(mx.abs(scaled)).item())
     if not math.isfinite(maximum) or maximum >= 2**59:
@@ -93,6 +108,20 @@ def _receive(hidden, enc):
     return mx.stop_gradient(hidden), mx.stop_gradient(enc)
 
 
+def _verify_upstream_gradients(loss_from_upstream, upstream, location):
+    gradients = mx.grad(loss_from_upstream)(upstream)
+    for stage, tree in enumerate(gradients):
+        zeros = [mx.all(grad == 0) for _, grad in util.tree_flatten(tree)]
+        if not mx.all(mx.stack(zeros)).item():
+            raise ValueError(f'nonzero or non-finite upstream parameter gradient from stage {stage} at {location}')
+
+
+def _require_finite(tree, description, location):
+    finite = [mx.all(mx.isfinite(array)) for _, array in util.tree_flatten(tree)]
+    if not mx.all(mx.stack(finite)).item():
+        raise ValueError(f'non-finite {description} at {location}')
+
+
 def train(model, config, bounds, partition, batches, seed):
     """Update each stage independently with frozen previous-step upstream parameters."""
     stages = len(bounds)
@@ -108,6 +137,7 @@ def train(model, config, bounds, partition, batches, seed):
     for batch in batches:
         ids, targets, weights, _ = i48._pad_batch(batch)
         replica.update(previous)
+        stale_params = d51._split_k_stage_params(replica, partition)
         previous = model.trainable_parameters()
         stale = w30.forward_staged_batched(replica, ids, partition, stop_after_stage=stages - 2)
         enc = stale['enc']
@@ -117,6 +147,7 @@ def train(model, config, bounds, partition, batches, seed):
         new_stages = []
 
         for stage, (start, stop) in enumerate(bounds):
+            location = f'seed {seed}, step {checked_steps}, stage {stage}'
             head = heads[stage] if stage < stages - 1 else model.decoder
             bundle = {'stage': stage_params[stage]}
             if stage < stages - 1:
@@ -141,9 +172,31 @@ def train(model, config, bounds, partition, batches, seed):
                     logits = head(features)
                 return d51._weighted_ce(logits, targets, weights)
 
+            _require_finite(bundle, 'own-stage parameters', location)
             if stage == 0:
                 loss, gradients = mx.value_and_grad(loss_fn)(bundle, enc, enc)
             else:
+                upstream = [
+                    {'stage': params, 'head': upstream_head.trainable_parameters()}
+                    for params, upstream_head in zip(stale_params[:stage], heads[:stage], strict=True)
+                ]
+
+                def loss_from_upstream(traced):
+                    # Build the incoming tensors inside the transform using the actual stale parameters.
+                    replay_params = [entry['stage'] for entry in traced] + stale_params[stage:]
+                    replica.update(d51._merge_k_stage_params(replay_params))
+                    for upstream_head, entry in zip(heads[:stage], traced, strict=True):
+                        upstream_head.update(entry['head'])
+                    replay = w30.forward_staged_batched(replica, ids, partition, stop_after_stage=stage - 1)
+                    return loss_fn(bundle, replay['stage_outputs'][-1], replay['enc'])
+
+                try:
+                    _verify_upstream_gradients(loss_from_upstream, upstream, location)
+                finally:
+                    replica.update(d51._merge_k_stage_params(stale_params))
+                    for upstream_head, entry in zip(heads[:stage], upstream, strict=True):
+                        upstream_head.update(entry['head'])
+
                 incoming = stale['stage_outputs'][stage - 1]
                 loss, (gradients, grad_in, grad_skip) = mx.value_and_grad(loss_fn, argnums=(0, 1, 2))(
                     bundle, incoming, enc
@@ -154,7 +207,9 @@ def train(model, config, bounds, partition, batches, seed):
                 maximum = max(maximum, cross)
                 checked_paths += 2
 
+            _require_finite({'loss': loss, 'gradients': gradients}, 'own-stage loss or gradient', location)
             updated = optimizers[stage].apply_gradients(i48._clip_grads(gradients, HP.grad_clip), bundle)
+            _require_finite(updated, 'updated own-stage parameters', location)
             new_stages.append(updated['stage'])
             if stage < stages - 1:
                 head.update(updated['head'])
@@ -274,6 +329,7 @@ def scenario(model, replica, bounds, batches, cell, seed, mechanism, attack):
                 if stage == 0:
                     replica_enc = replica.encoder.embed(ids)
                     return quantize(stage_forward(replica, bounds, stage, replica_enc, replica_enc, grid))
+                # Verify this stage on its received input, including any undetected upstream corruption.
                 return quantize(stage_forward(replica, bounds, stage, hidden, enc, grid))
 
             wire = verified_wire(context, honest, selected, mechanism, rng.random, reexecute, stage_counts)
@@ -406,10 +462,73 @@ def _spread(counts):
     return (max(counts) - min(counts)) / min(counts)
 
 
-def run(mode, workers, freeze_sha=None):
-    seeds = DEV_SEEDS if mode == 'dev' else HELDOUT_SEEDS
-    if mode not in ('dev', 'held_out') or (mode == 'held_out' and not freeze_sha):
-        raise ValueError('held-out execution requires the committed freeze SHA')
+def validate_paths(mode, raw_output, raw_lock):
+    if str(raw_lock) != str(LOCK) or LOCK.resolve() != LOCK or LOCK.is_symlink():
+        raise ValueError(f'lock must be the canonical path {LOCK}')
+    if raw_output is None:
+        raise ValueError('output must be specified')
+    output = Path(raw_output)
+    if (output.parent != ROOT or output.suffix != '.json'
+            or output.resolve() != output or output.is_symlink()):
+        raise ValueError(f'output must be a canonical JSON path directly inside {ROOT}')
+    if (mode in ('held_out', 'report')) != (output == HELDOUT_OUTPUT):
+        raise ValueError(f'{HELDOUT_OUTPUT} is reserved for held_out and report')
+    return output
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def acquire_lock(seeds, freeze_sha):
+    fd = os.open(LOCK, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+        json.dump({'pid': os.getpid(), 'created_unix': time.time(), 'seeds': seeds, 'freeze_sha': freeze_sha}, handle)
+        handle.write('\n')
+        handle.flush()
+        os.fsync(handle.fileno())
+    sync_directory(LOCK.parent)
+
+
+def _git(*args):
+    proc = subprocess.run(
+        ['git', '-c', 'core.autocrlf=true', '-c', 'core.filemode=false', *args],
+        cwd=REPO, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+    )
+    if proc.returncode:
+        raise ValueError(f'cannot verify freeze with git {args[0]}: {proc.stderr.strip()}')
+    return proc.stdout.strip()
+
+
+def _held_out_nice(workers, freeze_sha, output, lock):
+    if freeze_sha != BASE:
+        raise ValueError(f'held_out requires the pinned freeze SHA {BASE}')
+    target = validate_paths('held_out', output, lock)
+    if type(workers) is not int or workers != 4 or not hasattr(os, 'nice') or (nice := os.nice(0)) < 10:
+        raise ValueError('held_out requires 4 workers and nice -n 10 or higher')
+    parents = _git('rev-list', '--parents', '-n', '1', 'HEAD').split()
+    if (parents[1:] != [BASE] or _git('diff', '--name-only', BASE, parents[0], '--', *FREEZE_FILES)
+            or _git('status', '--porcelain', '--untracked-files=all')):
+        raise ValueError('held_out requires a clean checkout with HEAD^ == BASE and intact frozen files')
+    if target.exists():
+        raise FileExistsError(f'output already exists at {target}')
+    return nice
+
+
+def run(mode, workers, freeze_sha=None, *, output=None, lock=None):
+    if mode not in ('dev', 'held_out'):
+        raise ValueError(f'unknown experiment mode {mode!r}')
+    seeds = DEV_SEEDS
+    nice = None
+    if mode == 'held_out':
+        nice = _held_out_nice(workers, freeze_sha, output, lock)
+        seeds = HELDOUT_SEEDS
+        ROOT.mkdir(parents=True, exist_ok=True)
+        acquire_lock(seeds, freeze_sha)
     configs = w30.build_backbone_configs(HP)
     jobs = [(seed, backbone, partition, config) for seed in seeds
             for backbone, config in configs.items() for partition in PARTITIONS]
@@ -421,7 +540,8 @@ def run(mode, workers, freeze_sha=None):
     if _spread(backbone) > 0.02:
         raise ValueError('actual backbone parameter spread exceeds 2%')
     return {
-        'mode': mode, 'seeds': seeds, 'workers': workers, 'freeze_sha': freeze_sha, 'hyperparams': asdict(HP),
+        'mode': mode, 'seeds': seeds, 'workers': workers, 'nice': nice, 'freeze_sha': freeze_sha,
+        'hyperparams': asdict(HP),
         'wall_sec': time.perf_counter() - started, 'backbone_spread': _spread(backbone),
         'head_spread': _spread(heads), 'trainable_spread': _spread([a + b for a, b in zip(backbone, heads)]),
         'cells': cells, 'summary': summarize(cells, seeds),

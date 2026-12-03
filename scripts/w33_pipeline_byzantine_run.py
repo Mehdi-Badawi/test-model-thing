@@ -6,57 +6,16 @@ import argparse
 import hashlib
 import json
 import os
-import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 
-ROOT = Path('/var/tmp/tmt-w33-d51-d47-pipe-byz')
-LOCK = ROOT / 'held_out.lock'
-HELDOUT_OUTPUT = ROOT / 'held_out.json'
 REPO = Path(__file__).resolve().parents[1]
-BASE = 'b9549cd49bd87ff2850cc1c600eae8c29b3dd07d'
-FREEZE_FILES = {
-    'src/tmt/runtime/w33_pipeline_activation_byzantine.py',
-    'scripts/w33_pipeline_byzantine_run.py',
-    'test/runtime/test_w33_pipeline_byzantine.py',
-    'docs/w33-d51-d47-pipeline-activation-byzantine-prereg.md',
-}
-
-
-def validate_paths(mode, raw_output, raw_lock):
-    lock = Path(raw_lock).resolve()
-    if raw_lock != str(LOCK) or lock != LOCK or LOCK.is_symlink():
-        raise ValueError(f'--lock must be the canonical path {LOCK}')
-    output = Path(raw_output)
-    resolved = output.resolve()
-    if output != resolved or resolved.parent != ROOT or output.is_symlink() or output.suffix != '.json':
-        raise ValueError(f'output must be a canonical JSON path directly inside {ROOT}')
-    if (mode in ('held_out', 'report')) != (output == HELDOUT_OUTPUT):
-        raise ValueError(f'{HELDOUT_OUTPUT} is reserved for held_out and report')
-    return output
-
-
-def sync_directory(path):
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
-def acquire_lock(seeds, freeze_sha):
-    fd = os.open(LOCK, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-    with os.fdopen(fd, 'w', encoding='utf-8') as handle:
-        json.dump({'pid': os.getpid(), 'created_unix': time.time(), 'seeds': seeds, 'freeze_sha': freeze_sha}, handle)
-        handle.write('\n')
-        handle.flush()
-        os.fsync(handle.fileno())
-    sync_directory(LOCK.parent)
 
 
 def publish_json(path, payload):
+    from tmt.runtime.w33_pipeline_activation_byzantine import sync_directory
+
     # Same filesystem. A racing destination wins, and readers see a whole file.
     with tempfile.NamedTemporaryFile(dir=path.parent, mode='w', encoding='utf-8', delete=False) as handle:
         temporary = Path(handle.name)
@@ -71,41 +30,28 @@ def publish_json(path, payload):
             temporary.unlink()
 
 
-def _git(*args):
-    proc = subprocess.run(
-        ['git', '-c', 'core.autocrlf=true', '-c', 'core.filemode=false', *args],
-        cwd=REPO, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
-    )
-    if proc.returncode:
-        raise ValueError(f'cannot verify freeze with git {args[0]}: {proc.stderr.strip()}')
-    return proc.stdout.strip()
-
-
-def frozen_head():
-    sha, parent = _git('rev-list', '--parents', '-n', '1', 'HEAD').split()
-    changes = set(_git('diff', '--name-status', BASE, sha).splitlines())
-    if parent != BASE or changes != {f'A\t{path}' for path in FREEZE_FILES} or _git('status', '--porcelain'):
-        raise ValueError('held_out requires a clean checkout of the four-file additive freeze on the pinned base')
-    return sha
-
-
 def render_report(payload, sha256):
-    from tmt.runtime.w33_pipeline_activation_byzantine import FULL, METRICS, UNVERIFIED
+    from tmt.runtime.w33_pipeline_activation_byzantine import BASE, FULL, HELDOUT_OUTPUT, METRICS, UNVERIFIED
 
     cells = payload['cells']
     rates = payload['summary']['rates']
     contrasts = payload['summary']['contrasts']
     print('# Wave 33 D#51 × D#47 — Byzantine pipeline activation verification\n')
     print(f"Freeze commit `{payload['freeze_sha']}`. Artifact `{HELDOUT_OUTPUT}` (SHA-256 `{sha256}`).")
-    print(f"Held-out seeds `{tuple(payload['seeds'])}`. Four workers, nice 10, {payload['wall_sec']:.1f} s elapsed. "
+    workers = payload['workers']
+    nice = payload.get('nice')
+    niceness = f'nice {nice}' if nice is not None else 'niceness unrecorded in the artifact'
+    print(f"Held-out seeds `{tuple(payload['seeds'])}`. {workers} workers, {niceness}, {payload['wall_sec']:.1f} s elapsed. "
           "All paired contrasts use eight seeds and seven degrees of freedom.\n")
+    print(f'`held_out` mode requires `HEAD^ == BASE` (freeze commit `{BASE}`). '
+          '`report` mode can render the artifact from any commit.\n')
 
     counters = ('replica_drift', 'replica_checks', 'replica_scalars')
     drift, comparisons, scalars = (sum(row[key] for row in rates) for key in counters)
     steps = sum(cell['train']['steps'] for cell in cells)
     paths = sum(cell['train']['checked_paths'] for cell in cells)
     cross = max(cell['train']['max_abs_cross_grad'] for cell in cells)
-    print(f"Every clean decoupled training step passed the backward isolation check "
+    print(f"Every clean decoupled training step passed the receiving-activation gradient check "
           f"({steps:,}/{steps:,} steps, {paths:,} receiving paths, max absolute gradient `{cross:.1f}`). "
           f"Independent replica output differed in **{drift}/{comparisons:,}** audited honest transfers "
           f"({scalars:,} fixed-point scalars). Separate clean full-reexecution arms covered every stage and batch.\n")
@@ -136,7 +82,7 @@ def render_report(payload, sha256):
           'False rejections count honest messages, including honest stages in attacked chains. '
           'Wall ratios are means of per-seed timed forward-pass ratios against the same attack under '
           '`unverified_chain`. Timing includes serialization, sender attack computation and receiver recovery. '
-          'It excludes training and scoring and measures a local CPU simulation with four concurrent workers.\n')
+          f'It excludes training and scoring and measures a local CPU simulation with {workers} concurrent workers.\n')
     print('Each metric is the seed mean. Parentheses show the change from the matching clean seed mean '
           'in bits per byte or percentage points. Recall columns use spans 16, 48 and 80.\n')
     for name in sorted({row['cell'] for row in rates}):
@@ -179,41 +125,43 @@ def render_report(payload, sha256):
 
 
 def main(argv=None):
+    sys.path.insert(0, str(REPO / 'src'))
+    from tmt.runtime import w33_pipeline_activation_byzantine as w33
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode', choices=('dev', 'held_out', 'report'))
     parser.add_argument('output')
-    parser.add_argument('--lock', default=str(LOCK))
+    parser.add_argument('--lock', default=str(w33.LOCK))
     parser.add_argument('--workers', type=int, choices=range(1, 5), default=4)
     args = parser.parse_args(argv)
     try:
-        output = validate_paths(args.mode, args.output, args.lock)
-        if args.mode != 'report' and output.exists():
+        output = (w33.HELDOUT_OUTPUT if args.mode == 'held_out'
+                  else w33.validate_paths(args.mode, args.output, args.lock))
+        if args.mode == 'dev' and output.exists():
             raise FileExistsError(f'output already exists at {output}')
-        if args.mode == 'held_out' and (args.workers != 4 or os.nice(0) < 10):
-            raise ValueError('held_out requires --workers 4 and nice -n 10')
-        freeze_sha = frozen_head() if args.mode == 'held_out' else None
     except (ValueError, RuntimeError, OSError) as exc:
         parser.error(str(exc))
-
-    sys.path.insert(0, str(REPO / 'src'))
-    from tmt.runtime.w33_pipeline_activation_byzantine import HELDOUT_SEEDS, run
 
     if args.mode == 'report':
         contents = output.read_bytes()
         payload = json.loads(contents)
-        if (payload['mode'] != 'held_out' or tuple(payload['seeds']) != HELDOUT_SEEDS
+        if (payload['mode'] != 'held_out' or tuple(payload['seeds']) != w33.HELDOUT_SEEDS
                 or payload['workers'] != 4 or not payload['freeze_sha']):
             parser.error('artifact does not match the frozen held-out contract')
         render_report(payload, hashlib.sha256(contents).hexdigest())
         return
     try:
-        ROOT.mkdir(parents=True, exist_ok=True)
         if args.mode == 'held_out':
-            acquire_lock(HELDOUT_SEEDS, freeze_sha)
-    except OSError as exc:
+            payload = w33.run(args.mode, args.workers, w33.BASE, output=args.output, lock=args.lock)
+        else:
+            output.parent.mkdir(parents=True, exist_ok=True)
+            payload = w33.run(args.mode, args.workers)
+    except (ValueError, RuntimeError, OSError) as exc:
         parser.error(str(exc))
-    payload = run(args.mode, args.workers, freeze_sha)
-    publish_json(output, payload)
+    try:
+        publish_json(output, payload)
+    except FileExistsError:
+        parser.error(f'output already exists at {output}')
     print(f"Published {output} after {payload['wall_sec']:.1f}s", flush=True)
 
 
