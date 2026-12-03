@@ -1,6 +1,9 @@
 """Unit tests for Wave 29: parameter-matched tmt0x3+swa under R11 / R12 / R12b."""
 from __future__ import annotations
 
+import ctypes
+import errno
+import os
 from copy import deepcopy
 from math import exp
 from pathlib import Path
@@ -532,3 +535,87 @@ def test_failed_fsync_cleans_up_resume_lock(tmp_path, monkeypatch):
     with pytest.raises(OSError, match='fsync failed'):
         runner.acquire_resume_lock(tmp_path)
     assert not (tmp_path / '.resume.lock').exists()
+
+
+def test_interrupt_right_after_publication_releases_lock_and_resume_succeeds(tmp_path, monkeypatch):
+    out, lock = tmp_path / 'held', tmp_path / 'w29.lock'
+    freeze = 'c' * 40
+    monkeypatch.setattr(runner, 'verify_freeze', lambda *a, **k: None)
+    monkeypatch.setattr(runner, '_assemble', lambda *a, **k: None)
+    real_publish = runner._publish_staging
+
+    def interrupted_publish(staging, output_dir):
+        real_publish(staging, output_dir)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(runner, '_publish_staging', interrupted_publish)
+    with pytest.raises(KeyboardInterrupt):
+        runner.run_held_out_once(freeze, 1, lock_path=lock, output_dir=out)
+    assert not (out / '.resume.lock').exists() and (out / 'started.json').is_file() and lock.is_file()
+    monkeypatch.setattr(runner, '_publish_staging', real_publish)
+    entered = []
+    monkeypatch.setattr(runner, 'run_matrix', lambda *a: entered.append(1))
+    runner.run_held_out_once(freeze, 1, resume_incomplete=True, lock_path=lock, output_dir=out)
+    assert entered == [1] and (out / 'complete.json').exists() and not (out / '.resume.lock').exists()
+
+
+def test_pre_publication_fsync_failure_releases_staging_and_one_shot_lock(tmp_path, monkeypatch):
+    out, lock = tmp_path / 'held', tmp_path / 'w29.lock'
+    freeze = 'd' * 40
+    monkeypatch.setattr(runner, 'verify_freeze', lambda *a, **k: None)
+    monkeypatch.setattr(runner, '_assemble', lambda *a, **k: None)
+    real_fsync, calls = runner.os.fsync, []
+
+    def second_fsync_fails(fd):  # 1st: one-shot lock (succeeds); 2nd: staging .resume.lock (fails)
+        calls.append(fd)
+        if len(calls) == 2:
+            raise OSError('fsync failed')
+        real_fsync(fd)
+
+    monkeypatch.setattr(runner.os, 'fsync', second_fsync_fails)
+    with pytest.raises(OSError, match='fsync failed'):
+        runner.run_held_out_once(freeze, 1, lock_path=lock, output_dir=out)
+    assert len(calls) == 2 and not lock.exists() and not out.exists() and not list(tmp_path.glob('.held.staging-*'))
+    monkeypatch.setattr(runner.os, 'fsync', real_fsync)
+    entered = []
+    monkeypatch.setattr(runner, 'run_matrix', lambda *a: entered.append(1))
+    runner.run_held_out_once(freeze, 1, lock_path=lock, output_dir=out)
+    assert entered == [1] and (out / 'complete.json').exists()
+
+
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='renameat2(RENAME_NOREPLACE) is Linux-only')
+def test_publish_does_not_replace_concurrently_created_empty_directory(tmp_path, monkeypatch):
+    probe_src, probe_dst = tmp_path / 'probe-src', tmp_path / 'probe-dst'
+    probe_src.mkdir()
+    if not runner._renameat2_noreplace(probe_src, probe_dst):
+        pytest.skip('kernel/libc does not support renameat2(RENAME_NOREPLACE) (ENOSYS)')
+    staging, out = tmp_path / '.held.staging-1', tmp_path / 'held'
+    staging.mkdir()
+    (staging / 'started.json').write_text('{}', encoding='utf-8')
+    out.mkdir()  # created "between" exists() and rename
+    real_exists = runner.Path.exists
+    monkeypatch.setattr(runner.Path, 'exists', lambda self: False if self == out else real_exists(self))
+    with pytest.raises(FileExistsError):
+        runner._publish_staging(staging, out)
+    assert (staging / 'started.json').is_file() and out.is_dir() and not list(out.iterdir())
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='uses the POSIX/Linux renameat2 code path')
+@pytest.mark.parametrize('code, outcome', [
+    (errno.EEXIST, FileExistsError), (errno.ENOTEMPTY, FileExistsError), (errno.ENOSYS, False), (errno.EINVAL, False),
+])
+def test_renameat2_errno_mapping_with_fake_libc(tmp_path, monkeypatch, code, outcome):
+    def fake_renameat2(*args):
+        ctypes.set_errno(code)
+        return -1
+
+    class FakeLibc:
+        renameat2 = staticmethod(fake_renameat2)
+
+    monkeypatch.setattr(runner.sys, 'platform', 'linux')
+    monkeypatch.setattr(runner.ctypes, 'CDLL', lambda *a, **k: FakeLibc())
+    if outcome is False:
+        assert runner._renameat2_noreplace(tmp_path / 'a', tmp_path / 'b') is False
+    else:
+        with pytest.raises(outcome):
+            runner._renameat2_noreplace(tmp_path / 'a', tmp_path / 'b')

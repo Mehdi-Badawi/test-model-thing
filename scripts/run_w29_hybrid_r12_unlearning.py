@@ -5,6 +5,8 @@ from __future__ import annotations
 from argparse import ArgumentParser
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timezone
+import ctypes
+import errno
 import json
 from multiprocessing import get_context
 import os
@@ -73,6 +75,9 @@ def acquire_held_out_lock(lock_path: Path, freeze: str, workers: int) -> None:
         }, indent=2) + '\n'
         os.write(fd, payload.encode('utf-8'))
         os.fsync(fd)
+    except BaseException:
+        lock_path.unlink(missing_ok=True)  # this call just created it (O_EXCL): never leave a half-written lock
+        raise
     finally:
         os.close(fd)
 
@@ -222,11 +227,39 @@ def acquire_resume_lock(output_dir: Path) -> Path:
     return path
 
 
+_AT_FDCWD, _RENAME_NOREPLACE = -100, 1
+
+
+def _renameat2_noreplace(source: Path, destination: Path) -> bool:
+    """Linux `renameat2(RENAME_NOREPLACE)`: True if renamed; False if unsupported here (non-Linux, no libc symbol,
+    ENOSYS/EINVAL); raises FileExistsError if `destination` exists (even as an empty directory)."""
+    if not (os.name == 'posix' and sys.platform.startswith('linux')):
+        return False
+    try:
+        function = ctypes.CDLL(None, use_errno=True).renameat2
+    except (OSError, AttributeError):
+        return False
+    function.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    function.restype = ctypes.c_int
+    if function(_AT_FDCWD, os.fsencode(source), _AT_FDCWD, os.fsencode(destination), _RENAME_NOREPLACE) == 0:
+        return True
+    code = ctypes.get_errno()
+    if code in (errno.EEXIST, errno.ENOTEMPTY):
+        raise FileExistsError(f'held-out output directory already exists: {destination}')
+    if code in (errno.ENOSYS, errno.EINVAL):
+        return False
+    raise OSError(code, os.strerror(code), str(destination))
+
+
 def _publish_staging(staging: Path, output_dir: Path) -> None:
-    """Atomically move the fully initialized staging directory (lock + started.json) to `output_dir`."""
+    """Atomically move the fully initialized staging directory (lock + started.json) to `output_dir`.
+
+    On Linux `renameat2(RENAME_NOREPLACE)` refuses to replace a concurrently created (even empty) directory;
+    where it is unsupported the pre-check plus `os.rename` is the best-effort fallback."""
     if output_dir.exists():
         raise FileExistsError(f'held-out output directory already exists: {output_dir}')
-    os.rename(str(staging), str(output_dir))
+    if not _renameat2_noreplace(staging, output_dir):
+        os.rename(str(staging), str(output_dir))
 
 
 def _initialize_fresh_output(output_dir: Path, freeze: str, workers: int) -> Path:
@@ -234,18 +267,27 @@ def _initialize_fresh_output(output_dir: Path, freeze: str, workers: int) -> Pat
 
     The directory is built in a private sibling staging directory and renamed into place, so `output_dir`
     never exists without the active-execution lock (no mkdir -> lock window a concurrent --resume-incomplete
-    could slip through). Staging is removed on any failure before publication."""
+    could slip through). On any caught exception (incl. KeyboardInterrupt): before publication the staging
+    directory is removed; after publication only `.resume.lock` is released, leaving the initialized
+    directory resumable. SIGKILL / power loss cannot run these handlers."""
     output_dir.parent.mkdir(parents=True, exist_ok=True)
     if output_dir.exists():
         raise FileExistsError(f'held-out output directory already exists: {output_dir}')
     staging = output_dir.with_name(f'.{output_dir.name}.staging-{os.getpid()}')
     staging.mkdir(parents=False, exist_ok=False)
+    published = False
     try:
         acquire_resume_lock(staging)
         write_json(staging / 'started.json', {'freeze_commit': freeze, 'seeds': list(HELD_OUT_SEEDS), 'workers': workers})
         _publish_staging(staging, output_dir)
+        published = True
     except BaseException:
-        shutil.rmtree(staging, ignore_errors=True)
+        # `staging` no longer existing means the rename already happened even if the interrupt landed before
+        # `published = True` was set; only then is `output_dir/.resume.lock` ours to release.
+        if published or not staging.exists():
+            (output_dir / '.resume.lock').unlink(missing_ok=True)
+        else:
+            shutil.rmtree(staging, ignore_errors=True)
         raise
     return output_dir / '.resume.lock'
 
@@ -278,6 +320,12 @@ def run_held_out_once(freeze: str, workers: int, *, resume_incomplete: bool = Fa
         finally:
             verify_freeze(freeze, REPOSITORY)
         write_json(output_dir / 'complete.json', {'freeze_commit': freeze, 'seeds': list(HELD_OUT_SEEDS)})
+    except BaseException:
+        # Fresh run that failed before output_dir was published: release the one-shot lock THIS call created so a
+        # fresh retry is possible. Once output_dir exists the lock is kept so --resume-incomplete can recover.
+        if not resume_incomplete and not output_dir.exists():
+            lock_path.unlink(missing_ok=True)
+        raise
     finally:
         if resume_lock is not None:
             resume_lock.unlink(missing_ok=True)
