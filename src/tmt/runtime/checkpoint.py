@@ -127,6 +127,33 @@ def validate_config(config: blocks.Config, *, check_registry: bool = True) -> No
             "config key 'tied_head_init_scale'",
             strict = (config.get('tied_head_mode') == 'rmsnorm_scale'),
         )
+    if 'tied_head_alpha' in config:
+        alpha = config['tied_head_alpha']
+        validation.require(not isinstance(alpha, bool), "config key 'tied_head_alpha' cannot be boolean")
+        validation.finite(alpha, "config key 'tied_head_alpha'")
+        validation.require(
+            0.0 <= float(alpha) <= 1.0,
+            f"tied_head_alpha ({alpha}) must be in [0, 1]"
+        )
+    if config.get('tied_head_mode') == 'grad_decoupled':
+        validation.require(
+            'tied_head_alpha' in config,
+            "tied_head_mode 'grad_decoupled' requires config key 'tied_head_alpha'"
+        )
+    if 'untied_vocab_prefix' in config:
+        prefix_k = config['untied_vocab_prefix']
+        validation.instance(prefix_k, int, "config key 'untied_vocab_prefix'")
+        validation.require(not isinstance(prefix_k, bool), "config key 'untied_vocab_prefix' cannot be boolean")
+        validation.positive(prefix_k, "config key 'untied_vocab_prefix'")
+        validation.require(
+            config.get('tied_head_mode') == 'partial_vocab',
+            "config key 'untied_vocab_prefix' requires tied_head_mode='partial_vocab'",
+        )
+    if config.get('tied_head_mode') == 'partial_vocab':
+        validation.require(
+            'untied_vocab_prefix' in config,
+            "tied_head_mode 'partial_vocab' requires config key 'untied_vocab_prefix'",
+        )
     validation.positive(config['temp'], 'config key \'temp\'', strict = False)
 
     for value in config['lr']: validation.positive(value, 'config learning rate key', strict = False)
@@ -281,7 +308,7 @@ def save(path: validation.FilePath, m: model.Model, config: blocks.Config, merge
         saved_config['tie_weights'] = True
     if m.tied_head_mode is not None and m.tied_head_mode != 'plain' and 'tied_head_mode' not in saved_config:
         saved_config['tied_head_mode'] = m.tied_head_mode
-    for extra_key in ('tied_head_rank', 'tied_head_init_scale'):
+    for extra_key in ('tied_head_rank', 'tied_head_init_scale', 'tied_head_alpha', 'untied_vocab_prefix'):
         if extra_key in m.config and extra_key not in saved_config:
             saved_config[extra_key] = m.config[extra_key]
     validate_config(saved_config)
