@@ -340,3 +340,18 @@ Tests added for the real `_score_line` on `*12` vs `*1`, accepted `exact > seman
 - `test/runtime/test_w37b_function_def_recall.py` `e6249c131721a755ffd63bb336f20afe148c2b9d212f12fc170c0d1a95c4a51a`
 
 Only `test/runtime/test_w37b_*.py` was run on Host R WSL1. Full-suite verification stays deferred to the Linux VPS re-audit.
+
+## Verification Note 4 — Complete Scorer Polytope, Registered Parameter Match & Fixture Clarification
+
+This note addresses the three remaining findings from `VPS-REAUDIT3-CODEX-W37B` (0 critical, 0 high, 1 medium, 2 low). Verification used synthetic fixtures and fresh model construction on a development seed. The held-out experiment was not rerun.
+
+- **M1.** For a cell of size `n`, journal validation enforces `0 <= semantic <= ast <= n`, `exact + terminated - n <= semantic`, `obsolete + terminated - n <= ast - semantic`, and `exact + obsolete + terminated - n <= ast`. Exact and obsolete prefixes are disjoint, and unrevised probes have no obsolete hits. All 12 registered bodies parse, and every pair of distinct bodies differs under the semantic scorer. A terminated exact prefix is therefore semantic, while a terminated obsolete prefix is AST-valid and nonsemantic. Both groups draw from the same pool of at most `n - terminated` unterminated probes. The tests cover both requested counterexamples, an isolated violation of the joint bound, valid boundary tuples, and the published summary totals.
+- **L1.** Each journal row requires the six integer counts registered on line 22 of the preregistration and a spread exactly equal to the arm calculation (`133 / 37354`). Both direct validation and journal reconstruction reject uniformly huge counts and off-by-one counts, even when the supplied spread matches the altered counts. The tests also reproduce the registered counts by constructing fresh models.
+- **L2.** Verification Note 3's `0.908` and `0.874` are the rounded published rates for exact recall (`697/768`) and semantic equivalence (`671/768`) for `summary_tree_kv` at load `0.0`, unrevised, pooled across 768 probes. The unit-test fixture scales those rounded rates to synthetic counts of `29/32` and `28/32` in a synthetic revised SWA cell. A separate synthetic pooled row checks the published exact, semantic, and AST-valid totals of `697`, `671`, and `672` out of `768`.
+
+LF SHA-256 digests for this revision
+
+- `src/tmt/runtime/w37b_function_def_recall.py` `07b52bbe262b3b241bcfa97c2862797ec2b8ab4e747137d5193bd07c1daaaac9`
+- `test/runtime/test_w37b_function_def_recall.py` `afa94eacea063a20aedb05cc4db0cb0e1a25f092800fb9f5e5aaac596b5f6c39`
+
+Targeted verification on Host R WSL1 passed all 355 tests under both `umask 0077` and `umask 0022`. Full-suite verification is deferred to the Linux VPS re-audit.

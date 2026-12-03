@@ -72,6 +72,7 @@ FROZEN_FILES = (
 )
 ARMS = ('base_recurrent', 'context_swa', 'summary_tree_kv', 'internal_robin_kv')
 RECURRENT, SWA, SUMMARY, ROBIN = ARMS
+_REGISTERED_PARAMS = {RECURRENT: 37487, SWA: 37354, SUMMARY: 37426, ROBIN: 37426, 'base': 20976, 'reader': 16450}
 BANK_ARMS = (SUMMARY, ROBIN)
 PAIRS = ((ROBIN, SUMMARY), (ROBIN, SWA), (ROBIN, RECURRENT), (SUMMARY, SWA), (SUMMARY, RECURRENT), (SWA, RECURRENT))
 METRICS = ('recall', 'ast_valid', 'semantic_equiv', 'bpb')
@@ -1100,17 +1101,11 @@ def _require_complete_rows(rows, seeds, per_cell):
         or any(type(row['params'][key]) is not type(params[key]) for key in params) for row in rows
     ):
         raise JournalError('parameter counts differ across seeds')
-    if params.keys() != {*ARMS, 'base', 'reader', 'spread'}:
+    if params.keys() != {*_REGISTERED_PARAMS, 'spread'}:
         raise JournalError('parameter record is incomplete or has unregistered keys')
-    if any(type(params[key]) is not int or params[key] < 1 for key in (*ARMS, 'base', 'reader')):
-        raise JournalError('parameter counts must be positive integers')
-    try:
-        counts_finite = all(math.isfinite(float(params[key])) for key in (*ARMS, 'base', 'reader'))
-        spread = parameter_spread({arm: params[arm] for arm in ARMS}) if counts_finite else None
-    except OverflowError as exc:
-        raise JournalError('parameter counts are not finite') from exc
-    if not counts_finite:
-        raise JournalError('parameter counts are not finite')
+    if any(type(params[key]) is not int or params[key] != registered for key, registered in _REGISTERED_PARAMS.items()):
+        raise JournalError('parameter counts must match the registered integers')
+    spread = parameter_spread({arm: params[arm] for arm in ARMS})
     if not isinstance(params['spread'], float) or not 0 <= params['spread'] <= PARAM_TOLERANCE:
         raise JournalError('parameter spread is outside tolerance')
     if params['spread'] != spread:
@@ -1138,10 +1133,12 @@ def _require_complete_rows(rows, seeds, per_cell):
                 raise JournalError(f'invalid ubits at {location}')
             if node['ubits'] > count * GENERATED * MAX_BITS_PER_BYTE * MICRO:
                 raise JournalError(f'ubits exceed the clipped likelihood bound at {location}')
-            # `exact` reads only the first len(body) bytes while ast and semantic read the whole line, so
-            # exact may exceed semantic. A probe that is exact and terminated is the gold line itself.
+            # Terminated exact prefixes are semantic, and terminated obsolete prefixes are valid
+            # and nonsemantic. The two groups also share the same budget of unterminated probes.
             if (not node['semantic'] <= node['ast'] <= count
-                    or node['exact'] + node['terminated'] - count > node['semantic']):
+                    or node['exact'] + node['terminated'] - count > node['semantic']
+                    or node['obsolete'] + node['terminated'] - count > node['ast'] - node['semantic']
+                    or node['exact'] + node['obsolete'] + node['terminated'] - count > node['ast']):
                 raise JournalError(f'inconsistent scorer counts at {location}')
             if node['exact'] + node['obsolete'] > count or (location[2] == 'unrevised' and node['obsolete']):
                 raise JournalError(f'inconsistent obsolete count at {location}')

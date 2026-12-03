@@ -19,6 +19,7 @@ import pytest
 from tmt.model import w37b_function_ast as fast
 from tmt.model.w34_multiscale_kv import MultiScaleReader
 from tmt.runtime import w37b_function_def_recall as bench
+from tmt.runtime.checkpoint import preserve_seed
 from tmt.util.validation import ValidationError
 
 ERRORS = (ValueError, ValidationError)
@@ -471,10 +472,7 @@ def _rows(seeds, per_cell=bench.HP.per_cell, lags=bench.LAGS):
             }
             for load in bench.LOADS
         }
-        params = {
-            bench.RECURRENT: 37487, bench.SWA: 37354, bench.SUMMARY: 37426, bench.ROBIN: 37426,
-            'base': 20976, 'reader': 16450,
-        }
+        params = bench._REGISTERED_PARAMS.copy()
         params['spread'] = bench.parameter_spread({arm: params[arm] for arm in bench.ARMS})
         rows.append(dict(seed=seed, params=params, cells=cells, seconds=0.0, losses={}, dense_dims={}))
     return rows
@@ -793,6 +791,25 @@ def test_parameter_records_must_be_complete_and_self_consistent(change):
             params['spread'] = 0.0001
     with pytest.raises(ValidationError):
         bench._require_complete_rows(rows, bench.DEV_SEEDS, 8)
+
+
+@pytest.mark.parametrize('key', [None, bench.SWA, 'base', 'reader'], ids=['all-10-to-308', 'swa', 'base', 'reader'])
+def test_unregistered_parameter_counts_fail_validation_and_rebuild(tmp_path, key):
+    counts = bench._REGISTERED_PARAMS.copy()
+    if key is None:
+        counts = dict.fromkeys(counts, 10 ** 308)
+    else:
+        counts[key] += 1
+    spread = bench.parameter_spread({arm: counts[arm] for arm in bench.ARMS})
+    rows = _rows(bench.HELDOUT_SEEDS)
+    for row in rows:
+        row['params'] = dict(counts, spread=spread)
+    with pytest.raises(bench.JournalError, match='registered integers'):
+        bench._require_complete_rows(rows, bench.HELDOUT_SEEDS, bench.HP.per_cell)
+    journal = tmp_path / 'recorded.rows.jsonl'
+    _write_journal(journal, rows)
+    with pytest.raises(bench.JournalError, match='registered integers'):
+        bench.rebuild_from_journal(journal, FREEZE)
 
 
 def test_recovery_reads_the_freeze_only_from_a_complete_lock(tmp_path):
@@ -1525,6 +1542,22 @@ def test_four_arms_are_parameter_matched_within_two_percent(tiny):
     assert not hasattr(tiny[0]['writer'], 'parameters')
 
 
+def test_registered_parameter_counts_match_fresh_models():
+    seed = bench.DEV_SEEDS[0]
+    with preserve_seed():
+        base = bench.build_base(seed, bench.HP)
+        vocab = base.encoder.embed.weight.shape[0]
+        reader = MultiScaleReader(vocab, bench.READER_WIDTH)
+        base_count = base.count()
+        reader_count = bench.w34._count_params(reader)
+        target = base_count + reader_count
+        counts = {bench.SUMMARY: target, bench.ROBIN: target, 'base': base_count, 'reader': reader_count}
+        for arm in (bench.RECURRENT, bench.SWA):
+            dim = bench.match_dense(arm, target, bench.HP)
+            counts[arm] = bench.build_stack_model(bench.dense_config(arm, dim, bench.HP), model_seed=seed).count()
+    assert bench._REGISTERED_PARAMS == counts
+
+
 def test_reader_masks_every_slot_inside_the_local_window():
     reader = MultiScaleReader(257, 16)
     rarity = mx.ones(257)
@@ -1908,6 +1941,25 @@ def test_scorer_invariants_hold_for_every_outcome_of_the_real_scorer():
         assert got['exact'] + got['terminated'] - 1 <= got['semantic']
 
 
+def test_registered_bodies_parse_and_every_distinct_terminated_old_body_scores_obsolete():
+    bodies = tuple(op + digit for op in '+-*' for digit in '1234')
+    assert bench.BODIES == bodies
+    ep = bench.make_probes(11, 0.0, 'revised', 48, 4)[0]
+    prefix = bench._prefix_text(ep)
+    for body in bodies:
+        assert fast.ast_valid(prefix + body), body
+        assert fast.semantically_equivalent(prefix + body, prefix + body), body
+        for old_body in bodies:
+            if old_body == body:
+                continue
+            assert not fast.semantically_equivalent(prefix + old_body, prefix + body), (old_body, body)
+            revised = replace(ep, body=body, old_body=old_body)
+            generated = (old_body + '\n').encode('ascii')
+            assert bench._score_line(revised, generated) == dict(
+                exact=0, ast=1, semantic=0, obsolete=1, terminated=1,
+            ), (old_body, body)
+
+
 def test_journal_accepts_exact_above_semantic_and_rejects_the_true_impossibilities():
     n = bench.HP.per_cell
     rows = _rows(bench.HELDOUT_SEEDS)
@@ -1922,6 +1974,40 @@ def test_journal_accepts_exact_above_semantic_and_rejects_the_true_impossibiliti
         _swa(broken, **bad)
         with pytest.raises(bench.JournalError, match = 'scorer counts'):
             bench._require_complete_rows(broken, bench.HELDOUT_SEEDS, n)
+
+
+@pytest.mark.parametrize(('exact', 'obsolete', 'terminated', 'semantic', 'ast'), [
+    (16, 16, 32, 16, 16),
+    (0, 32, 32, 1, 32),
+    (16, 16, 24, 8, 16),
+], ids=['vps-reaudit3', 'obsolete-overlap', 'joint-bound-only'])
+def test_journal_rejects_impossible_terminated_prefix_counts(exact, obsolete, terminated, semantic, ast):
+    rows = _rows(bench.HELDOUT_SEEDS, 32)
+    _swa(rows, exact=exact, obsolete=obsolete, terminated=terminated, semantic=semantic, ast=ast)
+    with pytest.raises(bench.JournalError, match='scorer counts'):
+        bench._require_complete_rows(rows, bench.HELDOUT_SEEDS, 32)
+
+
+@pytest.mark.parametrize(('exact', 'obsolete', 'terminated', 'semantic', 'ast'), [
+    (16, 16, 32, 16, 32),
+    (0, 32, 32, 0, 32),
+    (32, 0, 32, 32, 32),
+    (32, 0, 0, 0, 0),
+    (0, 0, 32, 0, 0),
+], ids=['mixed', 'all-obsolete', 'all-exact', 'unterminated-exact', 'all-invalid'])
+def test_journal_accepts_scorer_boundary_counts(exact, obsolete, terminated, semantic, ast):
+    rows = _rows(bench.HELDOUT_SEEDS, 32)
+    _swa(rows, exact=exact, obsolete=obsolete, terminated=terminated, semantic=semantic, ast=ast)
+    bench._require_complete_rows(rows, bench.HELDOUT_SEEDS, 32)
+
+
+def test_journal_accepts_published_summary_counts_in_a_synthetic_pooled_row():
+    seeds = bench.DEV_SEEDS[:1]
+    rows = _rows(seeds, 768)
+    summary = rows[0]['cells']['0.0']['unrevised']['48'][bench.SUMMARY]
+    summary.update(exact=697, semantic=671, ast=672, terminated=671)
+    summary['bank'].update(hits=768, hit_correct=697)
+    bench._require_complete_rows(rows, seeds, 768)
 
 
 @pytest.mark.parametrize('depth', [2000, 200000])
