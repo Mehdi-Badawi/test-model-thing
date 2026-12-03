@@ -24,6 +24,7 @@ CONTEXT = 4
 SUPPORT = 20
 VOCAB = 256
 ORDER = CONTEXT
+WINDOW = 24
 
 
 def normalized(vector):
@@ -117,7 +118,7 @@ class BranchProfile:
 
 
 def teacher_index(query_windows, slot_windows, query_byte, predecessor, slots, valid, rarity, *, identity=True):
-    """Prefer an exact one-byte identity hit, otherwise the newest overlapping bag."""
+    """Rank by weighted overlap, with an identity bonus and a small recency term."""
     live = valid & (slots > 0)
     bag = overlap_scores(query_windows, slot_windows, rarity)
     one = predecessor == query_byte[..., None]
@@ -212,9 +213,20 @@ class MultiScaleReader(nn.Module):
         loss = nn.losses.cross_entropy(bag_logits, bag_teacher) + nn.losses.cross_entropy(identity_logits, identity_teacher)
         return weighted_mean(loss, successors)
 
-    def __call__(self, base_logits, tokens, positions, slots, valid, rarity):
-        weights = mx.softmax(self.attention_logits(tokens, positions, slots, valid, rarity), axis=-1)
+    def __call__(self, base_logits, tokens, positions, slots, valid, rarity, *, window=WINDOW):
+        if type(window) is not int or window < 1:
+            raise ValueError('causal window must be a positive integer')
+        if (positions.ndim != 2 or slots.ndim != 3 or positions.shape != slots.shape[:-1]
+                or valid.shape != slots.shape or valid.dtype != mx.bool_
+                or not mx.issubdtype(positions.dtype, mx.integer)
+                or not mx.issubdtype(slots.dtype, mx.integer)):
+            raise ValueError('causal masking requires integer positions and a boolean slot mask of matching shape')
+        # Cast before subtraction so early queries cannot underflow unsigned indices.
+        cutoff = positions.astype(mx.int64)[..., None] - window
+        live = valid & (slots > 0) & (slots <= cutoff) & (slots < tokens.shape[1])
+        safe_slots = mx.where(live, slots, 0)
+        weights = mx.softmax(self.attention_logits(tokens, positions, safe_slots, live, rarity), axis=-1)
         rows = mx.arange(tokens.shape[0])[:, None, None]
-        stored = mx.softmax(self.values(), axis=-1)[tokens[rows, mx.maximum(slots, 0)]]
+        stored = mx.softmax(self.values(), axis=-1)[tokens[rows, safe_slots]]
         memory = mx.sum(weights[..., :-1, None] * stored, axis=-2)
         return memory + weights[..., -1, None] * mx.softmax(base_logits, axis=-1)

@@ -10,6 +10,7 @@ import pytest
 
 import importlib.util
 from pathlib import Path
+from types import SimpleNamespace
 
 from tmt.model.w32b_retention_neural import NeuralReader
 from tmt.model.w33_generalized_kv import ContextReader, ContextSurprise
@@ -89,6 +90,52 @@ def test_multiscale_address_keeps_a_shared_predecessor_distinct():
     same = mx.array([[8, 1, 2, 3, 9, 8, 1, 2, 3, 9]])
     tied = reader.addresses(same, rarity)
     assert mx.allclose(tied[:, 4], tied[:, 9]).item()
+
+
+@pytest.mark.parametrize('identity', [False, True])
+def test_frozen_teachers_weight_overlap_before_recency(identity):
+    rarity = mx.array([0.0, 1.0, 8.0, 1.0, 1.0, 1.0])
+    query = mx.array([[[1, 2, 3, 4]]])
+    slots = mx.array([[[5, 40]]])
+    predecessors = mx.array([[[4, 4]]])
+    valid = mx.ones(slots.shape, dtype=mx.bool_)
+    windows = mx.array([[[[1, 2, 3, 4], [5, 5, 5, 4]]]])
+    assert teacher_index(query, windows, query[..., -1], predecessors, slots, valid, rarity,
+                         identity=identity).item() == 0
+    tied_windows = mx.broadcast_to(windows[:, :, :1], windows.shape)
+    assert teacher_index(query, tied_windows, query[..., -1], predecessors, slots, valid, rarity,
+                         identity=identity).item() == 1
+
+
+def test_reader_masks_future_and_local_slots_even_when_marked_valid():
+    mx.random.seed(7)
+    reader = MultiScaleReader(32, 8)
+    tokens = mx.array([[4] * 3 + [1, 2] + [4] * 23 + [3, 5]])
+    positions = mx.array([[27]], dtype=mx.uint32)
+    slots = mx.array([[[3, 4, 28, 29]]])
+    valid = mx.array([[[True, False, False, False]]])
+    rarity = mx.array([0.0] + [1.0] * 31)
+    base = mx.zeros((1, 1, 32))
+
+    def frozen_prediction(mask):
+        weights = mx.softmax(reader.attention_logits(tokens, positions, slots, mask, rarity), axis=-1)
+        stored = mx.softmax(reader.values(), axis=-1)[tokens[:, slots[0]]]
+        return mx.sum(weights[..., :-1, None] * stored, axis=-2) + weights[..., -1, None] * mx.softmax(base, axis=-1)
+
+    expected = frozen_prediction(valid)
+    forged = mx.ones_like(valid)
+    assert not mx.array_equal(frozen_prediction(forged), expected).item()
+    assert mx.array_equal(reader(base, tokens, positions, slots, forged, rarity), expected).item()
+    assert mx.array_equal(reader(base, tokens, positions, slots, valid, rarity), expected).item()
+    with pytest.raises(ValueError, match='causal masking'):
+        reader(base, tokens, positions, slots, forged.astype(mx.int32), rarity)
+    with pytest.raises(ValueError, match='causal window'):
+        reader(base, tokens, positions, slots, forged, rarity, window=True)
+
+
+def test_teacher_diagnostic_refuses_held_out_seeds():
+    with pytest.raises(ValueError, match='only development seeds'):
+        bench.dev_teacher_diagnostic(bench.HELDOUT_SEEDS[0])
 
 
 def test_training_and_prediction_do_not_read_generator_annotations(monkeypatch):
@@ -233,7 +280,120 @@ def test_held_out_runner_enforces_the_lock_and_the_full_grid(monkeypatch):
     with pytest.raises(ValueError, match='full training'):
         bench.run_benchmark('held_out', 1, hp=replace(bench.HP, per_cell=4), freeze='abc')
     with pytest.raises(ValueError, match='frozen grid'):
-        bench.run_benchmark('held_out', 1, freeze=None)
+        bench.run_benchmark('held_out', 4, freeze=None)
+
+
+@pytest.mark.parametrize('change', ['updates', 'slots', 'cells', 'cell_order', 'seed_type', 'workers_float', 'workers_bool'])
+def test_invalid_frozen_settings_fail_before_lock_creation(tmp_path, monkeypatch, change):
+    lock = tmp_path / 'held_out.lock'
+    monkeypatch.setattr(bench, 'CANONICAL_LOCK', str(lock))
+    monkeypatch.setattr(bench, 'HELDOUT_LOCK', lock)
+    monkeypatch.setattr(bench, 'RUN_ROOT', tmp_path)
+    monkeypatch.setattr(bench.os, 'nice', lambda _delta: 10)
+    monkeypatch.setattr(bench.os, 'uname', lambda: SimpleNamespace(nodename='DESKTOP-RQ4U46R', release='-Microsoft'))
+    monkeypatch.setenv('WSL_DISTRO_NAME', 'Ubuntu')
+    monkeypatch.setattr(bench, 'frozen_identity', lambda _freeze: {'commit': 'fixture'})
+    workers, hp, bank = 4, bench.HP, bench.BANK
+    if change == 'updates':
+        hp = replace(hp, updates=800.0)
+    elif change == 'slots':
+        bank = replace(bank, slots=16.0)
+    elif change == 'cells':
+        monkeypatch.setattr(bench.w31, 'CELLS', bench.w31.CELLS[:-1])
+    elif change == 'cell_order':
+        monkeypatch.setattr(bench.w31, 'CELLS', bench.w31.CELLS[::-1])
+    elif change == 'seed_type':
+        monkeypatch.setattr(bench, 'HELDOUT_SEEDS', (float(bench.HELDOUT_SEEDS[0]), *bench.HELDOUT_SEEDS[1:]))
+    else:
+        workers = 4.0 if change == 'workers_float' else True
+    with pytest.raises(ValueError):
+        bench.run_benchmark('held_out', workers, hp=hp, bank=bank, freeze='fixture', lock=str(lock))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_lock_rejects_alias_and_noncyclic_symlink(tmp_path, monkeypatch):
+    target = tmp_path / 'target'
+    target.touch()
+    lock = tmp_path / 'held_out.lock'
+    monkeypatch.setattr(bench, 'CANONICAL_LOCK', str(lock))
+    monkeypatch.setattr(bench, 'HELDOUT_LOCK', lock)
+    assert bench.lock_is_canonical(str(lock))
+    with pytest.raises(SystemExit) as blocked:
+        bench.run_benchmark('held_out', 4, freeze='fixture', lock=str(tmp_path / '..' / tmp_path.name / lock.name))
+    assert blocked.value.code == 2
+    assert not lock.exists()
+    lock.symlink_to(target)
+    assert not bench.lock_is_canonical(str(lock))
+
+
+def _journal_rows(seeds, per_cell=64, spans=(48, 80, 128)):
+    probes = {
+        arm: dict(
+            bank=dict(n=per_cell, hits=per_cell, bank_hit=1.0, code_offers=1, code_writes=0),
+            reader=dict(n=per_cell, correct=per_cell, hit_correct=per_cell, recall=1.0, unrestricted_recall=1.0),
+        )
+        for arm in bench.ARMS
+    }
+    cells = {
+        regime: {str(load): {cell: {str(span): probes for span in spans} for cell in bench.w31.CELLS}
+                 for load in bench.w31.RATIOS}
+        for regime in bench.REGIMES
+    }
+    return [dict(seed=seed, params={'base': 1}, cells=cells, seconds=0.0) for seed in seeds]
+
+
+@pytest.mark.parametrize(('per_cell', 'spans'), [(8, (48, 80, 128)), (64, (48, 80))])
+def test_incomplete_grid_cannot_publish_from_runner_or_cli(tmp_path, monkeypatch, capsys, per_cell, spans):
+    rows = _journal_rows(bench.HELDOUT_SEEDS, per_cell, spans)
+    journal = tmp_path / 'recorded.rows.jsonl'
+    journal.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+    out = tmp_path / 'recovered.json'
+    with pytest.raises(SystemExit) as rejected:
+        _main()(['--publish-from-journal', str(journal), '--out', str(out)])
+    assert rejected.value.code == 2
+    assert 'incomplete' in capsys.readouterr().err
+    assert not out.exists()
+
+    dev_rows = {row['seed']: row for row in _journal_rows(bench.DEV_SEEDS, per_cell, spans)}
+    monkeypatch.setattr(bench, 'RUN_ROOT', tmp_path)
+    monkeypatch.setattr(bench.os, 'nice', lambda _delta: 10)
+    monkeypatch.setattr(bench.os, 'uname', lambda: SimpleNamespace(nodename='DESKTOP-RQ4U46R', release='-Microsoft'))
+    monkeypatch.setenv('WSL_DISTRO_NAME', 'Ubuntu')
+    monkeypatch.setattr(bench.concurrent.futures, 'ProcessPoolExecutor',
+                        lambda max_workers, mp_context: ThreadPoolExecutor(max_workers=max_workers))
+    monkeypatch.setattr(bench, 'run_job', lambda seed, *_args: dev_rows[seed])
+    with pytest.raises(ValueError, match='incomplete'):
+        bench.run_benchmark('dev', 1)
+    assert not (tmp_path / 'dev.json').exists()
+
+
+def test_cli_rebuilds_sorted_payload_and_cleans_up_on_collision(tmp_path, monkeypatch, capsys):
+    def forbidden(*args, **kwargs):
+        pytest.fail('journal publication used workers or the lock')
+
+    monkeypatch.setattr(bench, 'acquire_lock', forbidden)
+    monkeypatch.setattr(bench, 'lock_is_canonical', forbidden)
+    monkeypatch.setattr(bench.concurrent.futures, 'ProcessPoolExecutor', forbidden)
+    journal = tmp_path / 'recorded.rows.jsonl'
+    rows = _journal_rows(bench.HELDOUT_SEEDS)
+    raw = ''.join(json.dumps(row) + '\n' for row in reversed(rows)).encode()
+    journal.write_bytes(raw)
+    out = tmp_path / 'recovered.json'
+    args = ['--publish-from-journal', str(journal), '--out', str(out)]
+    _main()(args)
+    published = out.read_bytes()
+    payload = json.loads(published)
+    assert payload['status'] == 'complete'
+    assert payload['rows'] == rows
+    assert payload['contrasts'] == bench.paired_results(rows)
+    assert payload['disclosure'] == bench.pooled_disclosure(rows)
+    with pytest.raises(SystemExit) as collision:
+        _main()(args)
+    assert collision.value.code == 2
+    stderr = capsys.readouterr().err
+    assert 'File exists' in stderr and 'Traceback' not in stderr
+    assert out.read_bytes() == published and journal.read_bytes() == raw
+    assert set(tmp_path.iterdir()) == {out, journal}
 
 
 def test_lock_is_exclusive_and_publication_is_atomic(tmp_path, monkeypatch):

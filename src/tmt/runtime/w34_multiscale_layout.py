@@ -27,14 +27,17 @@ from mlx.utils import tree_flatten
 from tmt.model.w31_unsup_salience_sparse import sparse_selection
 from tmt.model.w32b_retention_neural import NeuralReader, TransitionUtility
 from tmt.model.w33_generalized_kv import ContextReader, ContextSurprise
-from tmt.model.w34_multiscale_kv import BranchProfile, MultiScaleReader
+from tmt.model.w34_multiscale_kv import BranchProfile, MultiScaleReader, ending_windows, overlap_scores, teacher_index
 from tmt.runtime import w33_layout_generalization as w33
 
 w31 = w33.w31
 w32 = w33.w32
 BASE = '71e932be2ccb17add58fd5bf98f84c01c4d2fcef'
 DEV_SEEDS = (11, 22, 33)
-HELDOUT_SEEDS = (41501, 41512, 41523, 41534, 41545, 41556, 41567, 41578)
+_FROZEN_SEEDS = (41501, 41512, 41523, 41534, 41545, 41556, 41567, 41578)
+HELDOUT_SEEDS = _FROZEN_SEEDS
+_FROZEN_CELLS = ('K8', 'K16', 'revised', 'unrevised')
+_FROZEN_WORKERS = 4
 RUN_ROOT = Path('/var/tmp/tmt-w34-d52-multiscale-kv')
 CANONICAL_LOCK = '/var/tmp/tmt-w34-d52-multiscale-kv/held_out.lock'
 HELDOUT_LOCK = Path(CANONICAL_LOCK)
@@ -51,8 +54,8 @@ BASELINES = (CARRIED, CONTEXT)
 REGIMES = w33.REGIMES
 METRICS = ('recall', 'unrestricted_recall', 'acc_given_hit', 'bank_hit')
 PRIMARY_CELLS = ('K16', 'revised')
-HP = w32.HP
-BANK = w33.BANK
+_FROZEN_HP = HP = w32.HP
+_FROZEN_BANK = BANK = w33.BANK
 TIED_CUTOFF = 0.5
 READER_WIDTH = w33.READER_WIDTH
 REPRESENTATION_STRIDE = w33.REPRESENTATION_STRIDE
@@ -65,14 +68,9 @@ def lock_is_canonical(text):
         return False
     path = Path(text)
     try:
-        # A cyclic link raises OSError (ELOOP) or RuntimeError. A missing lock does not.
-        if path.is_symlink() or path.exists():
-            os.stat(path)
-        resolved = path.resolve()
-        expected = HELDOUT_LOCK.resolve()
+        return path.is_absolute() and path == HELDOUT_LOCK and path.resolve() == path and not path.is_symlink()
     except (RuntimeError, OSError):
         return False
-    return path.is_absolute() and resolved == expected
 
 
 def _rarity(writer, vocab):
@@ -105,6 +103,14 @@ def _fit_reader(reader, loss_of, batches, learning_rate, steps):
         optimizer.update(reader, grad)
         mx.eval(reader.parameters(), optimizer.state, loss)
     return float(loss.item())
+
+
+def _fit_multi_representation(reader, rarity, batches):
+    return _fit_reader(
+        reader,
+        lambda tokens: nn.value_and_grad(reader, lambda ids: reader.representation_loss(ids, rarity))(tokens),
+        batches, 0.03, lambda rows: rows[::REPRESENTATION_STRIDE],
+    )
 
 
 def train(seed, hp, bank):
@@ -142,11 +148,7 @@ def train(seed, hp, bank):
             lambda tokens: nn.value_and_grad(context, lambda ids: context.representation_loss(ids, context_rarity))(tokens),
             batches, 0.03, lambda rows: rows[::REPRESENTATION_STRIDE],
         ),
-        'multi_representation': _fit_reader(
-            multi,
-            lambda tokens: nn.value_and_grad(multi, lambda ids: multi.representation_loss(ids, multi_rarity))(tokens),
-            batches, 0.03, lambda rows: rows[::REPRESENTATION_STRIDE],
-        ),
+        'multi_representation': _fit_multi_representation(multi, multi_rarity, batches),
     }
     carried.key.freeze()
     context.key.freeze()
@@ -215,6 +217,8 @@ def predict(base, readers, writers, banks, rarities, prefixes):
         live = trace['valid'][rows, positions]
         if arm == CARRIED:
             outputs[arm] = readers[arm](baseline, tokens, positions, slot, live)
+        elif arm == MULTI:
+            outputs[arm] = readers[arm](baseline, tokens, positions, slot, live, rarity, window=banks[arm].window)
         else:
             outputs[arm] = readers[arm](baseline, tokens, positions, slot, live, rarity)
         traces[arm] = trace
@@ -229,12 +233,70 @@ def probe_cell(base, readers, writers, banks, rarities, episodes):
     }
 
 
+def _probe_episodes(seed, regime, ratio, cell, span, per_cell):
+    rng_seed = seed * 100003 + 1000 * w31.CELLS.index(cell) + span + 17 * REGIMES.index(regime)
+    rng, noise = random.Random(rng_seed), random.Random(rng_seed + 10000)
+    return [make_episode(rng, noise, span, cell, ratio, w31.ANSWER_CHARS[i % 4], regime) for i in range(per_cell)]
+
+
+def dev_teacher_diagnostic(seed):
+    """Count older-than-newest teacher choices at the final queries of a dev seed."""
+    if type(seed) is not int or seed not in DEV_SEEDS:
+        raise ValueError('teacher diagnostic accepts only development seeds')
+    batches = list(w31.train_batches(seed, HP))
+    writer = BranchProfile(stream for batch in batches for stream in batch)
+    vocab = w32.build_model(seed, HP).encoder.embed.weight.shape[0]
+    mx.random.seed(seed + 30000)
+    reader = MultiScaleReader(vocab, READER_WIDTH)
+    rarity = _rarity(writer, vocab)
+    _fit_multi_representation(reader, rarity, batches)
+    # Only the frozen representation key and the writer determine bank addresses.
+    bank = replace(BANK, cutoff=TIED_CUTOFF)
+    result = {}
+    for regime in REGIMES:
+        for ratio in w31.RATIOS:
+            counts = dict(probes=0, bag_matches=0, bag_older=0, identity_matches=0, identity_older=0)
+            for cell in w31.CELLS:
+                for span in w31.SPANS:
+                    episodes = _probe_episodes(seed, regime, ratio, cell, span, HP.per_cell)
+                    prefixes = [ep.text[:-1] for ep in episodes]
+                    tokens = w31.pad_tokens(prefixes)
+                    positions = mx.array([len(prefix) - 1 for prefix in prefixes])[:, None]
+                    rows = mx.arange(len(prefixes))[:, None]
+                    trace = bank_trace(MULTI, writer, reader, bank, prefixes, tokens, rarity)
+                    slots = trace['index'][rows, positions]
+                    valid = trace['valid'][rows, positions]
+                    predecessors = mx.maximum(slots - 1, 0)
+                    windows = ending_windows(tokens)
+                    q_windows, s_windows = windows[rows, positions], windows[rows[..., None], predecessors]
+                    q_byte, s_byte = tokens[rows, positions], tokens[rows[..., None], predecessors]
+                    live = valid & (slots > 0)
+                    bag_matches = live & (overlap_scores(q_windows, s_windows, rarity) > 0)
+                    exact = live & (s_byte == q_byte[..., None])
+                    identity_matches = mx.where(mx.any(exact, axis=-1, keepdims=True), exact, bag_matches)
+                    counts['probes'] += len(prefixes)
+                    for name, matches in (('bag', bag_matches), ('identity', identity_matches)):
+                        latest = mx.max(mx.where(matches, slots, 0), axis=-1)
+                        choice = teacher_index(
+                            q_windows, s_windows, q_byte, s_byte, slots, valid, rarity, identity=name == 'identity',
+                        )
+                        padded = mx.concatenate([slots, mx.zeros_like(slots[..., :1])], axis=-1)
+                        selected = mx.take_along_axis(padded, choice[..., None], axis=-1)[..., 0]
+                        counts[f'{name}_matches'] += int((latest > 0).sum().item())
+                        counts[f'{name}_older'] += int(((selected > 0) & (selected < latest)).sum().item())
+            result[regime, ratio] = counts
+    return result
+
+
 def run_job(seed, hp, bank, freeze=None):
+    if type(seed) is not int:
+        raise ValueError('seed must be an integer')
     if seed not in DEV_SEEDS:
         if seed not in HELDOUT_SEEDS or freeze is None:
             raise ValueError('seed is outside the active development or held-out grid')
         lock = json.loads(HELDOUT_LOCK.read_bytes())
-        if lock['pid'] != os.getppid() or lock['freeze'] != freeze or tuple(lock['seeds']) != HELDOUT_SEEDS:
+        if (lock['pid'] != os.getppid() or lock['freeze'] != freeze
+                or not _same_grid(tuple(lock['seeds']), HELDOUT_SEEDS)):
             raise ValueError('held-out worker requires the owning runner and its canonical lock')
         if lock['lock'] != CANONICAL_LOCK:
             raise ValueError('held-out worker requires the canonical lock path')
@@ -246,15 +308,10 @@ def run_job(seed, hp, bank, freeze=None):
         cells[regime] = by_ratio = {}
         for ratio in w31.RATIOS:
             by_ratio[str(ratio)] = by_cell = {}
-            for cell_id, cell in enumerate(w31.CELLS):
+            for cell in w31.CELLS:
                 by_cell[cell] = by_span = {}
                 for span in w31.SPANS:
-                    rng_seed = seed * 100003 + 1000 * cell_id + span + 17 * REGIMES.index(regime)
-                    rng, noise = random.Random(rng_seed), random.Random(rng_seed + 10000)
-                    episodes = [
-                        make_episode(rng, noise, span, cell, ratio, w31.ANSWER_CHARS[i % 4], regime)
-                        for i in range(hp.per_cell)
-                    ]
+                    episodes = _probe_episodes(seed, regime, ratio, cell, span, hp.per_cell)
                     by_span[str(span)] = probe_cell(base, readers, writers, banks, rarities, episodes)
     return dict(
         seed=seed, losses=losses, cells=cells, train_sec=train_sec, seconds=time.monotonic() - start,
@@ -472,22 +529,103 @@ def rows_match_journal(memory, disk):
     return memory, disk
 
 
-def _require_held_out_grid(hp, bank, freeze, dev_name):
-    if not lock_is_canonical(CANONICAL_LOCK):
-        raise SystemExit(2)
-    if hp.updates != 800 or hp.per_cell != 64 or hp.batch_mult != 6 or bank != BANK:
+def _same_grid(actual, expected):
+    return type(actual) is type(expected) and actual == expected and all(
+        type(value) is type(reference) for value, reference in zip(actual, expected)
+    )
+
+
+def _same_settings(actual, expected):
+    return type(actual) is type(expected) and actual == expected and all(
+        type(value) is type(reference) for value, reference in zip(asdict(actual).values(), asdict(expected).values())
+    )
+
+
+def _require_held_out_grid(hp, bank, workers):
+    if not _same_settings(hp, _FROZEN_HP) or not _same_settings(bank, _FROZEN_BANK):
         raise ValueError('held-out mode requires the full training and probe grid')
-    if hp != HP or not freeze or dev_name != 'dev':
-        raise ValueError('held-out mode requires the frozen grid and commit')
-    if HELDOUT_SEEDS != (41501, 41512, 41523, 41534, 41545, 41556, 41567, 41578):
+    if not _same_grid(HELDOUT_SEEDS, _FROZEN_SEEDS):
         raise ValueError('held-out mode requires the full eight-seed grid')
+    if (not _same_grid(w31.CELLS, _FROZEN_CELLS) or not _same_grid(w31.SPANS, (48, 80, 128))
+            or not _same_grid(w31.RATIOS, (0.0, 0.15, 0.40)) or not _same_grid(REGIMES, (
+                'adjacent', 'nonadjacent_multibyte', 'nonadjacent_lexical_overlap',
+            ))):
+        raise ValueError('held-out mode requires the registered regime, load, cell and span grid')
+    if type(workers) is not int or workers != _FROZEN_WORKERS:
+        raise ValueError('held-out mode requires four workers')
 
 
-def run_benchmark(mode, workers, *, hp=HP, bank=BANK, freeze=None, dev_name='dev'):
-    if mode not in ('dev', 'held_out') or not 1 <= workers <= 4:
+def _require_complete_rows(rows, seeds, per_cell):
+    if not _same_grid(tuple(row.get('seed') for row in rows), seeds):
+        raise ValueError('incomplete grid or invalid seed identities')
+    params = rows[0].get('params')
+    if not isinstance(params, dict) or any(row.get('params') != params for row in rows):
+        raise ValueError('parameter counts differ across seeds')
+
+    def require_keys(mapping, keys, location):
+        if not isinstance(mapping, dict) or mapping.keys() != set(keys):
+            raise ValueError(f'incomplete grid at {location}')
+
+    dimensions = (REGIMES, tuple(map(str, w31.RATIOS)), w31.CELLS, tuple(map(str, w31.SPANS)), ARMS)
+
+    def check_grid(node, axes, location):
+        if axes:
+            require_keys(node, axes[0], location)
+            for key, child in node.items():
+                check_grid(child, axes[1:], (*location, key))
+        else:
+            require_keys(node, ('bank', 'reader'), location)
+            for kind, scores in node.items():
+                count = scores.get('n') if isinstance(scores, dict) else None
+                if type(count) is not int or count != per_cell:
+                    raise ValueError(f'incomplete probe count at {location}, {kind}')
+
+    for row in rows:
+        check_grid(row.get('cells'), dimensions, (row['seed'],))
+
+
+def _build_payload(rows, mode, seeds, hp, bank, workers, *, niceness=None, freeze=None, wall_sec=None):
+    _require_complete_rows(rows, seeds, hp.per_cell)
+    contrasts = paired_results(rows)
+    disclosure = pooled_disclosure(rows)
+    return dict(
+        status='complete', mode=mode, seeds=list(seeds), arms=ARMS, regimes=REGIMES, metrics=METRICS,
+        hp=asdict(hp), carried_bank=asdict(bank), tied_cutoff=TIED_CUTOFF, workers=workers,
+        niceness=niceness, freeze=freeze, rows=rows, wall_sec=wall_sec,
+        contrasts=contrasts, disclosure=disclosure, decisions=decision_summary(contrasts, disclosure),
+        statistic=(
+            'Holm uses paired within-seed rates of w34_multiscale_kv minus each baseline. '
+            'An unavailable conditional contrast stays in the family through a placeholder '
+            'p_raw of 1.0 and therefore ranks last. disclosure.pooled_* is the count ratio '
+            'and is not the test statistic.'
+        ),
+    )
+
+
+def rebuild_from_journal(journal):
+    """Recompute the held-out payload using the journal and the registered grid."""
+    _require_held_out_grid(HP, BANK, _FROZEN_WORKERS)
+    return _build_payload(load_journal(Path(journal)), 'held_out', HELDOUT_SEEDS, HP, BANK, _FROZEN_WORKERS)
+
+
+def publish_from_journal(journal, out):
+    out = Path(out)
+    if out.resolve() == Path(CANONICAL_LOCK):
+        raise FileExistsError(f'output is reserved for the held-out lock: {out}')
+    payload = rebuild_from_journal(journal)
+    w31.publish_output(out, payload)
+    return payload
+
+
+def run_benchmark(mode, workers, *, hp=HP, bank=BANK, freeze=None, dev_name='dev', lock=CANONICAL_LOCK):
+    if mode not in ('dev', 'held_out') or type(workers) is not int or not 1 <= workers <= 4:
         raise ValueError('use dev or held_out with one to four workers')
     if mode == 'held_out':
-        _require_held_out_grid(hp, bank, freeze, dev_name)
+        if not lock_is_canonical(lock):
+            raise SystemExit(2)
+        _require_held_out_grid(hp, bank, workers)
+        if type(freeze) is not str or not freeze or dev_name != 'dev':
+            raise ValueError('held-out mode requires the frozen grid and commit')
     if os.nice(0) < 10:
         raise ValueError('use dev or held_out with one to four workers and nice -n 10')
     host = os.uname()
@@ -533,23 +671,12 @@ def run_benchmark(mode, workers, *, hp=HP, bank=BANK, freeze=None, dev_name='dev
                 flush=True,
             )
     rows, disk = rows_match_journal(rows, load_journal(journal))
-    if [row['seed'] for row in rows] != list(seeds) or any(row['params'] != rows[0]['params'] for row in rows):
-        raise ValueError('seed identities or parameter counts differ')
-    contrasts = paired_results(disk)
-    if contrasts != paired_results(rows):
-        raise ValueError('journal recomputation disagrees with the in-memory contrasts')
-    disclosure = pooled_disclosure(disk)
-    payload = dict(
-        status='complete', mode=mode, seeds=list(seeds), arms=ARMS, regimes=REGIMES, metrics=METRICS,
-        hp=asdict(hp), carried_bank=asdict(bank), tied_cutoff=TIED_CUTOFF, workers=workers,
-        niceness=os.nice(0), freeze=identity, rows=disk, wall_sec=time.monotonic() - start,
-        contrasts=contrasts, disclosure=disclosure, decisions=decision_summary(contrasts, disclosure),
-        statistic=(
-            'Holm uses paired within-seed rates of w34_multiscale_kv minus each baseline. '
-            'An unavailable conditional contrast stays in the family through a placeholder '
-            'p_raw of 1.0 and therefore ranks last. disclosure.pooled_* is the count ratio '
-            'and is not the test statistic.'
-        ),
+    _require_complete_rows(rows, seeds, hp.per_cell)
+    payload = _build_payload(
+        disk, mode, seeds, hp, bank, workers, niceness=os.nice(0), freeze=identity,
+        wall_sec=time.monotonic() - start,
     )
+    if payload['contrasts'] != paired_results(rows):
+        raise ValueError('journal recomputation disagrees with the in-memory contrasts')
     w31.publish_output(out, payload)
     return payload
