@@ -518,6 +518,21 @@ Audit `VPS-AUDIT-CODEX-W29-R12-HYBRID-SWA-UNLEARNING` (`0` Critical / `0` High /
   - `scripts/run_w29_hybrid_r12_unlearning.py`: `a99e4f41773dd62dfc76d7f9568376bbfa2a4140e823f62267f2ecf86304b55f`
   - `test/runtime/test_w29_hybrid_r12_unlearning.py`: `918d6d5ec6a9125a63bc1ae3cd2ffffae9a08c7ebcccaeee1ddd7aa138d624d5`
 
+### Post-Audit Remediation Note 4
+
+Re-audit 3 `VPS-REAUDIT3-CODEX-W29-R12-HYBRID-LOCK` (`0` Critical / `0` High / `1` Medium / `1` Low) was closed on top of `6cd496bbdd14ba65fceb71425654e6e2a46294f7` by code/test commit `f2151641a27f5dec8da9ee6c86915e8f38418cf6`.
+
+- M1 (startup interruption): caught Python exceptions, including `KeyboardInterrupt` (any `BaseException`), now release what the failed call created. After publication, a failure releases only `output_dir/.resume.lock` and leaves `output_dir`, `started.json` and the one-shot lock intact, so `--resume-incomplete` recovers; the handler also treats a vanished staging directory as "already published", so an interrupt landing between the rename and the flag assignment is covered. Before publication, staging is removed and, in `run_held_out_once`, the one-shot `lock_path` created by that same fresh call is unlinked only while `output_dir` does not exist (never a lock owned by an existing run); `acquire_held_out_lock` also unlinks its own file if the write/fsync fails. This does NOT cover uncatchable termination: `SIGKILL`, OOM-kill, a hard crash or sudden power loss cannot run Python `except`/`finally` handlers and can still leave a staging directory, `.resume.lock` or one-shot lock behind, which then need manual inspection.
+- L1 (empty-directory replacement): on native Linux, `_publish_staging` now calls `renameat2(RENAME_NOREPLACE)` via `ctypes`, so a directory (even empty) created at `output_dir` after the `exists()` check raises `FileExistsError` instead of being replaced. Measured limitation: on Host R WSL1 `Ubuntu` the call returns `ENOSYS`; there the code falls back to the pre-check plus `os.rename`, which keeps the narrow empty-directory window, and the real-syscall no-replace test skips itself (`1` skipped). It has therefore not been executed against a real kernel on this host; it is expected to run on native Linux. The `EEXIST`/`ENOTEMPTY`/`ENOSYS`/`EINVAL` handling is covered on every POSIX host by a fake-libc test.
+- Four regression tests added (plus the fake-libc errno cases): interrupt right after publication then resume succeeds; pre-publication `fsync` failure releases staging and the one-shot lock and a fresh retry succeeds; concurrently created empty directory is not replaced (native Linux with `renameat2` only); `renameat2` errno mapping with a fake libc.
+- `git diff --binary 3980e5386ffd81b280f4a8ba12b67f4515b0dffa..HEAD -- src/tmt/runtime/w29_hybrid_unlearning.py docs/w29-r12-hybrid-swa-active-unlearning-prereg.md` is `0` bytes; `git diff --binary 65c3ef135ef9bfbaeab7e034e8e8187ff0443f6c..HEAD -- src/tmt/runtime/w29_hybrid_report.py` is `0` bytes. All `448` table rows and every held-out number are byte-identical.
+- LF SHA-256 at `f2151641a27f5dec8da9ee6c86915e8f38418cf6`:
+  - `src/tmt/runtime/w29_hybrid_report.py`: `cf0019dac3c537ff5ea77cd567d97de3074bc97295ad299306b03b0b9cbb8e42` (unchanged)
+  - `scripts/run_w29_hybrid_r12_unlearning.py`: `f93554b9aeca5172447ca263a89b87bd8cecee4bb7dd743709c9283758bd403a`
+  - `test/runtime/test_w29_hybrid_r12_unlearning.py`: `f74ceda183db66b37dc0da22a3057a8a681d0643cd14b56b5fd34bb241175ab9`
+  - `docs/w29-r12-hybrid-swa-active-unlearning.md` before this note: `c63393d54e6a30b96b7c852f68f22f50d8adb2bb8e009f471efe660e5e1e8b39`
+- Full Host R WSL1 `Ubuntu` suite at `f2151641a27f5dec8da9ee6c86915e8f38418cf6`: `574 passed, 1 skipped` (the skip is the real-syscall `renameat2` test, `ENOSYS` on WSL1).
+
 ## Held-out SHA-256
 
 - `1ade8318c6c7aa40718ec212657da22c93b9d405599700eafc21a8050b4fb313`  `held-out-27701.json`
