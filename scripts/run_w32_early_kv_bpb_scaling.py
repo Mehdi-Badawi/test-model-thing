@@ -283,16 +283,21 @@ def main(argv: list[str] | None = None) -> int:
         except ValidationError as exc:
             print(f'error: {exc}', file = sys.stderr)
             return 2
-        payload = run_benchmark(
-            mode = 'held_out',
-            seeds = HELDOUT_SEEDS,
-            hp = W32Hyperparams(),
-            cell_pairs = FOCUSED_CELL_PAIRS,
-            workers = args.workers,
-            lock_path = lock_path,
-            out_path = args.out,
-            verbose = True,
-        )
+        try:
+            payload = run_benchmark(
+                mode = 'held_out',
+                seeds = HELDOUT_SEEDS,
+                hp = W32Hyperparams(),
+                cell_pairs = FOCUSED_CELL_PAIRS,
+                workers = args.workers,
+                lock_path = lock_path,
+                out_path = args.out,
+                verbose = True,
+            )
+        except ValidationError as exc:
+            # Guard rejections (e.g. out_path colliding with the lock) exit 2, before any lock.
+            print(f'error: {exc}', file = sys.stderr)
+            return 2
         print('\n' + format_report_markdown(payload))
         return 0
     if args.cmd == 'report':

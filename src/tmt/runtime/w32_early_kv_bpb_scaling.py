@@ -41,6 +41,7 @@ import json
 import math
 import multiprocessing
 import os
+import stat
 import time
 from concurrent.futures import ProcessPoolExecutor
 import dataclasses
@@ -184,18 +185,21 @@ def cell_key(backbone: str, regime: str) -> str:
 
 def verify_seed_split(seeds: Sequence[int], mode: Literal['dev', 'held_out']) -> tuple[int, ...]:
     validation.require(mode in ('dev', 'held_out'), f'invalid benchmark mode {mode!r}')
+    # Exact container type (rejects str/bytes/range and tuple/list SUBCLASSES whose __iter__/__len__
+    # could differ between calls), then ONE immutable snapshot that every later check and the
+    # returned value use.
     validation.require(
-        not isinstance(seeds, (str, bytes, bytearray)) and isinstance(seeds, (tuple, list, range)),
-        f'seeds must be a tuple/list of exact ints, got {type(seeds).__name__}',
+        type(seeds) in (tuple, list),
+        f'seeds must be an exact tuple/list of exact ints, got {type(seeds).__name__}',
     )
-    validation.require(len(seeds) > 0, 'seeds must be non-empty')
+    checked = tuple(seeds)
+    validation.require(len(checked) > 0, 'seeds must be non-empty')
     # Exact-int check BEFORE any int() coercion (rejects 33401.0, 33401.5, "33401", True).
     validation.require(
-        all(type(s) is int for s in seeds),
-        f'seeds must all be exact int (no float/str/bool coercion), got {[type(s).__name__ for s in seeds]}',
+        all(type(s) is int for s in checked),
+        f'seeds must all be exact int (no float/str/bool coercion), got {[type(s).__name__ for s in checked]}',
     )
 
-    checked = tuple(seeds)
     for s in checked:
         validation.seed(s)
 
@@ -265,16 +269,41 @@ def acquire_heldout_lock(
     return lock_path
 
 
+def _reject_symlink_components(path: Path, what: str) -> None:
+    """Raise `ValidationError` if any prefix/component of the absolute `path` is a symlink.
+
+    Uses `os.lstat` (never follows links). Missing components are fine (nothing to inspect below
+    them); any other `OSError` (e.g. `ELOOP`) is rejected.
+    """
+
+    for prefix in (*reversed(path.parents), path):
+        try:
+            st = os.lstat(str(prefix))
+        except (FileNotFoundError, NotADirectoryError):
+            return
+        except (OSError, ValueError) as exc:
+            raise validation.ValidationError(
+                f'{what} {path} cannot be inspected ({type(exc).__name__}: {exc})'
+            ) from exc
+        if stat.S_ISLNK(st.st_mode) or os.path.islink(str(prefix)):
+            raise validation.ValidationError(f'{what} {path} has symlink component {prefix}')
+
+
 def resolve_pinned_lock(lock: Path | str) -> Path:
     """Return the canonical held-out lock path, or raise if `lock` does not resolve to it.
 
-    The check is purely lexical/filesystem-resolving and touches nothing on disk.
+    Rejects any `..` part and any symlink component (`os.lstat`) up front. Touches nothing on disk.
     """
 
     requested = Path(lock)
     canonical = Path(DEFAULT_HELDOUT_LOCK)
+    validation.require(
+        '..' not in requested.parts and '..' not in canonical.parts,
+        f"held-out lock path must not contain '..' parts, got {requested}",
+    )
+    _reject_symlink_components(Path(os.path.abspath(requested)), 'held-out lock path')
     lexical_same = os.path.normpath(os.path.abspath(requested)) == os.path.normpath(os.path.abspath(canonical))
-    # Always also compare fully-resolved paths (symlinks, `..` after a symlink, cycles).
+    # Always also compare fully-resolved paths (symlinks, cycles).
     try:
         resolved_same = requested.resolve() == canonical.resolve()
     except (RuntimeError, OSError) as exc:
@@ -286,6 +315,31 @@ def resolve_pinned_lock(lock: Path | str) -> Path:
         f'held-out lock must be the canonical path {canonical}, got {requested}',
     )
     return canonical
+
+
+def _reject_out_path_lock_collision(out_path: Path | str, canonical_lock: Path) -> None:
+    """Reject an `out_path` that equals, lies under, or is an ancestor of `canonical_lock`.
+
+    Compares both the lexical absolute forms and the fully resolved forms (non-strict
+    `os.path.realpath`, so nonexistent paths and dangling symlinks resolve to their targets).
+    Touches nothing on disk.
+    """
+
+    try:
+        out = Path(out_path)
+        out_forms = {Path(os.path.abspath(out)), Path(os.path.realpath(out))}
+        lock_forms = {Path(os.path.abspath(canonical_lock)), Path(os.path.realpath(canonical_lock))}
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise validation.ValidationError(
+            f'held_out out_path {out_path} cannot be resolved ({type(exc).__name__}: {exc})'
+        ) from exc
+    for o in out_forms:
+        for lk in lock_forms:
+            validation.require(
+                o != lk and lk not in o.parents and o not in lk.parents,
+                f'held_out out_path {out_path} collides with the held-out lock {canonical_lock} '
+                '(equal, descendant or ancestor)',
+            )
 
 
 def write_json_excl(out_path: Path, payload: dict[str, Any]) -> Path:
@@ -1387,28 +1441,38 @@ def run_benchmark(
     if seeds is None:
         seeds = DEV_SEEDS if mode == 'dev' else HELDOUT_SEEDS
     if mode == 'held_out':
-        # Raw-container + exact-type guards BEFORE any coercion or lock acquisition.
+        # Exact-container + exact-type guards BEFORE any coercion or lock acquisition. Each caller
+        # container is materialized into an immutable snapshot ONCE; all later validation and the
+        # job construction use only the snapshots (a list/tuple subclass cannot change after passing).
         validation.require(
-            not isinstance(seeds, (str, bytes, bytearray)) and isinstance(seeds, (tuple, list)),
-            f'held_out requires seeds as a tuple/list of exact ints, got {type(seeds).__name__}',
+            type(seeds) in (tuple, list),
+            f'held_out requires seeds as an exact tuple/list of exact ints, got {type(seeds).__name__}',
         )
+        seeds = tuple(seeds)
         validation.require(
             all(type(s) is int for s in seeds),
             'held_out requires exact int seeds (no float/str/bool)',
         )
         validation.require(
-            not isinstance(cell_pairs, (str, bytes, bytearray))
-            and all(
-                isinstance(p, (tuple, list)) and len(p) == 2 and type(p[0]) is str and type(p[1]) is str
-                for p in cell_pairs
+            type(cell_pairs) in (tuple, list),
+            f'held_out requires cell_pairs as an exact tuple/list, got {type(cell_pairs).__name__}',
+        )
+        outer_pairs = tuple(cell_pairs)
+        validation.require(
+            all(
+                type(p) in (tuple, list) and len(p) == 2 and type(p[0]) is str and type(p[1]) is str
+                for p in outer_pairs
             ),
             'held_out requires cell_pairs of exact (str, str) pairs',
         )
+        cell_pairs_snap = tuple(tuple(p) for p in outer_pairs)
+    else:
+        cell_pairs_snap = tuple(tuple(p) for p in cell_pairs)
     checked_seeds = verify_seed_split(seeds, mode)
 
     if mode == 'held_out':
         # Frozen-protocol guards; all must pass BEFORE any lock is created.
-        resolve_pinned_lock(lock_path)
+        canonical_lock = resolve_pinned_lock(lock_path)
         validation.require(type(hp) is W32Hyperparams, 'held_out requires an exact W32Hyperparams instance')
         default_hp = W32Hyperparams()
         for f in dataclasses.fields(W32Hyperparams):
@@ -1428,7 +1492,7 @@ def run_benchmark(
             f'held_out requires the exact frozen seeds {HELDOUT_SEEDS}',
         )
         validation.require(
-            tuple(tuple(p) for p in cell_pairs) == tuple(FOCUSED_CELL_PAIRS),
+            cell_pairs_snap == tuple(tuple(p) for p in FOCUSED_CELL_PAIRS),
             'held_out requires the exact frozen FOCUSED_CELL_PAIRS',
         )
 
@@ -1436,18 +1500,21 @@ def run_benchmark(
         raise validation.ValidationError(
             f'refusing to run held_out: output file already exists at {out_path}'
         )
+    if mode == 'held_out' and out_path is not None:
+        # Before any lock exists: out_path may not equal, sit under, or contain the lock.
+        _reject_out_path_lock_collision(out_path, canonical_lock)
 
-    backbones = tuple(dict.fromkeys(b for b, _ in cell_pairs))
-    regimes = tuple(dict.fromkeys(r for _, r in cell_pairs))
+    backbones = tuple(dict.fromkeys(b for b, _ in cell_pairs_snap))
+    regimes = tuple(dict.fromkeys(r for _, r in cell_pairs_snap))
     configs = build_backbone_configs(hp, backbones = backbones)
 
     if mode == 'held_out':
-        acquire_heldout_lock(lock_path, seeds = checked_seeds)
+        acquire_heldout_lock(canonical_lock, seeds = checked_seeds)
 
     jobs: list[tuple[Any, ...]] = [
         (s, b, r, configs[b], hp, verbose)
         for s in checked_seeds
-        for b, r in cell_pairs
+        for b, r in cell_pairs_snap
     ]
 
     t0 = time.perf_counter()
@@ -1464,7 +1531,7 @@ def run_benchmark(
         'benchmark': 'w32_d51_d52_early_kv_bpb_scaling',
         'mode': mode,
         'cohort_sha': cohort_sha(checked_seeds),
-        'lock_path': str(lock_path) if mode == 'held_out' else None,
+        'lock_path': str(canonical_lock) if mode == 'held_out' else None,
         'workers': workers,
         'wall_sec': wall_sec,
         'hyperparams': asdict(hp),

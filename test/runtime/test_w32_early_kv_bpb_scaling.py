@@ -568,3 +568,235 @@ def test_json_outputs_are_strict_rfc8259(tmp_path: Path):
 def test_wlt_legend_in_report(tmp_path: Path):
     mod = _load_script()
     assert '0/8/0' in mod.WLT_LEGEND and 'negative' in mod.WLT_LEGEND
+
+
+# ---------------------------------------------------------------------------
+# Re-audit 3 regressions (Note 4): snapshots, out_path/lock collisions, pinned-lock symlinks
+# ---------------------------------------------------------------------------
+
+
+class _Stop(Exception):
+    pass
+
+
+class _FlakyList(list):
+    """Valid on the first iteration, then drops everything (mutates after validation)."""
+
+    def __init__(self, items):
+        super().__init__(items)
+        self._iters = 0
+
+    def __iter__(self):
+        self._iters += 1
+        return iter(list(super().__iter__()) if self._iters == 1 else [])
+
+    def __len__(self):
+        return super().__len__() if self._iters == 0 else 0
+
+
+class _FlakyTuple(tuple):
+    def __iter__(self):
+        return iter(())
+
+
+def _canon_patch(tmp_path: Path, monkeypatch) -> Path:
+    canon = tmp_path / 'canon' / w32.DEFAULT_HELDOUT_LOCK.name
+    monkeypatch.setattr(w32, 'DEFAULT_HELDOUT_LOCK', canon)
+    return canon
+
+
+def test_run_benchmark_rejects_cell_pairs_subclasses_before_any_lock(tmp_path: Path, monkeypatch):
+    canon = _canon_patch(tmp_path, monkeypatch)
+    calls = _count_acquire(monkeypatch)
+    inner_sub = type('_P', (tuple,), {})
+    bad_inputs = [
+        _FlakyList(w32.FOCUSED_CELL_PAIRS),
+        _FlakyTuple(w32.FOCUSED_CELL_PAIRS),
+        [inner_sub(p) for p in w32.FOCUSED_CELL_PAIRS],
+    ]
+    for bad in bad_inputs:
+        with pytest.raises(validation.ValidationError):
+            w32.run_benchmark(mode = 'held_out', cell_pairs = bad, lock_path = canon, verbose = False)
+    assert calls == []
+    assert not canon.exists() and not canon.parent.exists()
+
+
+def test_run_benchmark_dispatches_from_single_immutable_cell_pairs_snapshot(tmp_path: Path, monkeypatch):
+    # Dev mode: a mutating list subclass is materialized ONCE; jobs come from that snapshot.
+    pairs = _FlakyList(w32.FOCUSED_CELL_PAIRS[:2])
+    jobs: list[tuple] = []
+
+    def _fake_worker(job):
+        jobs.append(job)
+        if len(jobs) == 4:
+            raise _Stop
+        return {}
+
+    monkeypatch.setattr(w32, '_cell_worker', _fake_worker)
+    with pytest.raises(_Stop):
+        w32.run_benchmark(
+            mode = 'dev', seeds = (11, 22), hp = _mini_hp(), cell_pairs = pairs, workers = 1, verbose = False
+        )
+    assert [(j[1], j[2]) for j in jobs] == [tuple(p) for p in w32.FOCUSED_CELL_PAIRS[:2]] * 2
+
+
+def test_run_benchmark_held_out_snapshots_exact_list_pairs_and_uses_returned_canonical_lock(
+    tmp_path: Path, monkeypatch
+):
+    canon = _canon_patch(tmp_path, monkeypatch)
+    other = tmp_path / 'returned' / canon.name
+    seen: list[Path] = []
+    monkeypatch.setattr(w32, 'resolve_pinned_lock', lambda lock: other)
+
+    def _spy(lock, **kwargs):
+        seen.append(lock)
+        raise _Stop
+
+    monkeypatch.setattr(w32, 'acquire_heldout_lock', _spy)
+    list_pairs = [list(p) for p in w32.FOCUSED_CELL_PAIRS]  # exact list of exact lists is fine
+    with pytest.raises(_Stop):
+        w32.run_benchmark(
+            mode = 'held_out', cell_pairs = list_pairs, lock_path = str(canon), verbose = False
+        )
+    assert seen == [other]  # the RETURNED canonical lock, never the caller spelling
+
+
+def test_out_path_colliding_with_lock_is_rejected_before_any_lock(tmp_path: Path, monkeypatch):
+    canon = _canon_patch(tmp_path, monkeypatch)
+    calls = _count_acquire(monkeypatch)
+    colliding = [
+        canon,  # equal (nonexistent)
+        canon / 'child.json',  # descendant
+        canon / 'a' / 'b.json',  # deeper descendant
+        canon.parent,  # parent (nonexistent)
+        canon.parent.parent / 'canon',  # lexical alias of the parent
+        tmp_path / 'canon' / '.' / canon.name,  # non-normalized spelling of the lock
+        tmp_path / 'canon' / 'sub' / '..' / canon.name,  # `..` spelling of the lock
+    ]
+    for out in colliding:
+        with pytest.raises(validation.ValidationError, match = 'collides'):
+            w32.run_benchmark(
+                mode = 'held_out', lock_path = canon, out_path = out, verbose = False
+            )
+    try:
+        (tmp_path / 'dangling_to_lock').symlink_to(canon)
+        (tmp_path / 'dangling_to_child').symlink_to(canon / 'child.json')
+        (tmp_path / 'dangling_to_parent').symlink_to(canon.parent)
+        (tmp_path / 'chain').symlink_to(tmp_path / 'dangling_to_lock')
+    except (OSError, NotImplementedError):
+        pytest.skip('symlinks unavailable')
+    for name in ('dangling_to_lock', 'dangling_to_child', 'dangling_to_parent', 'chain'):
+        assert not (tmp_path / name).exists()  # dangling: Path.exists() alone would not catch these
+        with pytest.raises(validation.ValidationError, match = 'collides'):
+            w32.run_benchmark(
+                mode = 'held_out', lock_path = canon, out_path = tmp_path / name, verbose = False
+            )
+    assert calls == []
+    assert not canon.exists() and not canon.parent.exists()
+    assert not list(tmp_path.glob('.*.tmp'))
+
+
+def test_out_path_collision_helper_allows_unrelated_paths(tmp_path: Path, monkeypatch):
+    canon = _canon_patch(tmp_path, monkeypatch)
+    w32._reject_out_path_lock_collision(tmp_path / 'out' / 'held_out.json', canon)
+    w32._reject_out_path_lock_collision(tmp_path / 'canon_sibling' / 'x.json', canon)
+    w32._reject_out_path_lock_collision(tmp_path / 'canon' / 'other.json', canon)
+
+
+def test_cli_exits_2_for_out_path_colliding_with_lock_without_creating_lock(
+    tmp_path: Path, monkeypatch, capsys
+):
+    mod = _load_script()
+    canon = _canon_patch(tmp_path, monkeypatch)
+    monkeypatch.setattr(mod, 'resolve_pinned_lock', w32.resolve_pinned_lock)
+    monkeypatch.setattr(mod, 'run_benchmark', w32.run_benchmark)
+    calls = _count_acquire(monkeypatch)
+    for out in (canon, canon / 'x.json', canon.parent):
+        rc = mod.main(['held_out', str(out), '--lock', str(canon)])
+        assert rc == 2, out
+    assert 'collides' in capsys.readouterr().err
+    assert calls == []
+    assert not canon.exists() and not canon.parent.exists()
+
+
+def test_resolve_pinned_lock_rejects_dotdot_and_symlink_components(tmp_path: Path, monkeypatch):
+    canon_dir = tmp_path / 'canon'
+    canon_dir.mkdir()
+    canon = canon_dir / w32.DEFAULT_HELDOUT_LOCK.name
+    monkeypatch.setattr(w32, 'DEFAULT_HELDOUT_LOCK', canon)
+
+    # `canon / '..' / canon.parent.name / name` normalizes to the canonical path but has `..`.
+    dotdot = canon_dir / '..' / canon_dir.name / canon.name
+    assert os.path.normpath(dotdot) == os.path.normpath(canon)
+    with pytest.raises(validation.ValidationError, match = r"\.\."):
+        w32.resolve_pinned_lock(dotdot)
+    with pytest.raises(validation.ValidationError, match = r"\.\."):
+        w32.resolve_pinned_lock(str(canon) + '/../' + canon.name)
+
+    # Dangling symlink as the lock itself.
+    try:
+        canon.symlink_to(tmp_path / 'nowhere')
+    except (OSError, NotImplementedError):
+        pytest.skip('symlinks unavailable')
+    with pytest.raises(validation.ValidationError, match = 'symlink'):
+        w32.resolve_pinned_lock(canon)
+    canon.unlink()
+
+    # Symlink cycle as a component.
+    a, b = tmp_path / 'a', tmp_path / 'b'
+    a.symlink_to(b)
+    b.symlink_to(a)
+    with pytest.raises(validation.ValidationError):
+        w32.resolve_pinned_lock(a / canon.name)
+
+    # Canonical spelled through a symlinked ancestor: lexically equal to itself, still rejected.
+    real = tmp_path / 'real'
+    real.mkdir()
+    (tmp_path / 'link').symlink_to(real)
+    linked = tmp_path / 'link' / canon.name
+    monkeypatch.setattr(w32, 'DEFAULT_HELDOUT_LOCK', linked)
+    with pytest.raises(validation.ValidationError, match = 'symlink'):
+        w32.resolve_pinned_lock(linked)
+    assert not (real / canon.name).exists()
+
+
+def test_resolve_pinned_lock_eloop_from_lstat_is_validation_error(tmp_path: Path, monkeypatch):
+    import errno
+
+    canon = tmp_path / 'canon' / w32.DEFAULT_HELDOUT_LOCK.name
+    monkeypatch.setattr(w32, 'DEFAULT_HELDOUT_LOCK', canon)
+
+    def _eloop(path, *a, **k):
+        raise OSError(errno.ELOOP, 'Too many levels of symbolic links')
+
+    monkeypatch.setattr(w32.os, 'lstat', _eloop)
+    with pytest.raises(validation.ValidationError):
+        w32.resolve_pinned_lock(canon)
+
+
+def test_verify_seed_split_snapshots_before_validating_and_rejects_subclasses():
+    class _MutList(list):
+        def __iter__(self):
+            return iter(w32.DEV_SEEDS if getattr(self, '_n', 0) == 0 and not setattr(self, '_n', 1) else [1.5])
+
+    class _Tup(tuple):
+        pass
+
+    class _Int(int):
+        pass
+
+    for bad in (_MutList(w32.DEV_SEEDS), _Tup(w32.DEV_SEEDS), range(11, 13)):
+        for mode in ('dev', 'held_out'):
+            with pytest.raises(validation.ValidationError):
+                w32.verify_seed_split(bad, mode)
+    with pytest.raises(validation.ValidationError):
+        w32.verify_seed_split((_Int(11), 22), 'dev')
+
+    seeds = [11, 22]
+    got = w32.verify_seed_split(seeds, 'dev')
+    assert type(got) is tuple and got == (11, 22)
+    seeds.append(33)
+    seeds[0] = 99
+    assert got == (11, 22)  # an immutable snapshot, independent of later caller mutation
+    held = list(w32.HELDOUT_SEEDS)
+    assert w32.verify_seed_split(held, 'held_out') == w32.HELDOUT_SEEDS

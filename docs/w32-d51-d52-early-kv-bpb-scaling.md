@@ -238,3 +238,25 @@ LF SHA-256 (CRLF stripped, `tr -d '\r' < FILE | sha256sum`):
 | `src/tmt/runtime/w32_early_kv_bpb_scaling.py` (after) | `06925c9bfc9320b79e3127d9f422e8fc1678eb9d5c7fc07dee8ee49dc40445ca` |
 | `scripts/run_w32_early_kv_bpb_scaling.py` (unchanged) | `bb72208ec1d3dddf9070eae94fc81d4c3fd83629b720bde877ce853eecce37dc` |
 | `test/runtime/test_w32_early_kv_bpb_scaling.py` (after) | `8c2a1eb5941a162f0221524c8dab01eb3957336998479ae3897f00a695d97668` |
+
+## Post-Audit Remediation Note 4 (`VPS-REAUDIT3-CODEX-W32-D51-D52-EARLY-KV-BPB`, `c0097f14`)
+
+Closes `2 Medium / 2 Low` findings **without re-running any held-out experiment** (`0` held-out reruns; `docs/w32-d51-d52-early-kv-bpb-scaling-prereg.md` is `0B` diff vs `fdbeb56d`; `0` changes to model/training/optimizer/eval/stats code). All `114` original table rows and Notes 1-3 are byte-identical.
+
+- **M1:** `run_benchmark` requires exact `type(cell_pairs) in (tuple, list)` and exact `type(p) in (tuple, list)` with exact `str` elements (subclasses rejected), then materializes an immutable `cell_pairs_snap` once. The frozen-pair check, `backbones`/`regimes` and job construction use only the snapshot, so a caller subclass cannot mutate or drop jobs after validation.
+- **M2:** before `acquire_heldout_lock`, `_reject_out_path_lock_collision` rejects any `out_path` (nonexistent or dangling symlink included) that equals, descends from, or is an ancestor of the canonical lock, comparing lexical absolute and `realpath`-resolved forms. The CLI maps `ValidationError` from `run_benchmark` to exit `2`; no lock or temp file is created.
+- **L1:** `canonical_lock = resolve_pinned_lock(lock_path)` is now used for acquisition and the payload. `resolve_pinned_lock` rejects any `..` part and any symlink/`ELOOP`/uninspectable component (`os.lstat`) before comparison.
+- **L2:** `verify_seed_split` requires exact `type(seeds) in (tuple, list)` (`range` and subclasses rejected), snapshots `tuple(seeds)` first, validates exact `int` on the snapshot and returns it.
+- **Tests:** +9 regression tests (mutating `list`/`tuple` subclasses, single-snapshot dispatch, returned canonical lock used, equal/descendant/ancestor/dangling-symlink/chain `out_path` collisions, CLI exit `2`, `..`/symlink/cycle/`ELOOP` lock rejection, seed snapshot).
+
+Full suite on Host R WSL1 `Ubuntu`: `790 passed` (`0` failed, `0` skipped) in `379.14 s`; `test/runtime/test_w32_early_kv_bpb_scaling.py`: `56 passed`.
+
+LF SHA-256 (CRLF stripped, `tr -d '\r' < FILE | sha256sum`):
+
+| File | SHA-256 |
+| --- | --- |
+| parent doc (`c0097f14`) | `8e33cf55ccef57cf0f6deb710257232a263d059751feef6e517679d38facf0c8` |
+| this doc before this note (literal prefix, incl. blank separator line) | `bb15634743095a0ffac21dac669a2c16ac8c0ee4e4be6f5cf4b3f626a1c8945b` |
+| `src/tmt/runtime/w32_early_kv_bpb_scaling.py` (after) | `b36e44e848c6c442c8f4f01db484d4aaa5cb37453bf1efe6e3fc7e9563825345` |
+| `scripts/run_w32_early_kv_bpb_scaling.py` (after) | `991cc8dcda88f5591994c5661f5c89687eceac67a2a09bfc9f350469b7c0ed03` |
+| `test/runtime/test_w32_early_kv_bpb_scaling.py` (after) | `4e2cc6715a7b22bcf8c90c0314127c7a0e4beca6349df9c06d4a7ca2320d7636` |
