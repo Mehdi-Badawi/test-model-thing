@@ -512,6 +512,11 @@ Audit `VPS-AUDIT-CODEX-W29-R12-HYBRID-SWA-UNLEARNING` (`0` Critical / `0` High /
   - `src/tmt/runtime/w29_hybrid_report.py`: `cf0019dac3c537ff5ea77cd567d97de3074bc97295ad299306b03b0b9cbb8e42` (unchanged)
   - `scripts/run_w29_hybrid_r12_unlearning.py`: `aa609e3e03a1fb325efb8681ecb14fedb4ab350137e8664c8e648567bd31a3f4`
   - `test/runtime/test_w29_hybrid_r12_unlearning.py`: `6636c9a6ffaa8351060e4a7d6bd39926112feb1dc6f2809716e5de7e17729f05`
+- Re-audit 2 `VPS-REAUDIT2-CODEX-W29-R12-HYBRID-LOCK` (`0` Critical / `0` High / `1` Medium / `0` Low) was closed on top of `4e81d08dca2ac5aa8b168ecc46ca92ca3c4484bd` by code/test commit `d270ddf9a53c36c02f670a8addf95161e6ed506c` (M1: the `mkdir -> acquire_resume_lock` startup race is closed structurally. A fresh run now builds `.resume.lock` and `started.json` inside a private sibling staging directory and atomically `rename`s it to the output directory, so the output directory never exists without the active-execution lock. `--resume-incomplete` now also requires `started.json` after taking the lock, and still rejects `complete.json`. Staging and lock are cleaned up on any failure. Two regression tests, including a deterministic interleaving test that fires a concurrent resume before and right after publication and against a bare directory.) `src/tmt/runtime/w29_hybrid_unlearning.py`, the prereg and `src/tmt/runtime/w29_hybrid_report.py` are unchanged; `0` held-out numbers or table rows altered.
+- LF SHA-256 at `d270ddf9a53c36c02f670a8addf95161e6ed506c`:
+  - `src/tmt/runtime/w29_hybrid_report.py`: `cf0019dac3c537ff5ea77cd567d97de3074bc97295ad299306b03b0b9cbb8e42` (unchanged)
+  - `scripts/run_w29_hybrid_r12_unlearning.py`: `a99e4f41773dd62dfc76d7f9568376bbfa2a4140e823f62267f2ecf86304b55f`
+  - `test/runtime/test_w29_hybrid_r12_unlearning.py`: `918d6d5ec6a9125a63bc1ae3cd2ffffae9a08c7ebcccaeee1ddd7aa138d624d5`
 
 ## Held-out SHA-256
 
