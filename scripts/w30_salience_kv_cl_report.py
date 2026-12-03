@@ -122,6 +122,7 @@ def render(payload: dict, per_seed: bool) -> str:
         lines += [f'#### Forgetting (D1–D3 beyond-window loss, pp) vs 0 (df={rows[0]["df"]}, Holm over {len(rows)} arms)', '', *holm_table(rows, 100, 'pp', '{:.2f}'), '']
 
     for metric, rows in summary.get('vs_chance_holm', {}).items():
+        if not rows: continue
         lines += [f'#### `{metric}` vs 25% chance floor (df={rows[0]["df"]}, Holm over {len(rows)} arms)', '', *holm_table(rows, 100, 'pp', '{:.2f}'), '']
 
     titles = {
@@ -134,6 +135,7 @@ def render(payload: dict, per_seed: bool) -> str:
         'train_tokens_per_sec': ('Training throughput (tok/s)', 1, 'tok/s', '{:,.1f}'), 'eval_tokens_per_sec': ('Streaming eval throughput (tok/s)', 1, 'tok/s', '{:,.1f}'),
     }
     for metric, rows in summary['paired_holm'].items():
+        if not rows: continue  # single-arm dev summaries have no paired comparison families
         title, scale, unit, fmt = titles.get(metric, (metric, 1, '', '{:.3f}'))
         lines += [f'#### {title}: paired Student-t (df={rows[0]["df"]}) with Holm over {len(rows)} comparisons', '', *holm_table(rows, scale, unit, fmt), '']
 

@@ -484,6 +484,25 @@ def test_run_script_caps_workers():
     assert run.cap_workers([]) == ['--workers', '3'] and run.cap_workers(['--workers', '2']) == ['--workers', '2']
     with pytest.raises(SystemExit): run.cap_workers(['--workers', '4'])
 
+def test_run_script_rejects_repeated_abbreviated_and_over_cap_workers():
+    sys.path.insert(0, str(REPO / 'scripts'))
+    import w30_salience_kv_cl_run as run
+
+    assert run.cap_workers(['--workers=2']) == ['--workers', '2'] and run.cap_workers(['--work', '3', '--lr', '0.1']) == ['--lr', '0.1', '--workers', '3']
+    for flags in (['--workers', '2', '--workers=5'], ['--workers', '2', '--work=5'], ['--wor=1', '--workers', '1'], ['--w', '2', '--workers', '2'],
+                  ['--work=5'], ['--workers=4'], ['--workers=0'], ['--workers=x'], ['--workers']):
+        with pytest.raises(SystemExit): run.cap_workers(flags)
+
+def test_report_survives_single_arm_dev_summary():
+    sys.path.insert(0, str(REPO / 'scripts'))
+    import w30_salience_kv_cl_report as report
+
+    arms = (SAL_ARM,)
+    runs = [row for seed in DEV_SEEDS for row in fake_stage_rows(seed, arms, Hyperparams(), {})]
+    s = summarize(runs, DEV_SEEDS, arms)
+    payload = {'summary': s, 'hyperparams': Hyperparams().__dict__, 'seeds': list(DEV_SEEDS), 'wall_sec': 1.0, 'workers': 1, 'runs': runs}
+    text = report.render(payload, True)  # previously IndexError on rows[0] of an empty paired family
+    assert text.startswith('#### Parameter parity') and 'Criterion not evaluated' in text and 'paired Student-t' not in text
 # Tiny real end-to-end (every arm, both stages of freezing / anchoring / replay)
 
 def test_tiny_real_run_all_six_arms_respects_budget_and_records_everything(tmp_path):

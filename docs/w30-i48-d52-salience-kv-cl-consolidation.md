@@ -1,17 +1,17 @@
 # Wave 30 report: SalienceKV x continual learning consolidation (frozen held-out, single execution)
 
-Preregistration: [`w30-i48-d52-salience-kv-cl-consolidation-prereg.md`](w30-i48-d52-salience-kv-cl-consolidation-prereg.md). Freeze commit `2435975`. Held-out seeds `(28101, 28112, 28123, 28134, 28145)` ran once behind an `O_EXCL` lock (`--workers 3`, `nice -n 10`, wall 10,039 s). Statistics: exact paired Student-t, `df = 4`, Holm-Bonferroni over 8 comparisons per metric; tables show the standard 95% paired CI with exact `p_holm` and `Sig`.
+Preregistration: [`w30-i48-d52-salience-kv-cl-consolidation-prereg.md`](w30-i48-d52-salience-kv-cl-consolidation-prereg.md). Freeze commit `2435975`. Held-out seeds `(28101, 28112, 28123, 28134, 28145)` ran once behind an `O_EXCL` lock (path-scoped, see the lock-scope disclosure below; `--workers 3`, `nice -n 10`, wall 10,039 s). Statistics: exact paired Student-t, `df = 4`, Holm-Bonferroni over 8 comparisons per metric; tables show the standard 95% paired CI with exact `p_holm` and `Sig`.
 
 ## Verdict
 
 | Question | Answer (held-out) |
 | --- | --- |
 | Does sequential domain shift cause beyond-window forgetting in SalienceKV? | **Yes.** Zero replay loses **33.2 pp** of D1-D3 beyond-window recall between the end of each domain and D4 (95% CI [19.5, 46.9], `p_holm` 0.0126, 5/5 seeds). Dense SWA forgets 20.2 pp from a ~50% floor. |
-| Does the write gate drift? | Yes. Scorer cosine to the D1 snapshot 0.80 (rel. L2 0.82), probe-gate rank drift 0.36 (zero replay). Output-anchored replay cuts probe-gate rank drift to 0.017 and relative L2 to 0.41; uniform replay leaves it at 0.33. Drift tracks forgetting but the frozen-gate arm (drift 0) forgot no more than uniform replay, so scorer drift is not the sole driver. |
+| Does the write gate drift? | Yes. Scorer cosine to the D1 snapshot 0.80 (rel. L2 0.82), probe-gate rank drift 0.36 (zero replay). Output-anchored replay cuts probe-gate rank drift to 0.017 and relative L2 to 0.41; uniform replay leaves it at 0.33. Drift tracks forgetting but the frozen-gate arm (drift 0) forgot no more than uniform replay, so scorer drift is not the sole driver. The scorer weights themselves (`sal_cur` + `sal_prev`) stayed at exactly 0.0 drift in the frozen-gate arm (cosine 1.000, rel. L2 0.000); its nonzero probe-gate rank drift (0.173) is measured on the gate's output and reflects upstream input-representation shift (earlier blocks and embeddings kept training), not scorer-weight change. |
 | Does a tight 25 KB protector beat plain uniform replay? | **No (preregistered protection verdict: NO for both protectors).** Uniform replay already restores D1-D3 beyond-window recall to **93.0%** (vs 55.7% zero replay, `p_holm` 0.0075). Neither anchor (85.8%) nor frozen gate (93.8%) beat it: clause 1 fails for both (anchor -7.3 pp, `p_holm` 0.61; frozen +0.7 pp, `p_holm` 0.68). |
 | Is D4 plasticity blocked? | No. D4 beyond-window recall: frozen gate 98.9%, uniform 97.9%, anchor 92.3% (-5.6 pp vs uniform, within the 10 pp margin, not significant). D4 @16 >= 97.7% for all protectors. |
 
-So the answer to the critical hypothesis: forgetting is real and large, but in this synthetic setting it is fixed almost entirely by the `<= 25,000 B` uniform replay itself; freezing the gate after D1 is statistically indistinguishable from uniform replay (and does not block D4); the gate+KL anchor stabilizes the gate and prose far better but costs recall because anchors consume ~61% of the byte budget (92 vs 237 stored records).
+So the answer to the critical hypothesis: forgetting is real and large, but in this synthetic setting it is fixed almost entirely by the `<= 25,000 B` uniform replay itself; freezing the gate after D1 is statistically indistinguishable from uniform replay (and does not block D4); the gate+KL anchor stabilizes the gate and prose far better but recall is lower, coinciding with anchors consuming ~61% of the byte budget (92 vs 237 stored records). The anchor arm changed both the replay volume and the KL-anchor objective relative to uniform replay, so the byte cost is confounded with the KL weight and is not isolated as the sole cause.
 
 ## Honest negatives and trade-offs
 
@@ -21,7 +21,9 @@ So the answer to the critical hypothesis: forgetting is real and large, but in t
 - **Negative forgetting** for uniform replay (-3.8 pp) and frozen gate (-7.6 pp): later replay-assisted stages improve earlier domains (the buffer keeps rehearsing them), not an error.
 - **Dense arms** sit near 50% beyond-window (inherited from Wave 29); dense-vs-SalienceKV contrasts (+44.4 pp with uniform replay, `p_holm` 0.005) restate Wave 29's wall result under CL.
 - **Throughput:** train tok/s is noisy across workers (CV up to 30% from machine sharing); no throughput contrast is significant claim-worthy.
-- **Dev-design change disclosed:** the first dev design (shared value alphabet) could not exhibit gate drift (the gate learned a global "value digit" detector); it was replaced by disjoint per-domain value alphabets before any further run (prereg, "Dev calibration"). Results hold only for this synthetic 4-domain protocol.
+- **Dev-design change disclosed:** the first dev design (shared value alphabet) could not exhibit gate drift (a shared "value digit" detector is a plausible explanation, not an established one: Trial A changed both alphabet disjointness and the domain-aware evaluation at once, and no ablation separated them); it was replaced by disjoint per-domain value alphabets before any further run (prereg, "Dev calibration"). Results hold only for this synthetic 4-domain protocol.
+- **Lock scope:** the single-attempt `O_EXCL` lock (`acquire_heldout_lock`, `w30_salience_kv_cl.py:204-209`, called from `run_benchmark` at `:986`) guards only one lock path, by default `dest.with_suffix('.lock')` next to the requested output file (a direct caller may also pass its own `lock_path`). It is enforced for runs started through `scripts/w30_salience_kv_cl_run.py` (the CLI wrapper); a different output path, or a direct Python API call to `run_benchmark`, is outside that guard.
+- **Rank ties:** `rank_drift` / `_ranks` (`w30_salience_kv_cl.py:676`) assigns ordinal ranks (ties broken by sort order), not Spearman midranks, so tied gate values can make the reported rank drift slightly differ from a midrank Spearman. The frozen code is unchanged and the reported numbers are as run.
 - `salience_proj` in the task text = `sal_cur` + `sal_prev`; only the final salience block exists in the model.
 
 ## Key tables (all from `runs/w30_heldout.json`; full generated report appended below)
@@ -382,3 +384,23 @@ Parameter spread: **0.24%**; seeds [28101, 28112, 28123, 28134, 28145]; wall 100
 | 28145 | `salience_kv / salience_gate_kl_anchor_25kb` | 100.0% | 94.8% | 100.0% | 100.0% | 99.7% | 2.5 pp | 3.001 | 24,954 |
 | 28145 | `salience_kv / frozen_gate_replay_25kb` | 99.3% | 95.5% | 100.0% | 100.0% | 100.0% | -3.7 pp | 3.949 | 24,972 |
 
+
+## Post-Audit Remediation Note (VPS-AUDIT-CODEX-W30-I48-D52-CL-CONSOLIDATION, `4e9badb3`)
+
+Docs-only wording and CLI/report hardening after the cross-family audit; no benchmark re-run, **no held-out number or table row changed**, and the frozen runtime (`src/tmt/runtime/w30_salience_kv_cl.py`) and preregistration are byte-identical to freeze `24359752acbf9b6cc320a805d1338c3392821135`.
+
+- **M1:** `scripts/w30_salience_kv_cl_run.py` now collects every `--workers` spelling (`--workers=N`, prefix abbreviations such as `--work`) and rejects repeats, conflicts, non-integers, a missing value, and values outside `[1, 3]` before the runtime sees them. The path-scoped `O_EXCL` lock disclosure is under "Honest negatives and trade-offs".
+- **M2:** `scripts/w30_salience_kv_cl_report.py` skips empty paired/chance comparison families, so a single-arm dev summary renders instead of raising `IndexError`. Full-matrix output is unchanged.
+- **L1:** frozen-gate scorer weights had 0.0 drift; the 0.173 probe-gate rank drift reflects upstream representation shift; `_ranks` uses ordinal tie ranks, not Spearman midranks.
+- **L2:** the shared-digit-detector explanation and the anchor byte-cost explanation are now stated as confounded hypotheses.
+- Tests: `test_run_script_rejects_repeated_abbreviated_and_over_cap_workers` and `test_report_survives_single_arm_dev_summary` added.
+
+LF SHA-256 of this document before this note: `628add6e533c45491f4bf45ffdc943b41d91fd917a93d7d7e1f1d6d3483199a1`.
+
+Modified file digests (LF-normalised SHA-256):
+
+| File | SHA-256 |
+| --- | --- |
+| `scripts/w30_salience_kv_cl_run.py` | `f642bfe6e2b46c1183ece4ea8e657c21d54a8aaf71921842d7ebe062492b0cad` |
+| `scripts/w30_salience_kv_cl_report.py` | `624c8c6c0fa0d66d909a98e3954826df848e623e58a0e678ac5a0983bc7f9309` |
+| `test/runtime/test_w30_salience_kv_cl.py` | `72634b37087cbbcc108ac96b20ae9f4ac7c9aa02d33cc6a872efea99e6bac1ee` |

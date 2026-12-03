@@ -29,13 +29,32 @@ def configure_environment() -> None:
     if src not in sys.path: sys.path.insert(0, src)
 
 def cap_workers(flags: list[str]) -> list[str]:
-    """Return `flags` with `--workers` defaulted to (and rejected above) `MAX_WORKERS`."""
+    """Return `flags` with exactly one canonical `--workers N` (defaulted to, and rejected above, `MAX_WORKERS`).
 
-    if '--workers' not in flags: return [*flags, '--workers', str(MAX_WORKERS)]
+    The benchmark's own parser accepts `--workers=N`, prefix abbreviations (`--work 5`) and silently lets a later repeat win, so every
+    spelling is collected here; a repeated or conflicting spelling is rejected instead of reaching the runtime.
+    """
 
-    value = int(flags[flags.index('--workers') + 1])
+    rest: list[str] = []
+    values: list[str] = []
+    i = 0
+    while i < len(flags):
+        token = flags[i]
+        name, eq, inline = token.partition('=')
+        if name.startswith('--') and len(name) > 2 and '--workers'.startswith(name):
+            if eq: values.append(inline)
+            elif i + 1 < len(flags): values.append(flags[i + 1]); i += 1
+            else: raise SystemExit('--workers requires a value')
+        else: rest.append(token)
+        i += 1
+
+    if len(values) > 1: raise SystemExit(f'--workers given {len(values)} times ({", ".join(values)}); pass it exactly once (abbreviations and --workers=N count)')
+    if not values: return [*rest, '--workers', str(MAX_WORKERS)]
+
+    try: value = int(values[0])
+    except ValueError: raise SystemExit(f'--workers must be an integer, got {values[0]!r}') from None
     if not 1 <= value <= MAX_WORKERS: raise SystemExit(f'--workers must be in [1, {MAX_WORKERS}] on the shared Host R machine, got {value}')
-    return flags
+    return [*rest, '--workers', str(value)]
 
 def main(argv: list[str]) -> None:
     if len(argv) < 2 or argv[0] not in ('dev', 'held_out'): raise SystemExit(__doc__)
