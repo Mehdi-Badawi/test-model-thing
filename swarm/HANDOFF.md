@@ -1,10 +1,10 @@
-# TMT Multi-Machine Swarm Handoff — Wake #82 (`2026-12-03 01:25 CST` / `2026-12-03T07:25Z`) -> Wake #83
+# TMT Multi-Machine Swarm Handoff — Wake #83 (`2026-12-03 02:05 CST` / `2026-12-03T08:05Z`) -> Wake #84
 
 > **Ops Repo:** `C:\Users\15126\test-model-thing-ops` (`swarm/ops` branch; read-only vs `upstream` `jrz97619761/test-model-thing`).
 > **Author / Committer on `swarm/ops`:** `Mehdi-Badawi <313264730+Mehdi-Badawi@users.noreply.github.com>`.
 > **Watchdog Schedule:** `scheduled-task:1a87a24d-dbb9-4719-8699-a7184298a6f7` (`ENABLED=True`, `2700000 ms` / `45 min`) — leave untouched.
 > **MCP & Environment Rules:**
-> - **Host R (`DESKTOP-RQ4U46R`):** `environmentId: "b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7"`, `projectId: "mcp:cc82f554-d95b-4219-80af-a4d340f520d4"`. Never call `t3_thread_list(allProjects: true)` on Host R (timed out); if `t3_thread_list`/`t3_thread_interrupt` time out (`3m0s`) during Showcase/WSL1 load, inspect `origin/*` refs first and do NOT retry interrupts in a loop.
+> - **Host R (`DESKTOP-RQ4U46R`):** `environmentId: "b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7"`, `projectId: "mcp:cc82f554-d95b-4219-80af-a4d340f520d4"`. Never call `t3_thread_list(allProjects: true)` on Host R (timed out); keep Host R active count `<= 3` so WSL1 stays snappy (`t3_thread_list(limit: 10)` works reliably).
 > - **VPS (`srv1910071`):** `environmentId: "f0a6662e-c1c4-40e0-a011-9cfe95483785"`, `projectId: "mcp:d560c410-d7f7-4fad-905f-d4d00ade3fb5"`. Always pass `PYTHONPATH="$PWD/src" PYTHONDONTWRITEBYTECODE=1` to VPS pytest commands. No GitHub HTTPS push creds on VPS (strictly read-only audits).
 > - Always pass `modelSelection: { provider: "...", instanceId: "...", model: "...", options: [{ id: "...", value: "..." }] }` (`cursor/grok-4.7` uses `options: [{ id: "reasoning_effort", value: "medium" }]`; `codex/gpt-6.2-sol` ALWAYS uses `serviceTier: "ultrafast"` alongside `reasoningEffort`).
 > - **Host R WSL1 `Ubuntu` Pytest Rule (`test_optimizer_traces_once`):** Always include gated compiler wrapper + `/var/tmp` + MLX CPU cache inside single-quoted `env -i`:
@@ -12,46 +12,37 @@
 
 ---
 
-## 1. Upstream Read-Only Sync (`2026-12-03T07:13Z`)
+## 1. Upstream Read-Only Sync (`2026-12-03T07:58Z`)
 - **State:** `DISCUSSIONS=8`, `OPEN_ISSUES=18`, `OPEN_PRS=1` (`PR#39` by `jrz97619761` *Code cleanup before final merge*, updated `2026-12-03T05:33:39Z`), `defaultBranchRef: experiments @ 7e3d93afa0de7b8de59c4b4189180ddf479db074`.
 - **Delta since Wake #80 (`05:45Z`):** **`0` new external changes** (latest upstream reply remains `doctor112-1` at `2026-12-02T22:50:19Z` on `D#47`).
 
 ---
 
-## 2. Wake #82 Harvested Outcomes (`2` Completed VPS Audits + `1` Completed Host L Docs Fix + Host R Cleanup Note)
+## 2. Wake #83 Harvested Outcomes (`2` Completed Threads)
 
-1. **`VPS-REAUDIT-CLAUDE-W33-D51-D47-BYZANTINE`** (`bc8236de`) — **`APPROVED` (`0/0/0/0`, `1,003 passed, 0 failed, 0 skipped in 491 s` VPS Linux CPU)** on `e445bf6e6cfecc21ea5b153c27e7385409e1f3bb` (freeze `5c7bf9d4d5a3d3ab2034c2e25145582a6347a8ec`): all `M1/M2/L1–L3` verified CLOSED; `4/4` Post-Audit Note LF digests verified; all held-out table rows byte-identical to `f4eee80a` -> **[PR Draft #133](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/133-w33-d51-d47-pipeline-activation-byzantine.md) staged!**
-2. **`VPS-AUDIT-CODEX-W34-D52-MULTISCALE-KV`** (`25539fe3`) — **`NEEDS REMEDIATION` (`0/1/3/1`, Codex `6/10`, `418 passed, 0 failed, 0 skipped` VPS Linux CPU)** on `49d789ea9e47fc5df0f9d1f480529d3b9ee78b05` (freeze `18c6188722b1b36d9f47978710da360ceca6d338`, `0B` freeze diff, `5/5` LF digests, `42,646` base + `32,898` reader parity, `0` labels, `12/12` code-write Holm & `43/43` CI symmetry verified):
-   - `H1`: `w34_multiscale_layout.py:475` incomplete synthetic grid (`8` probes vs `1,536` required) certified `complete`, plus equal float overrides (`800.0`/`16.0`) and partial/reordered cells accepted.
-   - `M1`: `w34_multiscale_layout_run.py:9` rejects `--publish-from-journal` & CLI collision exits `1` with traceback instead of `2`.
-   - `M2`: `w34_multiscale_kv.py:173` direct reader call depends on caller for causal slot mask.
-   - `M3`: `w34_multiscale_kv.py:119` & prereg `:21` teachers can select older slot with higher weight/tie over preregistered newest match.
-   - `L1`: `w34-d52-multiscale-conditional-kv.md:190` narrow broken-layout conditional-accuracy scope (`59.70–78.04%` vs `97.84–98.88%` context on disjoint retained sets) & publish full 5-family tables from Host R `/var/tmp/tmt-w34-d52-multiscale-kv/` -> **`R-W34-FIX-CODEX-MULTISCALE-KV-H1M1M3` queued for Wake #83 P0 on Host R!**
-3. **`L-W31-FIX4-CLAUDE-EARLY-KV-TYPO`** (`371c725b`) — **Completed in `1m 56s` without waking WSL2, pushed `dc9e455aa99042730ce56d33127d2618b3e82e70`** (`0B` diff vs `9d1d7c1e` on `src/`/`test/`/`scripts/`/prereg, `0` table lines touched, fixed `−19.48 pp` / `-19.48 pp` in Finding 3 & Note 3 + added Note 4 with hashes `392e54951511041c4a060ec22563104a7e49d105956005b833f17c24833eeed2` [at `9d1d7c1e`] and `f912fca057d99b3c080839d56ad7475350fa9a6a0f0505e3bc4178a0d0770ed6` [pre-Note-4] via Node `crypto`) -> **`VPS-REAUDIT3-CODEX-W31-D51-D52-EARLY-KV` (`f71292d5`) launched!**
-4. **Host R Zombie Thread Cleanup Note:** `t3_thread_interrupt(stop: true)` on `mcp:b199f788-f722-41ab-8d13-dd2411044ece` (`e445bf6e` already pushed & `APPROVED 0/0/0/0`) and `mcp:51242a3e-3c73-40df-a5fa-3977598896c9` (`9d1d7c1e` superseded by `dc9e455a`) timed out after `3m0s` on Host R; both were marked `completed` / superseded in `SWARM-BOARD.jsonl`, though those legacy turns may still show `running` on Host R's T3 list until restarted/settled.
+1. **`VPS-REAUDIT3-CODEX-W31-D51-D52-EARLY-KV`** (`f71292d5`) — **`NEEDS REMEDIATION` (`0/0/1/0`, Codex `8/10`, `737 passed, 0 failed, 0 skipped in 400.95s` VPS Linux CPU)** on `dc9e455aa99042730ce56d33127d2618b3e82e70`: numeric typo (`−19.48 pp` / `-19.48 pp`) and `L1` (`7/7` LF SHA-256 digests across Notes 2–4) CLOSED; `0B` freeze/code diff, `130/130` table lines identical, `0` `.local` across `197` commits. Sole remaining `M3` phrase (`docs/w31-d51-d52-early-stage-kv-pipeline.md:175` `"without hurting recall (82.40%)"` vs observed `−0.10 pp` `[-1.06, +0.86] pp`, `p_holm = 0.95324`) -> **`L-W31-FIX5-CLAUDE-EARLY-KV-M3-FINAL` (`f64ce86a`, Host L Windows docs-only, NO `wsl`) launched!**
+2. **`R-SHOWCASE-REFRESH-W32-PR44-COMPAT`** (`4eb289a8`) — **`completed` (push blocked by test gate: `1,295 passed, 50 failed, 0 skipped` Host R WSL1; temp-dir CLI smoke passed; `0` `.local`; `0` `runs/`/`swarm/`)**; local commit `21aaa9db55a48d90e99a6ad5002adad83aa757e6` on `showcase/w32-pr44-refresh` at `C:\Users\hbada\.t3\worktrees\test-model-thing\showcase-w32-pr44-refre-e7a704809522275c`; `origin/mehdi/research-showcase` safely kept at audited `b9549cd4` (`965 passed`, `0/0/0/2`). Failures stem from `PR#44` import-path / CLI-dispatch / `--temperature=-1` compat differences plus 1 parallel sweep timeout -> **`R-SHOWCASE-PR44-COMPAT-FIX` queued for Wake #84** (use `existing_worktree` at `C:\Users\hbada\.t3\worktrees\test-model-thing\showcase-w32-pr44-refre-e7a704809522275c` + fold `#131–#134` once clean!).
 
 ---
 
-## 3. Active Multi-Machine Fleet (`2` Tracked Active TMT Workers: `1/6` VPS, `1/6` Host R [+ 2 timed-out zombie stops])
+## 3. Active Multi-Machine Fleet (`4` Active TMT Workers: `0/6` VPS, `3/6` Host R, `1/3` Host L)
 
-### VPS (`f0a6662e-c1c4-40e0-a011-9cfe95483785` — `1/6` TMT)
-1. `[VPS-REAUDIT3-CODEX-W31-D51-D52-EARLY-KV: Read-Only Final Codex Re-Audit of Docs-Only M3/L1/Typo Closure dc9e455 (Freeze f870fe9)](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:f71292d5916d8f34ebdcf8d31002fd144049e56d8687d5dfa94f6d16ce0ac020)` (`codex/gpt-6.2-sol`, `reasoningEffort: high`, `serviceTier: ultrafast`, `full-access`)
+### Host L (`f15dd948-e46f-4ee0-9913-2ea337974780` — `1/3` TMT, `4.42 / 15.92 GB` Free RAM, `GATE: OK`, WSL2 parked)
+1. `[L-W31-FIX5-CLAUDE-EARLY-KV-M3-FINAL: Docs-Only Closure of Final M3 Phrase ('without hurting recall' :175) on feat/w31-d51-d52-early-stage-kv-pipeline (dc9e455a)](t3-thread://v2/f15dd948-e46f-4ee0-9913-2ea337974780/mcp:launch:f64ce86a20caaa4b72be2e4a7c8820f3872fd9d627d40f10c7ad9f119398d457)` (`claudeAgent/claude-sonnet-5-5`, `effort: medium`, `full-access`, Windows docs-only, `NO wsl`)
 
-### Host R (`b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7` — `1/6` Legitimate TMT Active; `0` New Launches in W82)
-1. `[R-SHOWCASE-REFRESH-W32-PR44-COMPAT: Refresh origin/mehdi/research-showcase with Upstream PR#44 (7e3d93a) & Audited #127-#130 (35 Topics)](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:4eb289a8-f275-4155-9163-45d279f9e48e)` (`codex/gpt-6.2-sol`, `reasoningEffort: high`, `serviceTier: ultrafast`, `full-access`; `itemCount: 76` at `07:10:08Z`, `origin/mehdi/research-showcase` still at `b9549cd`)
+### Host R (`b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7` — `3/6` Active TMT)
+1. `[R-W32-FIX2-CLAUDE-EARLY-KV-BPB-TYPEGUARD: Close Final M1 Exact-Type Guard & L1 Legacy Grad Key Doc on feat/w32-d51-d52-early-kv-bpb-scaling (c3b3e98f)](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:c5407d73bb42df43b219b76fe081d33fce2f9e5d98f553483b09c25a3831a224)` (`claudeAgent/claude-sonnet-5-5`, `effort: medium`, `full-access`)
+2. `[R-W33-FIX-CLAUDE-BIMODAL-STABILITY-H1H2M1M2: Close 2 High / 2 Medium / 2 Low Audit Findings on feat/w33-d51-d52-early-kv-bimodal-stability (a8fd132f)](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:9de6ea4cd6a7093fee1e842efec38eddffe2942db4e737bb2ca36198181be39d)` (`claudeAgent/claude-sonnet-5-5`, `effort: medium`, `full-access`)
+3. `[R-W34-FIX-CODEX-MULTISCALE-KV-H1M1M3: Close 1 High / 3 Medium / 1 Low Audit Findings on feat/w34-d52-multiscale-conditional-kv (49d789ea)](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:88af45781020a27c6995e479cae41418db6bad83f1eb00b7b899fca302779eef)` (`codex/gpt-6.2-sol`, `reasoningEffort: high`, `serviceTier: ultrafast`, `full-access`)
 
-### Host L (`f15dd948`) & MacBook Air (`96b0305f`)
-- **Host L (`f15dd948-e46f-4ee0-9913-2ea337974780`):** `0/3` TMT active (`4.05 / 15.92 GB` Free RAM, `GATE: OK`, WSL2 parked).
-- **MacBook Air (`96b0305f-4135-48fe-b9c5-766041200d08`):** `0` launches.
+### VPS (`f0a6662e-c1c4-40e0-a011-9cfe95483785`) & MacBook Air (`96b0305f-4135-48fe-b9c5-766041200d08`)
+- **VPS:** `0/6` TMT active (`reachable`, `lastError: null`).
+- **MacBook Air:** `0` launches (`reachable`, `lastError: null`).
 
 ---
 
-## 4. Wake #83 P0 Priorities
-1. Harvest `VPS-REAUDIT3-CODEX-W31-D51-D52-EARLY-KV` (`f71292d5`) -> if `APPROVED`, stage **PR Draft `#134`**!
-2. Harvest `R-SHOWCASE-REFRESH-W32-PR44-COMPAT` (`4eb289a8`) -> once pushed to `origin/mehdi/research-showcase`, launch read-only cross-family **`VPS-AUDIT-CLAUDE-SHOWCASE-W32`** (note if `#131–#133` should also be folded in before/after!).
-3. Once Host R has capacity (check `b199f788` / `51242a3e` are no longer hogging Host R), launch `3` prioritized Codex/Claude remediations on Host R:
-   - **`R-W32-FIX2`** on `origin/feat/w32-d51-d52-early-kv-bpb-scaling` (`c3b3e98f`, `0/0/1/1`: exact-type `int` check rejecting `updates=200.0` before lock `:1363` + `cross_stage_grad_max_sq_norm` note/docstring clarification).
-   - **`R-W33-FIX-BIMODAL`** on `origin/feat/w33-d51-d52-early-kv-bimodal-stability` (`a8fd132fdcdb87343950947e9dcbd69af95abbca`, `0/2/2/2`: `H1` `NaN`/`1e-30` grad verifier, `H2` Python `run_benchmark` guards `:1090`, `M1` `symlink/..` lock resolver `:285`, `M2` `allow_nan=False`, `L1` paired McNemar `p=0.625`, `L2` base-diff wording).
-   - **`R-W34-FIX-CODEX-MULTISCALE-KV-H1M1M3`** on `origin/feat/w34-d52-multiscale-conditional-kv` (`49d789ea`, `0/1/3/1`: `H1` full cell/probe/seed grid completeness + exact-type float & cell-list validation before lock `:475`, `M1` `--publish-from-journal` + CLI `FileExistsError` exit `2` w/o traceback `:9`, `M2` internal causal `slot <= query - 24` mask in reader forward `:173` + disclose if runtime-equivalent, `M3` tie-breaking/prereg newest-match alignment or honest doc disclosure + dev check `:119`, `L1` narrow cond-acc scope & full 5-family contrast tables from `/var/tmp/tmt-w34-d52-multiscale-kv/`).
-4. Launch **Wave 35 `D#52` Multi-Scale Reader Conditional-Accuracy & Lexical-Overlap Suppression** (`feat/w35-d52-...`) on fresh unused seed cohort **`41601..41678`** (`41401..41478` also unused/available).
-5. Keep `upstream` read-only (`0` writes to `jrz97619761/test-model-thing`).
+## 4. Wake #84 P0 Priorities
+1. Harvest `L-W31-FIX5` (`f64ce86a`), `R-W32-FIX2` (`c5407d73`), `R-W33-FIX-BIMODAL` (`9de6ea4c`), & `R-W34-FIX` (`88af4578`) -> immediately launch all **`4` cross-family VPS read-only audits/re-audits** (`codex` with `serviceTier: "ultrafast"` / `claudeAgent`) -> stage **PR Drafts `#134–#137`** for clean branches!
+2. Launch **`R-SHOWCASE-PR44-COMPAT-FIX`** on Host R (using `existing_worktree: "C:\\Users\\hbada\\.t3\\worktrees\\test-model-thing\\showcase-w32-pr44-refre-e7a704809522275c"`, fixing the `50` `PR#44` import/CLI/`--temperature=-1` compat failures & folding in `#131–#134`) -> then `VPS-AUDIT-CLAUDE-SHOWCASE-W32`.
+3. Launch **Wave 35 `D#52` Multi-Scale Reader Conditional-Accuracy & Lexical-Overlap Suppression** (`feat/w35-d52-...`) on fresh unused seed cohort **`41601..41678`** (`41401..41478` also unused/available).
+4. Keep `upstream` read-only (`0` writes to `jrz97619761/test-model-thing`).
