@@ -21,8 +21,8 @@ So the answer to the critical hypothesis: forgetting is real and large, but in t
 - **Negative forgetting** for uniform replay (-3.8 pp) and frozen gate (-7.6 pp): later replay-assisted stages improve earlier domains (the buffer keeps rehearsing them), not an error.
 - **Dense arms** sit near 50% beyond-window (inherited from Wave 29); dense-vs-SalienceKV contrasts (+44.4 pp with uniform replay, `p_holm` 0.005) restate Wave 29's wall result under CL.
 - **Throughput:** train tok/s is noisy across workers (CV up to 30% from machine sharing); no throughput contrast is significant claim-worthy.
-- **Dev-design change disclosed:** the first dev design (shared value alphabet) could not exhibit gate drift (a shared "value digit" detector is a plausible explanation, not an established one: Trial A changed both alphabet disjointness and the domain-aware evaluation at once, and no ablation separated them); it was replaced by disjoint per-domain value alphabets before any further run (prereg, "Dev calibration"). Results hold only for this synthetic 4-domain protocol.
-- **Lock scope:** the single-attempt `O_EXCL` lock (`acquire_heldout_lock`, `w30_salience_kv_cl.py:204-209`, called from `run_benchmark` at `:986`) guards only one lock path, by default `dest.with_suffix('.lock')` next to the requested output file (a direct caller may also pass its own `lock_path`). It is enforced for runs started through `scripts/w30_salience_kv_cl_run.py` (the CLI wrapper); a different output path, or a direct Python API call to `run_benchmark`, is outside that guard.
+- **Dev-design change disclosed:** the first dev design (shared value alphabet) did not exhibit measurable gate drift in Trial A (where alphabet disjointness and domain-aware evaluation changed together, so a shared 'value digit' detector remains an unisolated plausible explanation rather than an established mechanism); it was replaced by disjoint per-domain value alphabets before any further run (prereg, "Dev calibration"). Results hold only for this synthetic 4-domain protocol.
+- **Lock scope:** the single-attempt `O_EXCL` lock (`acquire_heldout_lock`, `w30_salience_kv_cl.py:203-211`) is acquired by every `run_benchmark` call in `held_out` mode, including direct Python API calls, not only runs through the CLI wrapper `scripts/w30_salience_kv_cl_run.py` (`w30_salience_kv_cl.py:986`: `acquire_heldout_lock(lock_path if lock_path is not None else dest.with_suffix('.lock'))`). The lock path is either the default `dest.with_suffix('.lock')` next to the requested output file or a caller-supplied `lock_path`. The actual limitation is path-scoping only: a call that passes a different output path or a different `lock_path` checks a separate lock file, so this run's lock does not block it.
 - **Rank ties:** `rank_drift` / `_ranks` (`w30_salience_kv_cl.py:676`) assigns ordinal ranks (ties broken by sort order), not Spearman midranks, so tied gate values can make the reported rank drift slightly differ from a midrank Spearman. The frozen code is unchanged and the reported numbers are as run.
 - `salience_proj` in the task text = `sal_cur` + `sal_prev`; only the final salience block exists in the model.
 
@@ -387,7 +387,7 @@ Parameter spread: **0.24%**; seeds [28101, 28112, 28123, 28134, 28145]; wall 100
 
 ## Post-Audit Remediation Note (VPS-AUDIT-CODEX-W30-I48-D52-CL-CONSOLIDATION, `4e9badb3`)
 
-Docs-only wording and CLI/report hardening after the cross-family audit; no benchmark re-run, **no held-out number or table row changed**, and the frozen runtime (`src/tmt/runtime/w30_salience_kv_cl.py`) and preregistration are byte-identical to freeze `24359752acbf9b6cc320a805d1338c3392821135`.
+Docs-only wording and CLI/report hardening after the cross-family audit; no benchmark re-run, **0 numeric held-out numbers or table cells changed anywhere in the report** (the explanatory prose Answer cell of Verdict table row 2, line 10, was expanded to distinguish the `0.000` scorer-weight drift of `sal_cur` + `sal_prev` from the `0.173` upstream input-representation-driven probe-gate rank drift), and the frozen runtime (`src/tmt/runtime/w30_salience_kv_cl.py`) and preregistration are byte-identical to freeze `24359752acbf9b6cc320a805d1338c3392821135`.
 
 - **M1:** `scripts/w30_salience_kv_cl_run.py` now collects every `--workers` spelling (`--workers=N`, prefix abbreviations such as `--work`) and rejects repeats, conflicts, non-integers, a missing value, and values outside `[1, 3]` before the runtime sees them. The path-scoped `O_EXCL` lock disclosure is under "Honest negatives and trade-offs".
 - **M2:** `scripts/w30_salience_kv_cl_report.py` skips empty paired/chance comparison families, so a single-arm dev summary renders instead of raising `IndexError`. Full-matrix output is unchanged.
@@ -401,6 +401,26 @@ Modified file digests (LF-normalised SHA-256):
 
 | File | SHA-256 |
 | --- | --- |
+| `scripts/w30_salience_kv_cl_run.py` | `f642bfe6e2b46c1183ece4ea8e657c21d54a8aaf71921842d7ebe062492b0cad` |
+| `scripts/w30_salience_kv_cl_report.py` | `624c8c6c0fa0d66d909a98e3954826df848e623e58a0e678ac5a0983bc7f9309` |
+| `test/runtime/test_w30_salience_kv_cl.py` | `72634b37087cbbcc108ac96b20ae9f4ac7c9aa02d33cc6a872efea99e6bac1ee` |
+
+## Post-Audit Remediation Note 2 (VPS-REAUDIT-CODEX-W30-I48-D52-CL-CONSOLIDATION, `8eede9ff`)
+
+Docs-only round 2 closing the reaudit's 1 Medium / 2 Low findings. Only this file changed; no benchmark re-run, and **0 numeric held-out numbers or table cells changed anywhere in the report**.
+
+- **M1:** the "Lock scope" bullet now states that direct Python API calls to `run_benchmark` in `held_out` mode do acquire the same path-scoped `O_EXCL` lock (`w30_salience_kv_cl.py:986`), at the default `dest.with_suffix('.lock')` or a caller-supplied `lock_path`; the only limitation is path-scoping (a different output path or `lock_path` checks a separate lock file).
+- **L1:** the dev-design bullet now reads "did not exhibit measurable gate drift in Trial A", keeping the shared "value digit" detector as an unisolated plausible explanation.
+- **L2:** the first Remediation Note no longer claims a blanket "no table row changed"; it states that 0 numeric numbers or table cells changed and that only the prose Answer cell of Verdict table row 2 (line 10) was expanded in the earlier round.
+
+LF SHA-256 of this document immediately before this note: `9fa7b07cf00048d78fff8a6284745589a09a2c0462db85c43b5223833e6508f3`. Hash boundary: hash the file's LF-normalised bytes from byte 0 up to and including the final newline of the line preceding the blank line that precedes the `## Post-Audit Remediation Note 2` heading (i.e. `awk '/^## Post-Audit Remediation Note 2/{exit} {print}' | head -n -1`, which drops that one blank separator line).
+
+Unchanged file digests (LF-normalised SHA-256, identical to freeze / prior commit `c2d78394`):
+
+| File | SHA-256 |
+| --- | --- |
+| `src/tmt/runtime/w30_salience_kv_cl.py` | `d4237d423c0a609f923175f8588672d28abb5bc4785ec367be45fe7ab25b9e1b` |
+| `docs/w30-i48-d52-salience-kv-cl-consolidation-prereg.md` | `90c3a4cd7994b95d50b9077b1883480d9fcc3d34b9139e5b040963f08754f10c` |
 | `scripts/w30_salience_kv_cl_run.py` | `f642bfe6e2b46c1183ece4ea8e657c21d54a8aaf71921842d7ebe062492b0cad` |
 | `scripts/w30_salience_kv_cl_report.py` | `624c8c6c0fa0d66d909a98e3954826df848e623e58a0e678ac5a0983bc7f9309` |
 | `test/runtime/test_w30_salience_kv_cl.py` | `72634b37087cbbcc108ac96b20ae9f4ac7c9aa02d33cc6a872efea99e6bac1ee` |
