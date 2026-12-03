@@ -1091,3 +1091,175 @@ def test_container_subclass_with_metaclass_eq_is_rejected_before_any_lock(tmp_pa
             w32.run_benchmark(mode = 'held_out', lock_path = canon, verbose = False, **kwargs)
     assert calls == []
     assert not canon.exists() and not canon.parent.exists()
+
+
+# ---------------------------------------------------------------------------
+# Re-audit 6 hardening (Note 7): fixed-width temp basename, PATH_MAX sibling pre-lock check, surrogate
+# paths, run_benchmark -> write_json_excl object identity
+# ---------------------------------------------------------------------------
+
+
+def _path_of_exact_bytes(base: Path, total: int) -> Path:
+    """Nonexistent path under `base` of exactly `total` bytes, every component <= 200 bytes, leaf 'o'."""
+
+    cur = str(base)
+    i = 0
+    while len(cur) + 3 + 200 < total - 3:
+        cur += '/' + ('d%03d' % i).ljust(200, 'x')
+        i += 1
+    pad = total - len(cur) - 3  # "/" + pad chars + "/o"
+    assert 0 < pad < 255
+    cur += '/' + 'p'.ljust(pad, 'p')
+    cur += '/o'
+    assert len(os.fsencode(cur)) == total
+    return Path(cur)
+
+
+def test_write_json_excl_uses_fixed_width_hex_temp_basename(tmp_path: Path, monkeypatch):
+    import re
+
+    seen: list[str] = []
+    real_open = os.open
+
+    def spy(p, *a, **k):
+        seen.append(os.path.basename(str(p)))
+        return real_open(p, *a, **k)
+
+    monkeypatch.setattr(os, 'open', spy)
+    for name in ('a.json', 'b' * 200 + '.json'):
+        w32.write_json_excl(tmp_path / 'fixed' / name, {'ok': True})
+    assert len(seen) == 2
+    for base in seen:
+        assert re.fullmatch(r'\.w32tmp\.[0-9a-f]{16}', base), base
+        assert len(base.encode()) == 24  # '.w32tmp.' (8) + 16 hex, independent of pid/time/out_path
+    assert len(w32._sibling_probe(tmp_path / 'x.json').name) == 24
+
+
+def test_out_path_whose_sibling_temp_exceeds_path_max_is_rejected_before_lock_api_and_cli(
+    tmp_path: Path, monkeypatch, capsys
+):
+    mod = _load_script()
+    canon = _canon_patch(tmp_path, monkeypatch)
+    monkeypatch.setattr(mod, 'resolve_pinned_lock', w32.resolve_pinned_lock)
+    monkeypatch.setattr(mod, 'run_benchmark', w32.run_benchmark)
+    calls = _count_acquire(monkeypatch)
+    out = _path_of_exact_bytes(tmp_path, 4095)
+    assert len(os.fsencode(str(out))) == 4095 <= w32._PATH_MAX
+    assert len(os.fsencode(str(w32._sibling_probe(out)))) > w32._PATH_MAX
+    for fn in (
+        lambda: w32._plain_out_path(out),
+        lambda: w32._reject_unsafe_out_path(out),
+        lambda: w32.write_json_excl(out, {'ok': True}),
+        lambda: w32.run_benchmark(mode = 'held_out', lock_path = canon, out_path = out, verbose = False),
+    ):
+        with pytest.raises(validation.ValidationError, match = 'PATH_MAX'):
+            fn()
+    assert mod.main(['held_out', str(out), '--lock', str(canon)]) == 2
+    assert capsys.readouterr().err.count('error:') == 1
+    assert calls == []
+    assert not canon.exists() and not canon.parent.exists()
+    assert list(tmp_path.iterdir()) == []  # no lock, directory or temp file created
+    # A path whose sibling still fits (<= 4095) is accepted by the byte check.
+    ok = _path_of_exact_bytes(tmp_path, 4095 - 30)
+    assert w32._plain_out_path(ok) == ok
+
+
+def test_sibling_probe_enametoolong_lstat_is_rejected_before_lock(tmp_path: Path, monkeypatch, capsys):
+    import errno
+
+    mod = _load_script()
+    canon = _canon_patch(tmp_path, monkeypatch)
+    monkeypatch.setattr(mod, 'resolve_pinned_lock', w32.resolve_pinned_lock)
+    monkeypatch.setattr(mod, 'run_benchmark', w32.run_benchmark)
+    calls = _count_acquire(monkeypatch)
+    out = tmp_path / 'sub' / 'o.json'
+    real = os.lstat
+
+    def fake(p, *a, **k):
+        if os.path.basename(str(p)).startswith('.w32tmp.'):
+            raise OSError(errno.ENAMETOOLONG, 'name too long')
+        return real(p, *a, **k)
+
+    monkeypatch.setattr(os, 'lstat', fake)
+    with pytest.raises(validation.ValidationError, match = 'sibling temp'):
+        w32._reject_unsafe_out_path(out)
+    with pytest.raises(validation.ValidationError, match = 'sibling temp'):
+        w32.run_benchmark(mode = 'held_out', lock_path = canon, out_path = out, verbose = False)
+    assert mod.main(['held_out', str(out), '--lock', str(canon)]) == 2
+    assert 'error:' in capsys.readouterr().err
+    assert calls == []
+    monkeypatch.setattr(os, 'lstat', real)
+    assert not canon.exists() and not canon.parent.exists() and not out.parent.exists()
+
+
+@pytest.mark.parametrize('bad', [Path('\ud800'), '\ud800', 'a/\ud800', Path('a') / '\ud800' / 'b.json'])
+def test_unpaired_surrogate_out_path_and_lock_path_raise_validation_error(tmp_path: Path, monkeypatch, bad):
+    mod = _load_script()
+    canon = _canon_patch(tmp_path, monkeypatch)
+    monkeypatch.setattr(mod, 'resolve_pinned_lock', w32.resolve_pinned_lock)
+    monkeypatch.setattr(mod, 'run_benchmark', w32.run_benchmark)
+    calls = _count_acquire(monkeypatch)
+    for fn in (
+        lambda: w32._plain_out_path(bad),
+        lambda: w32._reject_unsafe_out_path(bad),
+        lambda: w32._reject_out_path_lock_collision(bad, canon),
+        lambda: w32.write_json_excl(bad, {'ok': True}),  # type: ignore[arg-type]
+        lambda: w32.run_benchmark(mode = 'held_out', lock_path = canon, out_path = bad, verbose = False),
+        lambda: w32.resolve_pinned_lock(bad),
+        lambda: w32.run_benchmark(mode = 'held_out', lock_path = bad, verbose = False),
+    ):
+        with pytest.raises(validation.ValidationError):
+            fn()
+    assert mod.main(['held_out', str(tmp_path / 'o.json'), '--lock', str(bad)]) == 2
+    assert calls == []
+    assert not canon.exists() and not canon.parent.exists()
+
+
+def test_resolve_pinned_lock_path_max_component_and_scan_limits(tmp_path: Path, monkeypatch):
+    import errno
+
+    long_lock = _path_of_exact_bytes(tmp_path, 4096)  # one byte over usable PATH_MAX
+    with pytest.raises(validation.ValidationError, match = 'PATH_MAX'):
+        w32.resolve_pinned_lock(long_lock)
+    with pytest.raises(validation.ValidationError, match = 'ENAMETOOLONG'):
+        w32.resolve_pinned_lock(tmp_path / ('c' * 256) / 'l.lock')
+    # A missing prefix must not stop the lstat scan: non-ENOENT below it is still rejected.
+    canon = tmp_path / 'missing' / 'deeper' / 'l.lock'
+    monkeypatch.setattr(w32, 'DEFAULT_HELDOUT_LOCK', canon)
+    real = os.lstat
+
+    def fake(p, *a, **k):
+        if str(p) == str(canon.parent):
+            raise OSError(errno.ELOOP, 'loop')
+        return real(p, *a, **k)
+
+    monkeypatch.setattr(os, 'lstat', fake)
+    with pytest.raises(validation.ValidationError, match = 'cannot be inspected'):
+        w32.resolve_pinned_lock(canon)
+
+
+def test_run_benchmark_passes_the_single_validated_out_path_object_to_write_json_excl(
+    tmp_path: Path, monkeypatch
+):
+    canon = _canon_patch(tmp_path, monkeypatch)
+    validated: list[Path] = []
+    real_plain = w32._plain_out_path
+
+    def spy_plain(p):
+        r = real_plain(p)
+        validated.append(r)
+        return r
+
+    captured: list[Path] = []
+    monkeypatch.setattr(w32, '_plain_out_path', spy_plain)
+    monkeypatch.setattr(w32, 'acquire_heldout_lock', lambda *a, **k: None)
+    monkeypatch.setattr(w32, 'build_backbone_configs', lambda hp, backbones: {b: {} for b in backbones})
+    monkeypatch.setattr(w32, '_cell_worker', lambda job: {})
+    monkeypatch.setattr(w32, 'summarize_results', lambda *a, **k: {})
+    monkeypatch.setattr(w32, 'write_json_excl', lambda p, payload: captured.append(p) or p)
+    out = tmp_path / 'handoff' / 'o.json'
+    w32.run_benchmark(mode = 'held_out', lock_path = canon, out_path = out, verbose = False)
+    assert len(captured) == 1
+    # run_benchmark's own (first) conversion is the exact object handed to the publisher.
+    assert validated and captured[0] is validated[0]
+    assert captured[0] is not out and captured[0] == out and type(captured[0]) is type(Path())

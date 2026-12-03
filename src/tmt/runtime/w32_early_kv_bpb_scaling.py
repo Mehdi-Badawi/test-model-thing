@@ -281,7 +281,7 @@ def _reject_symlink_components(path: Path, what: str) -> None:
         try:
             st = os.lstat(str(prefix))
         except FileNotFoundError:
-            return
+            continue  # a missing prefix never stops the scan: later prefixes can still fail (ELOOP, ...)
         except (OSError, ValueError) as exc:
             raise validation.ValidationError(
                 f'{what} {path} cannot be inspected ({type(exc).__name__}: {exc})'
@@ -296,18 +296,22 @@ def resolve_pinned_lock(lock: Path | str) -> Path:
     Rejects any `..` part and any symlink component (`os.lstat`) up front. Touches nothing on disk.
     """
 
-    requested = Path(lock)
-    canonical = Path(DEFAULT_HELDOUT_LOCK)
+    try:
+        requested = Path(lock)
+        canonical = Path(DEFAULT_HELDOUT_LOCK)
+    except (TypeError, ValueError, UnicodeError) as exc:
+        raise validation.ValidationError(f'held-out lock path {lock!r} is not a valid path') from exc
     validation.require(
         '..' not in requested.parts and '..' not in canonical.parts,
         f"held-out lock path must not contain '..' parts, got {requested}",
     )
+    _check_path_limits(requested, 'held-out lock path')
     _reject_symlink_components(Path(os.path.abspath(requested)), 'held-out lock path')
     lexical_same = os.path.normpath(os.path.abspath(requested)) == os.path.normpath(os.path.abspath(canonical))
     # Always also compare fully-resolved paths (symlinks, cycles).
     try:
         resolved_same = requested.resolve() == canonical.resolve()
-    except (RuntimeError, OSError) as exc:
+    except (RuntimeError, OSError, ValueError) as exc:
         raise validation.ValidationError(
             f'held-out lock path {requested} cannot be resolved ({type(exc).__name__}: {exc})'
         ) from exc
@@ -320,6 +324,56 @@ def resolve_pinned_lock(lock: Path | str) -> Path:
 
 _PLAIN_PATH_TYPE = type(Path())
 _MAX_NAME_BYTES = 255
+# Usable Linux pathname bytes (`PATH_MAX` is 4096 including the trailing NUL).
+_PATH_MAX = 4095
+_TMP_PREFIX = '.w32tmp.'
+_TMP_HEX_CHARS = 16
+
+
+def _byte_len(text: str, what: str) -> int:
+    try:
+        return len(os.fsencode(text))
+    except UnicodeError as exc:  # unpaired surrogate etc.
+        raise validation.ValidationError(f'{what} is not encodable as a filesystem path ({type(exc).__name__})') from exc
+
+
+def _check_path_limits(path: Path, what: str) -> None:
+    """Reject a `path` (raw AND absolute form) over `_PATH_MAX` bytes, any component over 255 bytes,
+    or any unencodable (surrogate) text, without touching the disk."""
+
+    try:
+        forms = (path, Path(os.path.abspath(path)))
+    except (TypeError, ValueError) as exc:
+        raise validation.ValidationError(f'{what} {path!r} is not a valid path') from exc
+    for form in forms:
+        total = _byte_len(os.fspath(form), what)
+        if total > _PATH_MAX:
+            raise validation.ValidationError(f'{what} is {total} bytes, over PATH_MAX usable {_PATH_MAX} (ENAMETOOLONG)')
+        for part in form.parts:
+            if _byte_len(part, what) > _MAX_NAME_BYTES:
+                raise validation.ValidationError(
+                    f'{what} component exceeds {_MAX_NAME_BYTES} bytes (ENAMETOOLONG): {part[:32]!r}...'
+                )
+
+
+def _sibling_probe(path: Path) -> Path:
+    """Worst-case `write_json_excl` sibling temp path for `path` (same fixed length as the real one)."""
+
+    return path.with_name(_TMP_PREFIX + '0' * _TMP_HEX_CHARS)
+
+
+def _lstat_scan(path: Path, what: str) -> None:
+    """`os.lstat` EVERY prefix through the leaf; only `ENOENT` is tolerated (and never stops the scan)."""
+
+    for prefix in (*reversed(path.parents), path):
+        try:
+            os.lstat(str(prefix))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError) as exc:
+            raise validation.ValidationError(
+                f'{what} cannot be inspected at {prefix} ({type(exc).__name__}: {exc})'
+            ) from exc
 
 
 def _plain_out_path(out_path: Any) -> Path:
@@ -336,14 +390,11 @@ def _plain_out_path(out_path: Any) -> Path:
         )
     try:
         plain = Path(os.fspath(out_path))
-        parts = plain.parts
-        for part in parts:
-            if len(os.fsencode(part)) > _MAX_NAME_BYTES:
-                raise validation.ValidationError(
-                    f'held_out out_path component exceeds {_MAX_NAME_BYTES} bytes (ENAMETOOLONG): {part[:32]!r}...'
-                )
+        _check_path_limits(plain, 'held_out out_path')
         if plain.name == '' or plain.name in ('.', '..'):
             raise validation.ValidationError(f'held_out out_path {plain} has no valid file basename')
+        # The fixed-width sibling temp must fit too, else publication fails AFTER the lock is consumed.
+        _check_path_limits(_sibling_probe(plain), 'held_out out_path sibling temp')
     except (TypeError, ValueError, UnicodeError) as exc:
         raise validation.ValidationError(f'held_out out_path {out_path!r} is not a valid path') from exc
     return plain
@@ -361,6 +412,9 @@ def _reject_unsafe_out_path(out_path: Path | str) -> None:
     out = _plain_out_path(out_path)
     validation.require('..' not in out.parts, f"held_out out_path must not contain '..' parts, got {out}")
     abs_out = Path(os.path.abspath(out))
+    # Worst-case sibling temp (`.w32tmp.<16hex>`) first: any non-ENOENT error (e.g. ENAMETOOLONG) is rejected pre-lock.
+    for probe in (_sibling_probe(out), _sibling_probe(abs_out)):
+        _lstat_scan(probe, 'held_out out_path sibling temp')
     exists = False
     for prefix in (*reversed(abs_out.parents), abs_out):
         try:
@@ -417,7 +471,7 @@ def write_json_excl(out_path: Path, payload: dict[str, Any]) -> Path:
         raise validation.ValidationError(f'refusing to overwrite existing output file at {out_path}')
     # Short fixed-length sibling temp name, independent of `out_path.name` (a valid 255-byte leaf must
     # not hit ENAMETOOLONG on the temp file).
-    tmp_path = out_path.with_name(f'.w32tmp.{os.getpid()}.{time.time_ns()}.{secrets.token_hex(4)}.tmp')
+    tmp_path = out_path.with_name(f'{_TMP_PREFIX}{secrets.token_hex(_TMP_HEX_CHARS // 2)}')
     try:
         fd = os.open(str(tmp_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
         with os.fdopen(fd, 'w', encoding = 'utf-8') as handle:

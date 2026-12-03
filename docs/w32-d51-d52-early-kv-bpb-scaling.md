@@ -301,3 +301,25 @@ LF SHA-256 (CRLF stripped, `tr -d '\r' < FILE | sha256sum`):
 | `src/tmt/runtime/w32_early_kv_bpb_scaling.py` (after) | `2c1e4193bdf25becc07003b044ec3d1153e108dc379ccd2772885bccf1e6b950` |
 | `scripts/run_w32_early_kv_bpb_scaling.py` (unchanged) | `991cc8dcda88f5591994c5661f5c89687eceac67a2a09bfc9f350469b7c0ed03` |
 | `test/runtime/test_w32_early_kv_bpb_scaling.py` (after) | `7c4531b39cb59a4e2be90fb72c8e920e5e706bd4d9c79b0773ae81aaa59434c2` |
+
+## Post-Audit Remediation Note 7 (preemptive hardening after `6a02f204`)
+
+Preemptively closes the `PATH_MAX` sibling-temp, lock-resolver/surrogate and object-identity test gaps **without re-running any held-out experiment** (`0` held-out reruns; `docs/w32-d51-d52-early-kv-bpb-scaling-prereg.md` is `0B` diff vs `fdbeb56d`; `0` non-W32 file changes vs `fdbeb56d`; `scripts/run_w32_early_kv_bpb_scaling.py` unchanged; `0` changes to model/training/optimizer/eval/stats code; the `114` original table rows and Notes 1-6, i.e. lines `1..303`, are byte-identical to `6a02f204`).
+
+- **Fixed-width temp basename:** `write_json_excl` now names its sibling temp `.w32tmp.<token_hex(8)>` (`8` prefix chars + `16` hex = `24` bytes), independent of PID/time and of `out_path.name`.
+- **`PATH_MAX` pre-lock check:** `_PATH_MAX = 4095` (usable bytes, trailing NUL excluded). `_plain_out_path` (called by `_reject_unsafe_out_path`, `_reject_out_path_lock_collision` and `write_json_excl`) checks BOTH the raw and `os.path.abspath` forms of `out_path` AND of its worst-case sibling (`.w32tmp.` + `16` zeros) for `<= 4095` bytes and `<= 255`-byte components; unencodable text (unpaired surrogates) becomes `ValidationError`, never `UnicodeEncodeError`. `_reject_unsafe_out_path` additionally `os.lstat`s every prefix through the sibling leaf (raw and absolute), rejecting any non-`ENOENT` `OSError` (e.g. `ENAMETOOLONG`). A `4095`-byte `out_path` whose sibling exceeds `4095` bytes is rejected before `held_out_w32.lock` or any directory/temp exists (CLI exit `2`).
+- **`resolve_pinned_lock`:** same byte/component/surrogate checks (`UnicodeError`/`TypeError`/`ValueError` -> `ValidationError`, including from `resolve()`), and `_reject_symlink_components` no longer stops at the first `ENOENT` (every prefix is scanned; only `ENOENT` is tolerated).
+- **Identity:** `run_benchmark` converts `out_path` once via `_plain_out_path` and passes that exact `Path` object to `write_json_excl` (`mode == 'held_out'`); now asserted with `is`.
+- **Tests:** `+9` collected tests (fixed-width `.w32tmp.<16hex>` basename; `4095`-byte sibling overflow pre-lock via API and CLI exit `2` with zero lock/dir/temp; sibling `ENAMETOOLONG` `lstat` pre-lock; `4` unpaired-surrogate parametrizations over `out_path` and `lock_path`, API and CLI; lock resolver `PATH_MAX`/component/post-`ENOENT` scan; `run_benchmark -> write_json_excl` object identity `captured_path is validated_path`). No existing assertion was changed.
+
+Verification scope: only `test/runtime/test_w32_early_kv_bpb_scaling.py` was run, on Host R WSL1 `Ubuntu` (gated venv Python, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH="$PWD/src"`) to keep Host R CPU free for active experiments: `74 passed` (`65` before this note). Full-suite (`799+` tests) verification is deferred to the next re-audit natively on Linux VPS, which also avoids the unrelated pre-existing WSL1 `test/model/test_model.py::test_optimizer_traces_once` failure.
+
+LF SHA-256 (CRLF stripped, `tr -d '\r' < FILE | sha256sum`):
+
+| File | SHA-256 |
+| --- | --- |
+| this doc, lines `1..303` (prefix before this note; equals parent doc `6a02f204`) | `1d2433010c01d1f2616756bb71372097a45b1f9fee93418fd36c6902a85c6441` |
+| `src/tmt/runtime/w32_early_kv_bpb_scaling.py` (after) | `1764e9965b2b7b6e682d0fcc4f95da718a76ee518d8bb0040a4ba67bb5d09814` |
+| `test/runtime/test_w32_early_kv_bpb_scaling.py` (after) | `bed4befe23e2266369d014806d8f27ccef60765ac7aa57f2f273f68ae523924e` |
+| `scripts/run_w32_early_kv_bpb_scaling.py` (unchanged) | `991cc8dcda88f5591994c5661f5c89687eceac67a2a09bfc9f350469b7c0ed03` |
+| `docs/w32-d51-d52-early-kv-bpb-scaling-prereg.md` (unchanged) | `857ddf08adcd1024169f7d646eacfd1fe119429af204239191e05303a656889c` |
