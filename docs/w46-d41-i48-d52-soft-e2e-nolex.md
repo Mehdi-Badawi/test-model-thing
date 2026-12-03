@@ -179,3 +179,15 @@ Base `431ee975883915220a5d00706916644236229444`. Freeze `e340d5a82e5e3917d8a686b
 | `parity.json` | `c394ccfc1c84ce000cb05a7fc35569926629169ae5efb51307ff32ad17c858f2` |
 
 Training corpus LF SHA-256 `e0906720962685e9896a0425a14d6d96cd0f33f18bb80575865964dbab8d46f6`. Held-out corpus LF SHA-256 `838e3107d5324207af0c4d1f57bdf44306f64bb65e48de466038c0a8fc1549ba`.
+
+## Note 1 — Post-Audit Scope, Statistical & Verification Clarifications
+
+**M1 — Delimiter role cue.** Wave 46 removes Wave 44/45's letter-class shortcut by using a unified A–P alphabet with uniform `P(target) = 0.25` for each letter. Target bindings use `:` and decoy bindings use `;`. Every arm receives the same delimiter signal. The three label-free bank arms receive zero auxiliary supervision losses and still receive this input-side role cue. A matched-delimiter control using colons for both roles is left to Wave 48.
+
+**L3 — Additional scalar and bundled intervention.** `gdn_soft_kv_e2e_ortho_bal` has 2,595 backbone and 15,236 total parameters. The other bank arms have 2,594 backbone and 15,235 total parameters. The extra parameter is one learnable `log_temperature` scalar. The across-arm spreads remain 1.9646% for the backbone and 0.3293% overall. The stabilized arm bundles Hadamard orthogonal anchors, a learnable temperature, and a gate offset of `-1.2`.
+
+**L4 — Direct contrast and variance.** The paired beyond-window contrast `gdn_soft_kv_e2e_ortho_bal - gdn_soft_kv_e2e` was +11.56 percentage points (two-sided raw `p = 0.340`, Holm `p = 1.0`) and was statistically non-significant. The stabilized-to-soft sample variance ratio is descriptive. It is 0.5596 (-44.04%) from the rounded ten-seed table and 0.5595 from the underlying query counts. The nominal two-sided `F(9,9)` comparison is non-significant at `alpha = 0.05` (`p ≈ 0.400`), and the classical F test assumes independent samples while these scores are paired by seed. The Holm-significant barrier break is the paired comparison against hard E2E (`gdn_salience_kv_e2e`, 24.71% beyond-window recall, `p_holm = 0.004542`).
+
+**L5 — Replay environment.** The held-out evidence directory `/var/tmp/tmt-w46-d41-i48-d52-soft-e2e-nolex` is on Host R WSL1, where replay uses `/root/tmt-venv-cpu/bin/python`. Native Linux VPS audits verify tests with `/home/clresearch/tmt-venv-cpu/bin/python`.
+
+The updated LF SHA-256 of `test/runtime/test_w46_soft_e2e_nolex.py` is `74e115b0fa2b1dfb5bfe153e110e1f70215ff875c39659ecf5a828c22a92ef9f`. The preregistration, launcher, model, and runtime files each have a 0-byte diff against freeze `e340d5a8`.

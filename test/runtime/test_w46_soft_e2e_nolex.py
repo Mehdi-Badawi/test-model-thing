@@ -12,6 +12,7 @@ import runpy
 
 import mlx.core as mx
 import mlx.nn as nn
+import mlx.optimizers as optim
 import pytest
 from mlx.utils import tree_flatten, tree_unflatten
 
@@ -26,11 +27,18 @@ FREEZE = 'a' * 40
 
 
 @pytest.mark.parametrize('arm', ARMS)
-@pytest.mark.parametrize('sigma', (0.0, 0.5), ids=('init', 'perturbed'))
-def test_future_causality_and_streaming_parity(arm, sigma):
+@pytest.mark.parametrize(('sigma', 'perturbation_seed'), (
+    pytest.param(0.0, None, id='init'),
+    pytest.param(0.5, 1, id='perturbed-1'),
+    pytest.param(0.5, 2, id='perturbed-2'),
+    pytest.param(0.5, 3, id='perturbed-3'),
+    pytest.param(0.5, 7, id='perturbed-7'),
+))
+def test_future_causality_and_streaming_parity(arm, sigma, perturbation_seed):
     mx.random.seed(11)
     model = ByteModel(arm)
-    if sigma:
+    if perturbation_seed is not None:
+        mx.random.seed(perturbation_seed)
         params = tree_flatten(model.trainable_parameters())
         perturbed = [(name, value + sigma * mx.random.normal(value.shape)) for name, value in params]
         model.update(tree_unflatten(perturbed))
@@ -48,7 +56,49 @@ def test_future_causality_and_streaming_parity(arm, sigma):
         output, state = model.step(token, state)
         mx.eval(output, state)
         logits.append(output)
-    assert mx.max(mx.abs(mx.stack(logits) - expected)).item() < 1e-5
+    max_abs = mx.max(mx.abs(mx.stack(logits) - expected)).item()
+    if sigma == 0.0:
+        assert max_abs < 1e-5
+    else:
+        # Batch scans and token steps accumulate float32 operations in different orders.
+        max_logit_mag = mx.max(mx.abs(expected)).item()
+        assert max_abs <= 1e-5 + 2e-6 * max_logit_mag
+
+
+@pytest.mark.parametrize('arm', ARMS)
+def test_frozen_zero_buffers_remain_zero_across_training_steps(arm):
+    mx.random.seed(11)
+    model = ByteModel(arm)
+    carry_names = {
+        f'blocks.{i}.{name}'
+        for i, block in enumerate(model.blocks)
+        for name in (*block.statefields, *block.tracefields)
+    }
+    parameters = dict(tree_flatten(model.parameters()))
+    trainable = dict(tree_flatten(model.trainable_parameters()))
+    assert carry_names and carry_names <= parameters.keys() - trainable.keys()
+    zero_buffers = {name: mx.zeros_like(parameters[name]) for name in carry_names}
+    for name, zero in zero_buffers.items():
+        assert mx.array_equal(parameters[name], zero).item(), name
+
+    recall, supports, address, latest, _ = bench.episode(random.Random(17), 48, 1, True)
+    inputs = (mx.array([recall]), mx.array([1]), mx.array([list(b'a short test')]),
+              mx.array(list(bench.VALUES)))
+    teachers = tuple(mx.array([labels]) for labels in (supports, address, latest)) if arm in SUPERVISED else ()
+    loss_and_grad = nn.value_and_grad(model, training_loss)
+    optimizer = optim.Adam(learning_rate=bench.SETTINGS.learning_rate)
+    for _ in range(2):
+        prior_bias = model.head.bias
+        loss, gradients = loss_and_grad(model, *inputs, *teachers)
+        assert carry_names.isdisjoint(name for name, _ in tree_flatten(gradients))
+        optimizer.update(model, gradients)
+        mx.eval(loss, model.parameters(), optimizer.state)
+        assert math.isfinite(loss.item())
+        assert not mx.array_equal(model.head.bias, prior_bias).item()
+        parameters = dict(tree_flatten(model.parameters()))
+        for name, zero in zero_buffers.items():
+            assert parameters[name].dtype == zero.dtype, name
+            assert mx.array_equal(parameters[name], zero).item(), name
 
 
 def test_backbone_and_total_parameter_parity():
