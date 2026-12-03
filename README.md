@@ -43,15 +43,26 @@ _While I personally don't use LLM agents (due to $$$ requirements), LLM contribu
 
 ## Community Research & Continual Learning Showcase (`mehdi/research-showcase`)
 
-This branch is a single, runnable integration of a body of experiments I have been running on top of Jack's TMT codebase, written up so that anyone in the community can check, reproduce, cherry-pick or argue with it. It combines 35 audited topics, including four additions from PRs #127–#130. See the [branch directory](docs/RESEARCH_OVERVIEW.md#standalone-branch-directory).
+This branch is a single, runnable integration of a body of experiments I have been running on top of Jack's TMT codebase, written up so that anyone in the community can check, reproduce, cherry-pick or argue with it. It combines 45 audited topics across #1–#140, including six additions from #135–#140. See the [branch directory](docs/RESEARCH_OVERVIEW.md#standalone-branch-directory).
 
-The previous 31-topic snapshot passed all **965 tests** in the full compiled MLX CPU suite on Host R WSL1 `Ubuntu` in `486.42 s`, with zero failures and zero skips. [Test suite details](docs/RESEARCH_OVERVIEW.md#full-test-suite)
+Showcase W32 verified **1,462 passed, 0 failed, 0 skipped** on native Linux VPS. This refresh integrates W31, W32, W33, W36, W38b and W39. Full verification of the integrated 1,800+ test suite is pending a cross-family audit on native Linux VPS. [Test suite details](docs/RESEARCH_OVERVIEW.md#full-test-suite)
 
 What is in it: batched `(B, T)` training, a parallel sweep runtime, new recurrent blocks (`tmt1`, `gdn`, `cms`, `swa`, `complex_rot`, a 2x2 structured-RTRL block), a causal sliding-window-attention hybrid, memory-capped continual-learning benchmarks, DiffusionBlocks/DiLoCo comparisons, and a BPE-prose unlearning suite with a preservation-aware sleep variant, opt-in input/output weight tying (off by default), and unequal-block-size experiments for decoupled H-Net training.
 
 How the experiments are run, in short: parameter-matched stacks, development seeds kept separate from a single frozen held-out run, paired Student-t tests with Holm-Bonferroni correction, matched `FormatControl` baselines, and an exact `0.0` future-token causality check. Negative and null results are reported next to the positive ones. The full standards, per-topic numbers and caveats are in **[`docs/RESEARCH_OVERVIEW.md`](docs/RESEARCH_OVERVIEW.md)**.
 
-### Latest Wave 30–32b results
+### Results from #135–#140
+
+| Topic | Held-out result and branch audit |
+| --- | --- |
+| #135 · Early-stage SalienceKV async pipeline | Stage-0 KV reached `82.50%` beyond-window recall at `0.0` cross-stage gradient (`+54.17 pp` vs rear KV, `p_holm = 0.03571` per metric), with `+0.478` prose BPB versus end-to-end training. Codex audit `10/10`, `0/0/0/0`, `737 passed` on VPS. [Report](docs/w31-d51-d52-early-stage-kv-pipeline.md) |
+| #136 · High-power n=8 D#49 starvation + KV | Live recall was `65.54%` for `gdn@1.0` vs `19.68%` for `tmt0` (`+45.86 pp`, `p_holm = 4.42e-5`), and `59.40%` for CMS vs `29.45%` for SMT (`+29.95 pp`, `p_holm = 0.0114`). Starvation and SalienceKV effects were inconclusive. Audit `0/0/0/4`, `1,527 passed` on VPS. [Report](docs/w36-d49-hard-span-kv-starvation.md) |
+| #137 · Early-stage KV bimodal stability | Stage-0 warm-ups did not significantly stabilize recall. The reference and the best observed warm-up reached `39.84%` and `46.55%` beyond-window recall, respectively, with all Family A `p_holm = 1.00`. Audit `0/0/0/2`, `886 passed` on VPS. [Report](docs/w33-d51-d52-early-kv-bimodal-stability.md) |
+| #138 · Clean n=8 two-hop KG + PPR + OOD gate | `gdn_ppr_gated` reached `100%` 1-hop, `95.57%` 2-hop and `77.99%` revised recall (vs GDN base, `p_holm ≤ 1.37e-6`, rounded). Its `+0.860` OOD prose BPB increase failed the `+0.10` preservation gate. Audit APPROVED `0/0/0/0`, `1,498 passed` on VPS. [Report](docs/w38b-i15-d52-kg-2hop-clean.md) |
+| #139 · Reducing prose BPB in decoupled Stage-0 KV | `pair_lnh0` cut the W31 BPB penalty by about `68%` (`0.836–0.838` vs `1.150`, `p_holm = 0.04834` per metric only), with a remaining gap of `+0.148` BPB to end-to-end training for the best arm. W31's `82.50%` recall did not replicate on `33401..33478` (`43.62%`). Audit `0/0/0/1`, `817 passed` on VPS. [Report](docs/w32-d51-d52-early-kv-bpb-scaling.md) |
+| #140 · Long-horizon BPE weight-tying crossover | `tied_full` and `tied_decoupled_lowrank_scale` had `42.78%` and `43.91%` embedding-side parameter shares vs `60.17%` for `untied`, and smaller post-80 BPB increases. The update 20-to-4000 slope contrasts reached `p_holm = 0.0379` and `0.0308` in the `m = 3` slope family only. Checkpoint contrasts were non-significant. Audit APPROVED `0/0/0/0`, `1,508 passed` on VPS. [Report](docs/w39-d41-bpe-long-horizon-tying.md) |
+
+### Wave 30–32b results
 
 | Topic | Held-out result |
 | --- | --- |

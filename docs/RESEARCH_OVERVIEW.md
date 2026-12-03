@@ -2,9 +2,49 @@
 
 This is the contributor guide to the `mehdi/research-showcase` branch. It is written for Jack (`jrz97619761`) and everyone in the TMT community who wants to check these results, reproduce them, reuse a piece of the code, or tell me where I got something wrong.
 
-The branch is one runnable tree that combines 39 audited topics, including four additions from PRs #131–#134. Each topic is available on a `feat/*` branch on the fork. [Standalone branch directory](#standalone-branch-directory)
+The branch is one runnable tree that combines 45 audited topics across #1–#140, including six additions from #135–#140. Each topic is available on a `feat/*` branch on the fork. [Standalone branch directory](#standalone-branch-directory)
 
 **Scale and scope.** Most experiments use small models, byte-level or small BPE vocabularies, synthetic recall tasks and small prose samples, and run on CPU. The depth experiments extend to eight layers. The results describe behavior on these tasks and at these scales.
+
+## Results from #135–#140
+
+The branch audit counts below are ordered Critical / High / Medium / Low. The VPS test totals are for the individual audited branches. Integrated verification is recorded under [Full test suite](#full-test-suite).
+
+### #135 · W31 early-stage SalienceKV async pipeline
+
+[`feat/w31-d51-d52-early-stage-kv-pipeline`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w31-d51-d52-early-stage-kv-pipeline) · Audited commit `a77db6fe37b772c799b4dbe99f5066d4b1c6085a` · Codex `10/10`, `0/0/0/0` · `737 passed` on VPS.
+
+At `n = 5`, placing SalienceKV in Stage 0 of the decoupled pipeline reached `82.50 ± 23.86%` beyond-window recall at `0.0` cross-stage gradient. Rear KV reached `28.33%`, a `+54.17 pp` gain for Stage 0 (95% paired CI `[+24.36, +83.97] pp`, `p_holm = 0.03571` per metric). Zero contrasts survived pooled Holm correction. Prose BPB rose by `0.478` versus end-to-end early KV (`1.177` vs `0.700`). Superiority over end-to-end recall and the proposed gradient-path mechanism remain unestablished. [Report](w31-d51-d52-early-stage-kv-pipeline.md)
+
+### #136 · W36 high-power D#49 starvation and KV
+
+[`feat/w36-d49-hard-span-kv-starvation`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w36-d49-hard-span-kv-starvation) · Audited commit `6145a66e34eca7d2e7edf9c9a7bf4b1731b0956f` · Audit `0/0/0/4` · `1,527 passed` on VPS.
+
+Across eight paired seeds, mean live recall was `65.54%` for `gdn@1.0` vs `19.68%` for `tmt0` (`+45.86 pp`, `p_holm = 4.42e-5`). At mix `0.5`, the CMS arm reached `59.40%` vs `29.45%` for SMT (`+29.95 pp`, `p_holm = 0.0114`). These two contrasts also survived in the all-state reliance family. The selective Titans reset effect (`−0.69 pp` live minus reset, `p_holm = 0.07434`), the GDN mix contrast (`+13.06 pp`, `p_holm = 0.23652`) and the SalienceKV contrasts were inconclusive. Only the SMT arm carried Titans state, and the design had no joint SalienceKV + SMT arm. [Report](w36-d49-hard-span-kv-starvation.md)
+
+### #137 · W33 early-stage KV bimodal stability
+
+[`feat/w33-d51-d52-early-kv-bimodal-stability`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w33-d51-d52-early-kv-bimodal-stability) · Audited commit `b5543422ee648ee2183251e02cebb6d48eeedd4d` · Audit `0/0/0/2` · `886 passed` on VPS.
+
+At `n = 8`, the W32 reference reached `39.84%` beyond-window recall. The three Stage-0 interventions reached `46.55%` (`warm25`), `39.65%` (`warm50`) and `43.88%` (`warm_explore`). All Family A `p_holm = 1.00` and every paired interval spanned zero. The observed collapse rate was `2/8` for `warm25` vs `4/8` for the reference (paired exact McNemar `p = 0.625`). Stabilization remains unconfirmed, and the frozen leak verifier could miss NaNs or gradients whose squares underflowed. [Report](w33-d51-d52-early-kv-bimodal-stability.md)
+
+### #138 · W38b two-hop KG, PPR and OOD preservation
+
+[`feat/w38b-i15-d52-kg-2hop-clean`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w38b-i15-d52-kg-2hop-clean) · Audited commit `91c5c5a2319861b71f35ae1cff9fab1b3d4a1e75` · APPROVED `0/0/0/0` · `1,498 passed` on VPS.
+
+At `n = 8`, `gdn_ppr_gated` reached `100%` 1-hop, `95.57%` 2-hop and `77.99%` revised recall. The three contrasts against `gdn_base` had `p_holm = 2.49763e-8`, `4.9674e-7` and `1.37008e-6`, respectively, across the 24-test family. OOD prose BPB rose from `5.803040` to `6.662568` (`+0.860`, 95% paired CI `[+0.632194, +1.086863]`), failing the `+0.10` preservation gate. No arm met the joint criterion, and adding SalienceKV to PPR yielded no Holm-significant difference. The recall tasks use synthetic episodes, and the OOD gate covers eight registered sentences. [Report](w38b-i15-d52-kg-2hop-clean.md)
+
+### #139 · W32 prose BPB scaling in decoupled Stage-0 KV
+
+[`feat/w32-d51-d52-early-kv-bpb-scaling`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w32-d51-d52-early-kv-bpb-scaling) · Audited commit `35c5a9c7fb87f16456f484aeb12a441d8977ee0c` · Audit `0/0/0/1` · `817 passed` on VPS.
+
+Pairing Stage-0 KV with `tmt0` and forwarding an RMSNorm-scaled detached residual (`pair_lnh0`) reduced prose BPB to `0.836–0.838` from the W31 reference's `1.150` (`p_holm = 0.04834` per metric only). This reduced the reference's BPB penalty by about `68%`, with the best arm still `+0.148` BPB above end-to-end training. Pairing-arm recall gains were inconclusive (`p_holm ≥ 0.52`). The W31 reference reached `43.62%` on the fresh `33401..33478` cohort versus `82.50%` in W31, with strong seed-level variability. [Report](w32-d51-d52-early-kv-bpb-scaling.md)
+
+### #140 · W39 long-horizon BPE weight tying
+
+[`feat/w39-d41-bpe-long-horizon-tying`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w39-d41-bpe-long-horizon-tying) · Audited commit `251aaeefb2b96c1fb9555c37ed0171a4be489c5c` · APPROVED `0/0/0/0` · `1,508 passed` on VPS.
+
+At `n = 8`, the embedding-side parameter share was `42.78%` for `tied_full` and `43.91%` for `tied_decoupled_lowrank_scale` versus `60.17%` for `untied`. Mean evaluation BPB rose between updates `80` and `4000` in every arm, from `1.250` to `2.060` for full tying, `1.243` to `1.827` for decoupled tying and `1.270` to `2.659` for untied. The relative changes from updates `20` to `4000` were `−0.607` and `−0.988` BPB for the tied arms versus untied (`p_holm = 0.0379` and `0.0308` in the `m = 3` slope family only). The partial-tying slope (`p_holm = 0.144`), individual checkpoint contrasts and coherence contrasts were non-significant. [Report](w39-d41-bpe-long-horizon-tying.md)
 
 ## Results from #131–#134
 
@@ -13,7 +53,7 @@ The branch is one runnable tree that combines 39 audited topics, including four 
 - **#133 · Byzantine pipeline activation verification (D#51 × D#47).** Full stage re-execution detected every malicious transfer and recovered clean BPB and recall in the four tested cells. Commitments detected post-commit equivocation and accepted attacks that committed to the corrupt payload. Spot checks at probabilities `0.10 / 0.25 / 0.50` detected `9.2% / 25.5% / 50.9%` of binding-consistent attacks. Clean recall was near four-choice chance, and zero recall contrasts survived Holm correction. [Wave 33 activation report](w33-d51-d47-pipeline-activation-byzantine.md)
 - **#134 · Multi-scale conditional KV (D#52).** The multi-scale arm reached K16 retention of `100.00% / 100.00% / 99.61%` on the adjacent, multi-byte and lexical-overlap layouts at code load `0.40`. Code-write rates were `0.00% / 0.00% / 2.09%`, so lexical overlap missed the `1%` cap. On both broken layouts, retention and four-choice recall improved over the context arm while conditional accuracy on retained K16 and revised probes fell. [Wave 34 report](w34-d52-multiscale-conditional-kv.md)
 
-The showcase excludes W31 early-stage KV, W32 early-KV BPB scaling, W33 early-KV bimodal stability, and the Wave 27 deterministic-integer Byzantine study at `df71df51`.
+The Wave 27 deterministic-integer Byzantine study at `df71df51` is standalone.
 
 ## Wave 30–32b results
 
@@ -37,6 +77,7 @@ The showcase excludes W31 early-stage KV, W32 early-KV BPB scaling, W33 early-KV
 
 ## Contents
 
+- [Results from #135–#140](#results-from-135140)
 - [Experimental standards](#experimental-standards)
 - [1. Core throughput, blocks & tooling](#1-core-throughput-blocks--tooling)
 - [2. Hybrid recurrent-attention (I#48 / I#7) & continual learning](#2-hybrid-recurrent-attention-i48--i7--continual-learning)
@@ -214,6 +255,22 @@ pip install -e '.[test]'          # macOS; on Linux/WSL use: bash scripts/instal
 pytest -q -p no:cacheprovider
 ```
 
+`VPS-AUDIT-CLAUDE-SHOWCASE-W32` verified **1,462 passed, 0 failed, 0 skipped** on native Linux VPS for the 39-topic baseline. This refresh integrates W31, W32, W33, W36, W38b and W39. Full verification of the integrated **1,800+** test suite is deferred to a cross-family audit on native Linux VPS.
+
+Host R WSL1 `Ubuntu` ran only the seven new wave test files with the gated CPU venv (Python 3.14.4). The run finished with **386 passed, 0 failed, 0 skipped in 65.44 s**. All six waves matched their audited commits byte for byte, and the existing PR #44 compatibility changes were sufficient.
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/src" OMP_NUM_THREADS=1 \
+  /root/tmt-venv-cpu/bin/python -m pytest -q -p no:cacheprovider \
+  test/runtime/test_w31_early_kv_pipeline.py \
+  test/runtime/test_w32_early_kv_bpb_scaling.py \
+  test/runtime/test_w33_early_kv_bimodal_stability.py \
+  test/runtime/test_w33_early_kv_stability.py \
+  test/runtime/test_w36_d49_hard_span_kv_starvation.py \
+  test/runtime/test_w38b_kg.py \
+  test/runtime/test_w39_bpe_long_horizon.py
+```
+
 The previous 31-topic showcase snapshot completed the full compiled MLX CPU suite on Host R WSL1 `Ubuntu` with `965 passed in 486.42 s`, zero failures and zero skips. That run included the earlier showcase integration tests and the tests shipped with #122–#126. Separate CPU smoke checks covered `tmt --help`, `tmt train --help`, a two-update batched `tmt train` run and checkpoint inspection, and reduced Wave 31 development runs.
 
 ### Key benchmarks
@@ -303,6 +360,12 @@ Every link below was checked against the fork's branch list. The W26B consolidat
 | #132 · W33 D#52 non-adjacent layout generalization | [`feat/w33-d52-nonadjacent-layout-generalization`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w33-d52-nonadjacent-layout-generalization) · `e1465d2` | yes |
 | #133 · W33 D#51 × D#47 pipeline activation verification | [`feat/w33-d51-d47-pipeline-activation-byzantine`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w33-d51-d47-pipeline-activation-byzantine) · `e445bf6` | yes |
 | #134 · W34 D#52 multi-scale conditional KV | [`feat/w34-d52-multiscale-conditional-kv`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w34-d52-multiscale-conditional-kv) · `87e984b` | yes |
+| #135 · W31 early-stage SalienceKV async pipeline | [`feat/w31-d51-d52-early-stage-kv-pipeline`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w31-d51-d52-early-stage-kv-pipeline) · `a77db6f` | yes |
+| #136 · W36 high-power D#49 starvation and KV | [`feat/w36-d49-hard-span-kv-starvation`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w36-d49-hard-span-kv-starvation) · `6145a66` | yes |
+| #137 · W33 early-stage KV bimodal stability | [`feat/w33-d51-d52-early-kv-bimodal-stability`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w33-d51-d52-early-kv-bimodal-stability) · `b554342` | yes |
+| #138 · W38b two-hop KG, PPR and OOD preservation | [`feat/w38b-i15-d52-kg-2hop-clean`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w38b-i15-d52-kg-2hop-clean) · `91c5c5a` | yes |
+| #139 · W32 prose BPB scaling in decoupled Stage-0 KV | [`feat/w32-d51-d52-early-kv-bpb-scaling`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w32-d51-d52-early-kv-bpb-scaling) · `35c5a9c` | yes |
+| #140 · W39 long-horizon BPE weight tying | [`feat/w39-d41-bpe-long-horizon-tying`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w39-d41-bpe-long-horizon-tying) · `251aaee` | yes |
 | D#41 vectorized MoE for traces | [`feat/mlx-moe-traces-coherence-v2`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/mlx-moe-traces-coherence-v2) | no (standalone) |
 | Sleep consolidation v2 | [`feat/sleep-consolidation-v2`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/sleep-consolidation-v2) | no (standalone) |
 | Titans episodic meta-learning | [`feat/titans-episodic-meta`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/titans-episodic-meta) | no (standalone) |
