@@ -1,4 +1,4 @@
-# TMT Multi-Machine Swarm Handoff — Wake #77 (`2026-12-02 21:38 CST` / `2026-12-03T03:38Z`) -> Wake #78
+# TMT Multi-Machine Swarm Handoff — Wake #78 (`2026-12-02 22:29 CST` / `2026-12-03T04:29Z`) -> Wake #79
 
 > **Ops Repo:** `C:\Users\15126\test-model-thing-ops` (`swarm/ops` branch; read-only vs `upstream` `jrz97619761/test-model-thing`).
 > **Author / Committer on `swarm/ops`:** `Mehdi-Badawi <313264730+Mehdi-Badawi@users.noreply.github.com>`.
@@ -12,49 +12,46 @@
 
 ---
 
-## 1. Upstream Read-Only Sync (`2026-12-03T03:27Z`)
+## 1. Upstream Read-Only Sync (`2026-12-03T04:12Z`)
 - **State:** `DISCUSSIONS=8`, `OPEN_ISSUES=18`, `OPEN_PRS=2` (`PR#44` by `reyvvon` *Test cleanup*, `2026-12-02T14:05:09Z`; `PR#39` by `jrz97619761` *Code cleanup before final merge*, `2026-11-30`).
-- **Delta since Wake #76 (`02:42Z`):** **`0` new upstream changes** (latest reply remains `doctor112-1` at `2026-12-02T22:50:19Z` on `D#47`).
+- **Delta since Wake #76 (`02:42Z`):** **`0` new external changes** (latest upstream reply remains `doctor112-1` at `2026-12-02T22:50:19Z` on `D#47`).
 
 ---
 
-## 2. Wake #77 Harvested Outcomes (`2` Staged PR Drafts `#125–#126`, `3` Host R Pushes, `4` Audits)
+## 2. Wake #78 Harvested Outcomes (`3` Staged PR Drafts `#127–#129`, `5` Host R Pushes, `5` Audits)
 
-1. **PR Draft `#125` (`swarm/pr-drafts/125-w30-d52-salience-kv-overload-multibind.md`):** Staged for **`PASS WITH FINDINGS` (`0/0/0/1`, `0` blockers, Codex `9/10`)** `origin/feat/w30-d52-salience-kv-overload-multibind` (`3b5b569aeb7f2e6b29d1ddf201432f846273ca51`, `346 passed in 48.97s` VPS Linux CPU, `0B` freeze diff vs `844e2af5`, `120/120` stats rows identical).
-2. **PR Draft `#126` (`swarm/pr-drafts/126-w31-d47-zk-bound-vs-spotcheck.md`):** Staged for **`APPROVED` (`0/0/0/0`, 3rd-family `cursor/grok-4.7`)** `origin/feat/w31-d47-zk-bound-vs-spotcheck` (`6e481504884d0a60137c2c82bb18dfe2848bc0b3`, `740 passed in 565.95s` Host R WSL1 `Ubuntu`, `0B` freeze diff vs `68a8ada8`, `120/120` rows identical, pre-note SHA `85f24d6d`).
-3. **`R-W32-CODEX-D52-UNSUPERVISED-RETENTION-NEURAL`** (`mcp:b45c3592`) — **Pushed freeze `d4e29bf2` + report `b8aa62913d9533878f69c3dc4103d7a06b22dd34`** (`391 passed` pre-freeze & post-report Host R WSL1 `Ubuntu`, `0B` freeze diff, `0.0` causality, `33501..33578` `n=8` `df=7` in `/var/tmp/tmt-w32b-d52-retention-neural/`): at `0.40` code load, K16 retention **`22.92% -> 100.00%`** (`1,536/1,536`, `p_holm=9.78e-6`), pooled code writes **`3.61% -> 0.00%`** (`0/192,328`, `p_holm=3.29e-4`), revised retention **`97.72%`**; Learned neural reader (`+32,898` params, unit-weight raw successors + cosine attention) hit **`100.00%` given hit** (`100.00%` K16, `97.72%` revised) & passed all `4` noninferiority tests vs Aligned -> **VPS Claude adversarial audit + Wave 33 Grok layout-generalization (`33601..33678`) launched!**
-4. **`R-W31-FIX-CLAUDE-EARLY-KV-H1H2`** (`mcp:bc7fa89f`) — **Pushed `c8bf55bc6c36bc7a7d3f396287d8032ea87a9fa7`** (`736 passed` Host R WSL1 `Ubuntu`): closed `H2` (canonical `--lock` exit `2`), `L1` (temp+fsync+`os.link`), `H1` (`10/10` & `5/5` Host R dev repro + VPS MLX drift disclosure), `M1–M3`, `L2–L3` (`0B` diff vs `f870fe93` on `w31_early_kv_pipeline.py` & prereg) -> **3rd-family VPS Codex re-audit launched!**
-5. **`R-W31-FIX-CODEX-D52-UNSUPERVISED-DOCS`** (`mcp:42aedcbd`) — **Pushed `c7ffcb18` + `e9b306519934a67a6a0d92c359685699c4540ff7`** (`368 passed` Host R WSL1 `Ubuntu`): docs-only closure of `M1–M2` & `L1–L3` (`0B` freeze diff vs `46e3c440`, `213/213` rows byte-identical, pre-note SHA `53646a65`) -> **VPS Claude final re-audit launched!**
-6. **Three Remediation Targets Harvested & Relaunched:**
-   - `VPS-REAUDIT3-CODEX-W29-R12-HYBRID-LOCK` (`b1ed9bc6`): `NEEDS REMEDIATION (0/0/1/1, 568 passed)` -> `R-W29-FIX4-CLAUDE-R12-HYBRID-LOCK`.
-   - `VPS-REAUDIT-CODEX-W30-I48-D52-CL-CONSOLIDATION` (`8eede9ff`): `PASS WITH FINDINGS (0/0/1/2, 282 passed)` -> docs-only `R-W30-FIX2-CLAUDE-I48-D52-CL-DOCS`.
-   - `VPS-AUDIT-CLAUDE-W32-D52-UNSUPERVISED-READER-ALIGNMENT` (`5c2fb317`): `PASS WITH FINDINGS (0/0/1/3, 378 passed)` -> docs-only `R-W32-FIX-CODEX-D52-READER-ALIGN-DOCS`.
+1. **PR Draft `#127` (`swarm/pr-drafts/127-w31-d52-unsupervised-code-distractors.md`):** Staged for **`PASS WITH FINDINGS` (`0/0/0/2`, `0` blockers)** `origin/feat/w31-d52-unsupervised-code-distractors` (`e9b306519934a67a6a0d92c359685699c4540ff7`, `368 passed in 50.22s` VPS Linux CPU, `0B` freeze diff vs `46e3c440`, `213/213` rows byte-identical, pre-note SHA `53646a65`).
+2. **PR Draft `#128` (`swarm/pr-drafts/128-w32-d52-unsupervised-reader-alignment.md`):** `R-W32-FIX-CODEX-D52-READER-ALIGN-DOCS` (`11e3c407` + `ec875c65`, `378 passed in 73.65s`) -> **`VPS-REAUDIT-CLAUDE-W32-D52-READER-ALIGN-DOCS` (`05f39d97`)** -> **`APPROVED` (`0/0/0/0`, `378 passed in 61.80s` VPS Linux CPU, `M1` & `L1–L3` closed, `75/75` rows identical, pre-note SHA `ea1d7d24`)** -> **PR Draft `#128` staged!**
+3. **PR Draft `#129` (`swarm/pr-drafts/129-w30-i48-d52-salience-kv-cl-consolidation.md`):** `R-W30-FIX2-CLAUDE-I48-D52-CL-DOCS` (`90171f9040ffaf94b3141cc0a6247ae00f33af1b`, `282 passed in 92.52s`) -> **`VPS-REAUDIT2-CODEX-W30-I48-D52-CL-DOCS` (`f42aafd7`)** -> **`PASS WITH FINDINGS` (`0/0/0/3`, `0` blockers, `282 passed in 116.45s` VPS Linux CPU, `M1` & `L1–L2` verified, `3` minor doc-wording Low notes)** -> **PR Draft `#129` staged!**
+4. **`R-SHOWCASE-REFRESH-W31`** (`mcp:launch:09c9e6f8`) — **Fast-forwarded `origin/mehdi/research-showcase` `c607b165 -> b9549cd49bd87ff2850cc1c600eae8c29b3dd07d`** (`965 passed in 486.42s` Host R WSL1 `Ubuntu`): integrated `#122–#126` (`31` audited topics), Wave 27 `df71df51dd8f5a631958a363eda5bbdad21db9c0` verified excluded (`exit 1`), `0` `.local`, `0` `runs/`/`swarm/` -> **`VPS-AUDIT-CLAUDE-SHOWCASE-W31` launched!**
+5. **`R-W32-NEON-D51-D52-EARLY-KV-BPB-SCALING`** (`mcp:8a3e7011`, reconfigured to `claudeAgent/claude-sonnet-5-5`) — **Pushed freeze `fdbeb56d` + report `f01d8a2ba7c0edd9189402fdf032790b3b6b47d9`** (`754 passed` pre-freeze & post-report Host R WSL1 `Ubuntu`, `0B` freeze diff, `0.0` cross-stage grad on `1,600/1,600` steps/cell, `1.10%` backbone spread, `33401..33478` `n=8` `df=7` in `/var/tmp/tmt-w32-d51-d52-early-kv-bpb/`): cut prose BPB `1.150 -> ~0.84` (`p_holm=0.04834` per-metric, `0.29–0.35` pooled), leaving `+0.148` vs `e2e_k1` and revealing bimodal W31 non-replication (`43.62 ± 22.34%` vs `82.50%`) -> **`VPS-AUDIT-CODEX` & Wave 33 stability follow-up launched!**
+6. **`R-W33-GROK-D52-NONADJACENT-LAYOUT-GENERALIZATION`** (`mcp:launch:dcf935b3`, `cursor/grok-4.7`) — **Pushed freeze `cb5d0743` + report `71e932be2ccb17add58fd5bf98f84c01c4d2fcef`** (`403 passed` pre-freeze & post-report Host R WSL1 `Ubuntu`, `0B` freeze diff, `33601..33678` `n=8` `df=7`): carried 1-byte arm `100%` (`1,536/1,536`) adj `@0.40` (`0` code writes) -> `0/1,536` on both broken layouts; context arm `32.88%` (`505/1,536`) multi-byte & `28.45%` (`437/1,536`) overlap K16 (`98.8%`/`99.3%` given hit, Holm `<0.001`), `0/1,536` adj K16, `39.80%` overlap code writes (`runner` raised on completion-order check after fsyncing all `8` rows -> `held_out.json` published from journal) -> **`VPS-AUDIT-CLAUDE-W33-D52-NONADJACENT-LAYOUT` (`1c8c4cc4`) launched!**
+7. **`R-W29-FIX4-CLAUDE-R12-HYBRID-LOCK`** (`mcp:launch:bf8935e9`) — **Pushed `f2151641` + `7e5a67ff690c553b11ea31500c35cda2f300a04f`** (`574 passed, 1 skipped` WSL1 `ENOSYS`) -> **Native-Linux `VPS-REAUDIT4-CODEX-W29-R12-HYBRID-LOCK` launched!**
+8. **Two Audit Remediations Dispatched:** `VPS-REAUDIT-CODEX-W31-D51-D52-EARLY-KV` (`ba93aa7e`, `0/0/1/1`, `736 passed`) -> `R-W31-FIX2-CLAUDE-EARLY-KV-M3`; `VPS-AUDIT-CLAUDE-W32B-D52-RETENTION-NEURAL` (`67d5a7d1`, `0/0/2/2`, `391 passed`) -> `R-W32B-FIX-CODEX-D52-RETENTION-DOCS`.
 
 ---
 
-## 3. Active Multi-Machine Fleet (`9` Active TMT Workers: `3/6` VPS, `6/6` Host R)
+## 3. Active Multi-Machine Fleet (`8` Active TMT Workers: `4/6` VPS, `4/6` Host R)
 
-### VPS (`f0a6662e-c1c4-40e0-a011-9cfe95483785` — `3/6` TMT + `0` Sibling TremOR)
-1. `[VPS-REAUDIT-CODEX-W31-D51-D52-EARLY-KV: Read-Only 3rd-Family Codex Re-Audit of H1-H2, M1-M3 & L1-L3 Fix c8bf55b (Freeze f870fe9)](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:ba93aa7e2daca9f58285c09436c82dc4119cb612610cbb479f669b1f920d06be)` (`codex/gpt-6.2-sol`, `high`, `ultrafast`, `full-access`)
-2. `[VPS-REAUDIT-CLAUDE-W31-D52-UNSUPERVISED-DOCS: Read-Only Final Claude Re-Audit of Docs-Only M1-M2 & L1-L3 Fix e9b3065 (Freeze 46e3c44)](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:031305573df9e18f35ece8383cf49b110a6348d7ab77c870c3fc7e5248df1202)` (`claudeAgent/claude-sonnet-5-5`, `effort: medium`, `full-access`)
-3. `[VPS-AUDIT-CLAUDE-W32B-D52-RETENTION-NEURAL: Read-Only Cross-Family Claude Audit of Codex Wave 32b Retention & Learned Neural Reader b8aa629 (Freeze d4e29bf)](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:67d5a7d16abb6464d694f6b168ebf3692f6adaf84bc4a3e7ec10a85ea8603c1c)` (`claudeAgent/claude-sonnet-5-5`, `effort: medium`, `full-access`)
+### VPS (`f0a6662e-c1c4-40e0-a011-9cfe95483785` — `4/6` TMT + `0` Sibling TremOR)
+1. `[VPS-REAUDIT4-CODEX-W29-R12-HYBRID-LOCK: Read-Only Round-4 Codex Re-Audit of M1 Interruption & L1 Native-Linux renameat2 Fix 7e5a67f (Freeze 3980e53)](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:ad0eb664ff7e3f46b29e9bf473002348dfff327537b4c474ec3dbbb4b9a76533)` (`codex/gpt-6.2-sol`, `high`, `ultrafast`, `full-access`)
+2. `[VPS-AUDIT-CLAUDE-SHOWCASE-W31: Read-Only Cross-Family Linux CPU Audit of origin/mehdi/research-showcase W31 Refresh b9549cd (31 Topics, 965 Tests)](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:755211fe475fd0fe5ec6dcb195ee678afa3c24f87286010a2034f9c0784c165a)` (`claudeAgent/claude-sonnet-5-5`, `effort: medium`, `full-access`)
+3. `[VPS-AUDIT-CODEX-W32-D51-D52-EARLY-KV-BPB: Read-Only Cross-Family Codex Audit of Wave 32 Early-KV BPB Scaling f01d8a2 (Freeze fdbeb56)](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:83a5633b264f9c425929895da9c756711100b379d163d9931239e554f726af8c)` (`codex/gpt-6.2-sol`, `high`, `ultrafast`, `full-access`)
+4. `[VPS-AUDIT-CLAUDE-W33-D52-NONADJACENT-LAYOUT: Read-Only Cross-Family Claude Audit of Grok Wave 33 Non-Adjacent Layout Generalization 71e932b (Freeze cb5d074)](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:1c8c4cc4-923b-4052-b241-841a118245dd)` (`claudeAgent/claude-sonnet-5-5`, `effort: medium`, `full-access`, `cb5d0743` -> `71e932be`)
 
-### Host R (`b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7` — `6/6` Active + `0` Sibling TremOR)
-1. `[R-W30-FIX2-CLAUDE-I48-D52-CL-DOCS: Docs-Only M1 & L1-L2 Disclosure Closure on feat/w30-i48-d52-salience-kv-cl-consolidation (c2d78394)](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:45dee4a456a9f7e57c704198d1ad90638b9c2c6e4d1eba74617fc444ddda578b)` (`claudeAgent/claude-sonnet-5-5`, `effort: medium`, `full-access`)
-2. `[R-W32-FIX-CODEX-D52-READER-ALIGN-DOCS: Docs-Only M1 & L1-L3 Disclosure Closure on feat/w32-d52-unsupervised-reader-alignment (ff30e96f)](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:40a4fbfb6fcea0c0c0584c953c2da378f48d714a18c8a508f3537314edd235f5)` (`codex/gpt-6.2-sol`, `high`, `ultrafast`, `full-access`)
-3. `[R-W29-FIX4-CLAUDE-R12-HYBRID-LOCK: Close Remaining M1 Startup-Interruption Stranding & L1 Empty-Dir Rename on feat/w29-r12-hybrid-swa-unlearning-v2 (6cd496bb)](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:bf8935e91230096c8e4a59a284d22a964900805528609411a6e6cd41e72e92ea)` (`claudeAgent/claude-sonnet-5-5`, `effort: medium`, `full-access`)
-4. `[R-SHOWCASE-REFRESH-W31: Refresh origin/mehdi/research-showcase with 5 Newly Audited Wave 30-31 Branches (#122-#126 -> 31 Topics)](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:09c9e6f8da773492f2f409bfa53bedcfebe910d52eba08afa47b66ca382a5cc0)` (`codex/gpt-6.2-sol`, `high`, `ultrafast`, `full-access`)
-5. `[R-W32-NEON-D51-D52-EARLY-KV-BPB-SCALING: Wave 32 Partner D#51 x D#52 Closing Prose BPB Penalty in Zero-Grad early_stage_kv K=4 Pipelines (n=8)](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:8a3e7011-ffcd-4365-b994-34708a02ab14)` (`claudeAgent/claude-sonnet-5-5`, `effort: medium`, `full-access`, resumed synchronously for `33401..33478`)
-6. `[R-W33-GROK-D52-NONADJACENT-LAYOUT-GENERALIZATION: Wave 33 Partner D#52 Breaking 1-Byte Adjacent-Layout & Disjoint-Byte Assumptions in Unsupervised SalienceKV (n=8)](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:dcf935b3019964d2061779d77d4e60b3206ddb6c6c53231bb5d075e7d915a799)` (`cursor/grok-4.7`, `reasoning_effort: medium`, `full-access`, fresh seeds `33601..33678`)
+### Host R (`b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7` — `4/6` Active TMT + `1` Sibling TremOR = `5` Total)
+1. `[R-W31-FIX2-CLAUDE-EARLY-KV-M3: Close Remaining M3 Inline Headline Wording & L1 Cyclic --lock Symlink on feat/w31-d51-d52-early-stage-kv-pipeline (c8bf55bc)](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:e3155b63a0a97aec8f7011164749b12c943a2f46ff23e1a7f653025c32dbef74)` (`claudeAgent/claude-sonnet-5-5`, `effort: medium`, `full-access`)
+2. `[R-W32B-FIX-CODEX-D52-RETENTION-DOCS: Docs-Only M1-M2 & L1 Disclosure Closure on feat/w32b-d52-unsupervised-retention-neural (b8aa6291)](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:d3e2120913f6b6cc2986f2b31f663cd8311de48768e7ca6413d3fa8b42caea8d)` (`codex/gpt-6.2-sol`, `high`, `ultrafast`, `full-access`)
+3. `[R-W33-CODEX-D51-D47-PIPELINE-ACTIVATION-BYZANTINE: Wave 33 Partner D#51 x D#47 Byzantine Stage-Activation Poisoning & Spot-Check Verification in Decoupled K=4 Pipelines (n=8)](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:ff42dedb1394405291254d33289d49af966d4540d9e1238475a1658e90e139bb)` (`codex/gpt-6.2-sol`, `high`, `ultrafast`, `full-access`, `41101..41178`)
+4. `[R-W33-CLAUDE-D51-D52-EARLY-KV-BIMODAL-STABILITY: Wave 33 Partner D#51 x D#52 Stabilizing Bimodal Early-Stage SalienceKV Recall & Closing Remaining BPB Gap in K=4 Pipelines (n=8)](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:5bfa994a5b201539849c6d6697cf97030e50a8baf37e2251e203c6e5c40f121a)` (`claudeAgent/claude-sonnet-5-5`, `effort: medium`, `full-access`, `41201..41278`)
 
 ### Host L (`f15dd948`) & MacBook Air (`96b0305f`)
-- **Host L (`f15dd948-e46f-4ee0-9913-2ea337974780`):** `0/3` TMT active (`2.40 / 15.92 GB` Free RAM, `GATE: CAUTION`, WSL2 parked -> `0` launches).
+- **Host L (`f15dd948-e46f-4ee0-9913-2ea337974780`):** `0/3` TMT active (`4.35 / 15.92 GB` Free RAM, `GATE: OK`, WSL2 parked -> `0` launches).
 - **MacBook Air (`96b0305f-4135-48fe-b9c5-766041200d08`):** `0` new TMT launches (`codex` quota reset Dec 7; `claudeAgent` needs login).
 
 ---
 
-## 4. Wake #78 P0 Priorities
-1. Harvest the `3` VPS audits/re-audits (`c8bf55bc`, `e9b30651`, `b8aa6291`) -> stage PR Drafts **`#127–#128+`** for every clean `APPROVED`/`0/0/0/*` branch!
-2. Harvest the `3` Host R fixes (`c2d78394`, `ff30e96f`, `6cd496bb`) -> queue final VPS cross-family re-audits (`VPS-REAUDIT2-CODEX-I48-D52-CL`, `VPS-REAUDIT-CLAUDE-W32-D52-READER-ALIGN`, `VPS-REAUDIT4-CODEX-W29-R12-HYBRID-LOCK`).
-3. Harvest `R-SHOWCASE-REFRESH-W31` (`31` topics, verify `df71df51` excluded) -> queue `VPS-AUDIT-CLAUDE-SHOWCASE-W31`.
-4. Harvest Wave 32 Early-KV (`8a3e7011`, `33401..33478`) & Wave 33 Layout Generalization (`dcf935b3`, `33601..33678`) -> launch VPS cross-family audits and prepare next-wave `D#51 x D#47` / `D#41 x D#52` experiments!
+## 4. Wake #79 P0 Priorities
+1. Harvest the `4` active VPS audits/re-audits (`7e5a67ff`, Showcase `b9549cd4`, Wave 32 Early-KV `f01d8a2b`, Wave 33 Grok `71e932be`) -> stage PR Drafts **`#130+`** for every clean branch!
+2. Harvest `R-W31-FIX2-CLAUDE-EARLY-KV-M3` & `R-W32B-FIX-CODEX-D52-RETENTION-DOCS` -> launch final VPS cross-family re-audits (`c8bf55bc` fix, `b8aa6291` fix).
+3. Harvest Wave 33 (`ff42dedb` `41101..41178`, `5bfa994a` `41201..41278`) -> launch VPS cross-family audits and prepare Showcase W32/W33 refresh (`41401..41478` ready unused)!
