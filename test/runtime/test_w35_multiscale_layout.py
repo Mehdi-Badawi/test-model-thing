@@ -973,6 +973,29 @@ def test_unrestricted_recall_that_is_not_k_over_n_is_rejected(tmp_path, value):
         bench.rebuild_from_journal(_write_rows(tmp_path, rows))
 
 
+def _scores_for(n, k, unrestricted):
+    bank = dict(n=n, hits=n, misses=0, code_offers=0, code_writes=0, code_displaced_defs=0,
+                definition_offers=0, definition_writes=0, bank_hit=1.0)
+    reader = dict(n=n, correct=k, hit_correct=k, miss_correct=0, recall=k / n, acc_given_hit=k / n,
+                  acc_given_miss=None, unrestricted_recall=unrestricted)
+    return bank, reader
+
+
+@pytest.mark.parametrize('n', [12, 64])
+def test_every_float32_mx_mean_unrestricted_recall_is_accepted(n):
+    for k in range(n + 1):
+        value = mx.mean(mx.array([True] * k + [False] * (n - k))).item()
+        bank, reader = _scores_for(n, k, value)
+        bench._check_scores(bank, reader, 'test')
+
+
+@pytest.mark.parametrize('n,value', [(12, 1 / 12 + 1e-6), (12, 1.0 - 1e-6), (12, 0.5 + 1e-3), (64, 0.5 / 3)])
+def test_off_grid_unrestricted_recall_is_still_rejected_for_float32_support(n, value):
+    bank, reader = _scores_for(n, 1, value)
+    with pytest.raises(bench.W35ValidationError, match='unrestricted_recall is not k/n'):
+        bench._check_scores(bank, reader, 'test')
+
+
 SURROGATES = ['\ud800', '\udc80', '\udcff', '\udfff']
 
 
@@ -995,10 +1018,15 @@ def test_cli_exits_two_for_surrogate_output_and_lock_paths(tmp_path, capsys, cha
     with pytest.raises(SystemExit) as rejected:
         _main()(['--publish-from-journal', str(journal), '--out', f'{tmp_path}/{char}.json'])
     assert rejected.value.code == 2
+    err = capsys.readouterr().err
+    assert 'Traceback' not in err
+    assert 'output is not encodable as a filesystem path' in err
     with pytest.raises(SystemExit) as rejected:
         _main()(['--mode', 'held_out', '--freeze', 'x', '--lock', f'/tmp/{char}.lock'])
     assert rejected.value.code == 2
-    capsys.readouterr()
+    err = capsys.readouterr().err
+    assert 'Traceback' not in err
+    assert 'held-out mode requires the canonical --lock path' in err
 
 
 @pytest.mark.parametrize('leafless', ['/', '.'])
@@ -1013,7 +1041,10 @@ def test_leafless_destinations_are_rejected_before_any_sibling_is_built(tmp_path
     with pytest.raises(SystemExit) as rejected:
         _main()(['--publish-from-journal', str(journal), '--out', leafless])
     assert rejected.value.code == 2
-    capsys.readouterr()
+    err = capsys.readouterr().err
+    assert 'Traceback' not in err
+    assert 'must name a file' in err
+    assert 'collides with the held-out lock' not in err
 
 
 def test_write_json_excl_never_unlinks_an_occupied_staging_name(tmp_path, monkeypatch):

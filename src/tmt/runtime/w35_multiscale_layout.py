@@ -16,6 +16,7 @@ import random
 import secrets
 import stat
 import statistics
+import struct
 import subprocess
 import time
 from dataclasses import asdict, replace
@@ -969,6 +970,23 @@ def _rate_matches(cached, numerator, denominator):
     return _is_number(cached) and abs(cached - numerator / denominator) <= RATE_TOLERANCE
 
 
+def _is_count_rate(value, n):
+    """True when value is k/n within tolerance, as float64 or as the float32 that mx.mean returns."""
+    k = round(value * n)
+    if not 0 <= k <= n:
+        return False
+    exact = k / n
+    if abs(value - exact) <= RATE_TOLERANCE:
+        return True
+    # mx.mean is float32 and can sit a few ulps from float32(k/n); accept only exact float32 values
+    # within 4 float32 ulps (2**-21 relative) of k/n. Dyadic n (such as 64) never needs this path.
+    try:
+        is_float32 = struct.unpack('!f', struct.pack('!f', value))[0] == value
+    except OverflowError:
+        return False
+    return is_float32 and abs(value - exact) <= exact * 2.0 ** -21
+
+
 def _check_scores(bank, reader, location):
     """Reject impossible counts and cached rates that disagree with the counts."""
     for key in ('n', 'hits', 'misses', 'code_offers', 'code_writes', 'code_displaced_defs',
@@ -998,7 +1016,7 @@ def _check_scores(bank, reader, location):
         raise W35ValidationError(f'acc_given_miss disagrees with miss_correct/misses at {location}')
     if not _is_number(reader['unrestricted_recall']) or not 0.0 <= reader['unrestricted_recall'] <= 1.0:
         raise W35ValidationError(f'unrestricted_recall is not a rate at {location}')
-    if n and abs(reader['unrestricted_recall'] - round(reader['unrestricted_recall'] * n) / n) > RATE_TOLERANCE:
+    if n and not _is_count_rate(reader['unrestricted_recall'], n):
         raise W35ValidationError(f'unrestricted_recall is not k/n for an integer k at {location}')
     for key in OPTIONAL_BANK_KEYS & bank.keys():
         if not _is_number(bank[key]) or not 0.0 <= bank[key] <= 1.0:
@@ -1136,6 +1154,7 @@ def publish_payload(out, payload):
 
 
 def publish_from_journal(journal, out):
+    _check_path_budget(out, 'output', probe=False)  # leafless or unencodable paths get their own diagnostic
     _guard_publish_path(out)
     try:
         payload = rebuild_from_journal(journal)

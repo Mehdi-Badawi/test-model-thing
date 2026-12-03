@@ -821,3 +821,36 @@ Targeted W35 tests: 81 passed (66 before this note, plus 15 new), run as `test/r
 | this report, lines 1–785 (byte-identical prefix of `5a2d8f27`) | `fa08cf437037e0072dec0e7757e126708ed1d9d5b2cfff7f1b3b07ed96c20d53` |
 
 The digest of this report after this note cannot sit inside it; the remediation commit message records it.
+
+## Post-Audit Remediation Note 4
+
+Closes `VPS-REAUDIT3-CODEX-W35-D52-MULTISCALE-TEACHER-FIX` (`0/0/1/2`). The held-out benchmark was not rerun; the prereg, the model, the W33 runtime and the CLI script are unchanged.
+
+### M1. Float32 `unrestricted_recall` for non-dyadic `--per-cell`
+
+`w33_layout_generalization.py` computes `unrestricted_recall` with MLX float32 `mx.mean`, so `--per-cell 12` yields `1/12` as `0.0833333358168602`, which is `2.48e-9` from float64 `1/12` and failed the `1e-9` check of Note 3. `_check_scores` now calls `_is_count_rate(value, n)`: with `k = round(value * n)` it requires `0 <= k <= n`, then accepts `value` when it is within `1e-9` of `k / n` (so `n = 64`, whose rates are all dyadic, keeps exact `1e-9` strictness), or when `value` is exactly representable in float32 and within 4 float32 ulps (`2**-21` relative) of `k / n`. The audit's proposed test, `abs(value - float32(k / n)) <= 1e-9`, is not sufficient: actual `mx.mean` output for `n = 12` is one float32 ulp away from `float32(k / n)` at `k = 5, 7, 10` (for example `0.4166666865348816` against `0.41666665673255920`, a `2.98e-8` gap), so it would still reject real MLX output. The float32 representability requirement keeps float64 values such as `1/12 + 1e-8` rejected.
+
+Regressions: `test_every_float32_mx_mean_unrestricted_recall_is_accepted` (every `k in range(n + 1)` from `mx.mean(bools).item()` for `n` in `12, 64`) and `test_off_grid_unrestricted_recall_is_still_rejected_for_float32_support` (`1/12 + 1e-6`, `1.0 - 1e-6`, `0.5 + 1e-3`, `0.5 / 3`, each raising `W35ValidationError`).
+
+### L1. Precision correction to Note 3
+
+Note 3's `0/72` and `0/300` invariance compares `5a2d8f27` against `89824732` only. Note 1 intentionally changed the conditional contrasts and the disclosure rows relative to the original `2632cf89` publication, so Note 3 must not be read as invariance against that publication. The hash `b598414207bba1b623f99d39ca37aee502b6c69932666f99c32dc6b870c28da2` is the SHA-256 of `json.dumps(payload, sort_keys=True)` with default separators (`', '` and `': '`), not compact JSON, and is distinct from the SHA-256 of the pretty-printed published file (`ab6d953a...`).
+
+### L2. CLI diagnostics for leafless and unencodable outputs
+
+Cause: `publish_from_journal` ran `_guard_publish_path` first, and `/` is an ancestor of the canonical lock, so `--out /` reported "output collides with the held-out lock" rather than the real defect (`.` had no such collision). It now runs `_check_path_budget(out, 'output', probe=False)` first, so `--out /` and `--out .` report "output must name a file, not a root or current directory" and unencodable outputs report the encodability message, both with exit `2` and no `Traceback`. `test_cli_exits_two_for_surrogate_output_and_lock_paths` and `test_leafless_destinations_are_rejected_before_any_sibling_is_built` now read `capsys.readouterr().err`, assert `'Traceback' not in err` and assert the exact diagnostic (the lock-collision message must be absent for leafless paths).
+
+### Verification and digests
+
+Targeted W35 tests: 87 passed (81 before this note, plus 6 new), run as `test/runtime/test_w35_multiscale_layout.py` only, on Host R WSL1 (`Ubuntu`, gated venv Python, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH="$PWD/src"`, `nice -n 10`). Host R was kept light, so the full 514+ test suite was not rerun; full-suite verification is deferred to the Linux VPS in the next re-audit. Lines 1-823 of this report are byte-identical to `89824732` (LF SHA-256 `94f56063de27a07936ebb57a273474c056ab323f8e7f3adc9134542f517f36cd`). LF-normalized SHA-256 (`tr -d '\r' < FILE | sha256sum`):
+
+| File | SHA-256 |
+| --- | --- |
+| `src/tmt/model/w35_multiscale_kv.py` (unchanged) | `66a50f0b7c01155374b473f66a849b43e9c41fbe752790f196692f9e00217d81` |
+| `src/tmt/runtime/w35_multiscale_layout.py` | `dcc283c2b68a10756b0cc51ee9b318b9d4bb8386fefab0927a873c1e72a00ea7` |
+| `scripts/run_w35_d52_multiscale_fix.py` (unchanged) | `10bebc6431c704fdbc3e01a81154484f08c5f8f1a533f869dd2982665d9b9726` |
+| `test/runtime/test_w35_multiscale_layout.py` | `a3fa17356852493131adaaf127a8f066f413fa0c41537f2fa997525739d501be` |
+| `docs/w35-d52-multiscale-teacher-overlap-fix-prereg.md` (unchanged) | `ab5037e38b6706afd436c9de1a6afcb64a72f144ff7853178b6d6a657a5299d9` |
+| this report, lines 1-823 (byte-identical prefix of `89824732`) | `94f56063de27a07936ebb57a273474c056ab323f8e7f3adc9134542f517f36cd` |
+
+The digest of this report after this note cannot sit inside it; the remediation commit message records it.
