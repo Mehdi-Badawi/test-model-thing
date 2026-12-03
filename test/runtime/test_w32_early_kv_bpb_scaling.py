@@ -1,0 +1,345 @@
+"""Unit tests for Wave 32 Partner (`D#51 x D#52`) zero-cross-stage-gradient prose BPB scaling."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+from dataclasses import replace
+from pathlib import Path
+
+import mlx.core as mx
+import pytest
+
+import tmt.runtime.d51_k_scaling_hnet as d51_k
+import tmt.runtime.w32_early_kv_bpb_scaling as w32
+import tmt.util.validation as validation
+from tmt.model.hybrid import build_stack_model
+
+
+def _mini_hp(**overrides) -> w32.W32Hyperparams:
+    base = w32.W32Hyperparams(
+        updates = 6,
+        batch_mult = 1,
+        train_span_min = 8,
+        train_span_max = 32,
+        train_queries = 2,
+        assoc_pairs = 2,
+        prose_train_sentences = 1,
+        eval_spans = (16, 48, 80),
+        eval_per_span = 8,
+        eval_prose_docs = 2,
+        eval_prose_sentences = 1,
+    )
+    return replace(base, **overrides)
+
+
+def test_seed_split_and_cohort_sha_guards():
+    assert len(w32.HELDOUT_SEEDS) == 8
+    assert w32.verify_seed_split(w32.DEV_SEEDS, 'dev') == w32.DEV_SEEDS
+    assert w32.verify_seed_split(w32.HELDOUT_SEEDS, 'held_out') == w32.HELDOUT_SEEDS
+    assert set(w32.DEV_SEEDS).isdisjoint(set(w32.HELDOUT_SEEDS))
+    assert w32.PRIOR_HELDOUT_SEEDS.isdisjoint(set(w32.HELDOUT_SEEDS))
+    assert set(w32.W31_HELDOUT_SEEDS).issubset(w32.PRIOR_HELDOUT_SEEDS)
+    assert w32.HELDOUT_COHORT_SHA in w32.DEFAULT_HELDOUT_LOCK.name
+
+    with pytest.raises(validation.ValidationError):
+        w32.verify_seed_split((11, 33401), 'dev')
+    with pytest.raises(validation.ValidationError):
+        w32.verify_seed_split((11, 33201), 'dev')
+    with pytest.raises(validation.ValidationError):
+        w32.verify_seed_split(w32.HELDOUT_SEEDS[:5], 'held_out')
+    with pytest.raises(validation.ValidationError):
+        w32.verify_seed_split((11, 11), 'dev')
+
+
+def test_heldout_lock_cohort_pin_and_atomic_excl_json_write(tmp_path: Path):
+    # Reject lock path missing canonical cohort_sha
+    bad_lock = tmp_path / 'held_out_no_sha.lock'
+    with pytest.raises(validation.ValidationError):
+        w32.acquire_heldout_lock(bad_lock)
+    assert not bad_lock.exists()
+
+    # Reject wrong seed cohort
+    good_lock = tmp_path / f'held_out_{w32.HELDOUT_COHORT_SHA}.lock'
+    with pytest.raises(validation.ValidationError):
+        w32.acquire_heldout_lock(good_lock, seeds = (11, 22, 33))
+    assert not good_lock.exists()
+
+    # Acquire once with O_EXCL, reject second attempt
+    created = w32.acquire_heldout_lock(good_lock)
+    assert created == good_lock and good_lock.exists()
+    lock_doc = json.loads(good_lock.read_text(encoding = 'utf-8'))
+    assert lock_doc['cohort_sha'] == w32.HELDOUT_COHORT_SHA
+    assert lock_doc['seeds'] == list(w32.HELDOUT_SEEDS)
+
+    with pytest.raises(validation.ValidationError):
+        w32.acquire_heldout_lock(good_lock)
+
+    # Atomic O_EXCL JSON write & pre-check before lock acquisition
+    out_path = tmp_path / 'held_out.json'
+    w32.write_json_excl(out_path, {'ok': True})
+    assert json.loads(out_path.read_text(encoding = 'utf-8')) == {'ok': True}
+    with pytest.raises(validation.ValidationError):
+        w32.write_json_excl(out_path, {'ok': False})
+
+    fresh_lock = tmp_path / f'fresh_{w32.HELDOUT_COHORT_SHA}.lock'
+    with pytest.raises(validation.ValidationError):
+        w32.run_benchmark(
+            mode = 'held_out',
+            seeds = w32.HELDOUT_SEEDS,
+            lock_path = fresh_lock,
+            out_path = out_path,
+            verbose = False,
+        )
+    assert not fresh_lock.exists()
+
+
+def _load_script():
+    spec = importlib.util.spec_from_file_location(
+        'run_w32_early_kv_bpb_scaling',
+        Path(__file__).resolve().parents[2] / 'scripts' / 'run_w32_early_kv_bpb_scaling.py',
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_canonical_lock_lives_outside_repo_and_is_cohort_pinned():
+    lock = w32.DEFAULT_HELDOUT_LOCK
+    assert lock.parent == w32.HELDOUT_ARTIFACT_DIR
+    assert w32.HELDOUT_COHORT_SHA in lock.name
+    assert w32.resolve_pinned_lock(lock) == lock
+    repo_root = Path(__file__).resolve().parents[2]
+    assert repo_root not in lock.parents
+
+
+def test_cli_rejects_noncanonical_lock_with_exit_2_before_any_work(tmp_path: Path, monkeypatch, capsys):
+    mod = _load_script()
+
+    class _Reached(Exception):
+        pass
+
+    calls: list[Path] = []
+
+    def _fake_run_benchmark(**kwargs):
+        calls.append(Path(kwargs['lock_path']))
+        raise _Reached
+
+    monkeypatch.setattr(mod, 'run_benchmark', _fake_run_benchmark)
+
+    out = tmp_path / 'held_out.json'
+    # Same cohort_sha in the filename but a non-canonical directory, a bare name, and a bad name.
+    bad_locks = [
+        tmp_path / w32.DEFAULT_HELDOUT_LOCK.name,
+        tmp_path / 'other.lock',
+        Path(w32.DEFAULT_HELDOUT_LOCK.name),
+        w32.DEFAULT_HELDOUT_LOCK.parent / 'held_out_other.lock',
+    ]
+    for bad in bad_locks:
+        rc = mod.main(['held_out', str(out), '--lock', str(bad)])
+        assert rc == 2, bad
+        assert not bad.exists()
+        assert not out.exists()
+    assert calls == []
+    assert 'canonical' in capsys.readouterr().err
+
+    # Default and explicit canonical lock reach the benchmark with the canonical path.
+    with pytest.raises(_Reached):
+        mod.main(['held_out', str(out)])
+    with pytest.raises(_Reached):
+        mod.main(['held_out', str(out), '--lock', str(w32.DEFAULT_HELDOUT_LOCK)])
+    assert calls == [w32.DEFAULT_HELDOUT_LOCK, w32.DEFAULT_HELDOUT_LOCK]
+
+
+def test_write_json_excl_is_atomic_fsynced_and_no_overwrite(tmp_path: Path, monkeypatch):
+    # Failed serialization leaves neither a target nor a temp file.
+    target = tmp_path / 'sub' / 'held_out.json'
+    with pytest.raises(TypeError):
+        w32.write_json_excl(target, {'bad': object()})
+    assert not target.exists()
+    assert list(target.parent.iterdir()) == []
+
+    # Successful publish fsyncs and leaves exactly the target.
+    synced: list[int] = []
+    real_fsync = w32.os.fsync
+    monkeypatch.setattr(w32.os, 'fsync', lambda fd: (synced.append(fd), real_fsync(fd))[1])
+    assert w32.write_json_excl(target, {'ok': 1}) == target
+    assert synced, 'fsync was not called before publishing'
+    assert json.loads(target.read_text(encoding = 'utf-8')) == {'ok': 1}
+    assert [p.name for p in target.parent.iterdir()] == ['held_out.json']
+
+    # Existing target is never overwritten and no temp file is left behind.
+    with pytest.raises(validation.ValidationError):
+        w32.write_json_excl(target, {'ok': 2})
+    assert json.loads(target.read_text(encoding = 'utf-8')) == {'ok': 1}
+    assert [p.name for p in target.parent.iterdir()] == ['held_out.json']
+
+
+def test_holm_adjust_matches_hand_computed_values():
+    assert w32.holm_adjust([0.01, 0.04, 0.03]) == pytest.approx([0.03, 0.06, 0.06])
+    assert w32.holm_adjust([0.5]) == [0.5]
+    assert w32.holm_adjust([0.4, 0.9]) == pytest.approx([0.8, 0.9])
+
+
+def test_parameter_parity_estimated_and_instantiated():
+    hp = w32.W32Hyperparams()
+    configs = w32.build_backbone_configs(hp)
+    instantiated: dict[str, int] = {}
+    for backbone, cfg in configs.items():
+        model = build_stack_model(cfg, model_seed = 11)
+        actual = d51_k._count_trainable_params(model)
+        est = w32.estimate_params(cfg)
+        assert actual == est, f'{backbone}: actual={actual} != est={est}'
+        instantiated[backbone] = actual
+
+    min_p, max_p = min(instantiated.values()), max(instantiated.values())
+    spread = (max_p - min_p) / float(min_p)
+    assert spread <= 0.02, f'param spread {spread:.4f} exceeds 2%: {instantiated}'
+    assert w32.kv_bank_mem_bytes(configs[w32.BACKBONE_SWA]) == 0
+    assert w32.kv_bank_mem_bytes(configs[w32.BACKBONE_EARLY_KV]) > 0
+
+
+@pytest.mark.parametrize('backbone,regime', w32.FOCUSED_CELL_PAIRS)
+def test_exact_zero_future_token_causality(backbone: str, regime: str):
+    hp = w32.W32Hyperparams()
+    cfg = w32.build_backbone_configs(hp, backbones = (backbone,))[backbone]
+    model = build_stack_model(cfg, model_seed = 17)
+    partition, _, _, rear_h0_norm, rear_h0_alpha = w32.REGIME_SPECS[regime]
+
+    seq_len = 40
+    cut = 20
+    base = [((i * 13 + 5) % 250) + 1 for i in range(seq_len)]
+    mut = list(base)
+    for i in range(cut, seq_len):
+        mut[i] = ((mut[i] + 37) % 250) + 1
+
+    x_base = mx.array([base], dtype = mx.int32)
+    x_mut = mx.array([mut], dtype = mx.int32)
+    out_base = w32.forward_staged_batched(
+        model,
+        x_base,
+        partition,
+        detach_boundaries = False,
+        rear_h0_alpha = rear_h0_alpha,
+        rear_h0_norm = rear_h0_norm,
+    )['logits']
+    out_mut = w32.forward_staged_batched(
+        model,
+        x_mut,
+        partition,
+        detach_boundaries = False,
+        rear_h0_alpha = rear_h0_alpha,
+        rear_h0_norm = rear_h0_norm,
+    )['logits']
+    diff = mx.max(mx.abs(out_base[:, :cut, :] - out_mut[:, :cut, :]))
+    mx.eval(diff)
+    assert float(diff.item()) == 0.0
+
+
+@pytest.mark.parametrize('regime', w32.DECOUPLED_REGIMES)
+def test_exact_zero_cross_stage_backward_all_decoupled_regimes(regime: str):
+    hp = w32.W32Hyperparams()
+    cfg = w32.build_backbone_configs(hp, backbones = (w32.BACKBONE_EARLY_KV,))[w32.BACKBONE_EARLY_KV]
+    model = build_stack_model(cfg, model_seed = 19)
+    partition, _, _, rear_h0_norm, rear_h0_alpha = w32.REGIME_SPECS[regime]
+
+    in_ids = mx.array([[((i * 7 + 3) % 250) + 1 for i in range(24)]], dtype = mx.int32)
+    tgt_ids = mx.array([[((i * 7 + 4) % 250) + 1 for i in range(24)]], dtype = mx.int32)
+    weights = mx.ones((1, 24), dtype = mx.float32)
+
+    max_upstream = w32.verify_zero_cross_stage_gradient(
+        model,
+        in_ids,
+        tgt_ids,
+        weights,
+        partition,
+        rear_h0_alpha = rear_h0_alpha,
+        rear_h0_norm = rear_h0_norm,
+        rms_norm_eps = hp.rms_norm_eps,
+    )
+    assert max_upstream == 0.0, f'{regime} leaked cross-stage gradient: {max_upstream}'
+
+    # Contrast with E2E (detach_boundaries=False): Stage 0 MUST receive nonzero grad.
+    stage_params = d51_k._split_k_stage_params(model, partition)
+
+    def _e2e_loss(sp_list):
+        model.update(d51_k._merge_k_stage_params(sp_list))
+        out = w32.forward_staged_batched(
+            model,
+            in_ids,
+            partition,
+            detach_boundaries = False,
+            rear_h0_alpha = rear_h0_alpha,
+            rear_h0_norm = rear_h0_norm,
+        )
+        return d51_k._weighted_ce(out['logits'], tgt_ids, weights)
+
+    _, grads_e2e = mx.value_and_grad(_e2e_loss)(stage_params)
+    assert float(d51_k._grad_sq_norm_mx(grads_e2e[0]).item()) > 0.0
+
+
+def test_analytic_stage_memory_ordering():
+    m_e2e = w32.stage_mem_bytes((8,), 4, 64, 30)
+    m_1124 = w32.stage_mem_bytes((1, 1, 2, 4), 4, 64, 30, has_local_ce = True, stale_tau = 1)
+    m_2114 = w32.stage_mem_bytes((2, 1, 1, 4), 4, 64, 30, has_local_ce = True, stale_tau = 1)
+    m_2114_ln = w32.stage_mem_bytes(
+        (2, 1, 1, 4), 4, 64, 30, has_local_ce = True, has_rear_h0_residual = True, stale_tau = 1
+    )
+    m_2123_ln = w32.stage_mem_bytes(
+        (2, 1, 2, 3), 4, 64, 30, has_local_ce = True, has_rear_h0_residual = True, stale_tau = 1
+    )
+    assert max(m_2114) == max(m_1124) < max(m_e2e)
+    assert max(m_2123_ln) == max(m_1124) < max(m_2114_ln) < max(m_e2e)
+
+
+def test_mini_end_to_end_smoke_and_exact_holm_family_sizes():
+    hp = _mini_hp()
+    payload = w32.run_benchmark(
+        mode = 'dev',
+        seeds = (11, 22),
+        hp = hp,
+        cell_pairs = w32.FOCUSED_CELL_PAIRS,
+        workers = 1,
+        verbose = False,
+    )
+    summary = payload['summary']
+    assert summary['param_spread'] <= 0.02
+    assert summary['family_sizes'] == w32.EXPECTED_FAMILY_SIZES
+
+    for fam_name, expected_m in w32.EXPECTED_FAMILY_SIZES.items():
+        fam = summary['paired_families'][fam_name]
+        for metric in w32.HOLM_METRICS:
+            rows = fam[metric]
+            assert len(rows) == expected_m, f'{fam_name}[{metric}] len={len(rows)} != {expected_m}'
+            for r in rows:
+                assert r['p_holm_pooled'] >= r['p_holm'] - 1e-12
+                assert 'holm_ci_low' not in r
+                assert 'holm_ci_high' not in r
+                assert 'holm_alpha' not in r
+
+    cells = summary['cells']
+    for backbone, regime in w32.FOCUSED_CELL_PAIRS:
+        ck = w32.cell_key(backbone, regime)
+        c = cells[ck]
+        if regime == 'e2e_k1':
+            assert c['metrics']['sync_fraction']['mean'] == pytest.approx(1.0)
+            assert c['trainer_lag_impl'] == 'none'
+            assert c['cross_stage_grad_max_sq_norm'] is None
+        else:
+            assert c['metrics']['sync_fraction']['mean'] == pytest.approx(0.0)
+            assert c['trainer_lag_impl'] == 'lagged_weight_recomputation'
+            assert c['cross_stage_grad_max_sq_norm'] == 0.0
+            assert c['sim_schedule_kind'] == 'analytic_discrete_event_dag'
+            # Exact 0.0 verified on 100% of decoupled steps (every step, every seed).
+            assert c['cross_stage_checked_steps'] == c['train_updates_total'] > 0
+            assert c['cross_stage_leak_steps'] == 0
+            assert c['train_head_params'] > 0
+        assert c['total_train_params'] == c['params'] + c['train_head_params']
+    assert summary['total_train_param_spread'] >= summary['param_spread']
+
+    mod = _load_script()
+    md = mod.format_report_markdown(payload)
+    assert '95% Paired CI' in md
+    assert 'LocalCEHead' in md
+    assert 'Family A' in md and 'Family B' in md and 'Family C' in md
