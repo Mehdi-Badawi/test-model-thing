@@ -14,6 +14,7 @@ from pathlib import Path
 import pickle
 import shutil
 import sys
+import uuid
 
 import mlx.core as mx
 from mlx.utils import tree_map
@@ -65,13 +66,13 @@ def write_json_atomic(path: Path, result: dict) -> None:
     tmp.replace(path)
 
 
-def acquire_held_out_lock(lock_path: Path, freeze: str, workers: int) -> None:
+def acquire_held_out_lock(lock_path: Path, freeze: str, workers: int, token: str | None = None) -> None:
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     try:
         payload = json.dumps({
             'freeze_commit': freeze, 'seeds': list(HELD_OUT_SEEDS), 'workers': workers,
-            'pid': os.getpid(), 'started_utc': datetime.now(timezone.utc).isoformat(),
+            'pid': os.getpid(), 'started_utc': datetime.now(timezone.utc).isoformat(), 'run_token': token,
         }, indent=2) + '\n'
         os.write(fd, payload.encode('utf-8'))
         os.fsync(fd)
@@ -209,7 +210,7 @@ def run_dev(output_dir: Path, workers: int) -> None:
         _assemble('dev', seed, None, cases, progress, output_dir / f'dev-{seed}.json')
 
 
-def acquire_resume_lock(output_dir: Path) -> Path:
+def acquire_resume_lock(output_dir: Path, token: str | None = None) -> Path:
     """Exclusive atomic active-execution lock (`.resume.lock`) held by BOTH fresh and resumed held-out runs,
     so no two executions (fresh/resume, resume/resume) can ever share one output_dir. Never leaves a stale
     lock behind if the write or fsync fails."""
@@ -217,7 +218,8 @@ def acquire_resume_lock(output_dir: Path) -> Path:
     fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     try:
         try:
-            os.write(fd, json.dumps({'pid': os.getpid(), 'started_utc': datetime.now(timezone.utc).isoformat()}).encode('utf-8'))
+            os.write(fd, json.dumps({'pid': os.getpid(), 'started_utc': datetime.now(timezone.utc).isoformat(),
+                                     'run_token': token}).encode('utf-8'))
             os.fsync(fd)
         except BaseException:
             path.unlink(missing_ok=True)
@@ -262,7 +264,18 @@ def _publish_staging(staging: Path, output_dir: Path) -> None:
         os.rename(str(staging), str(output_dir))
 
 
-def _initialize_fresh_output(output_dir: Path, freeze: str, workers: int) -> Path:
+def _holds_token(path: Path, token: str | None) -> bool:
+    """True only if `path` is a JSON file carrying THIS invocation's run token (never true for a preexisting file)."""
+    if token is None:
+        return False
+    try:
+        return json.loads(path.read_text(encoding='utf-8')).get('run_token') == token
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def _initialize_fresh_output(output_dir: Path, freeze: str, workers: int, token: str | None = None,
+                             state: dict | None = None) -> Path:
     """Create the output directory ATOMICALLY already holding `.resume.lock` and `started.json`.
 
     The directory is built in a private sibling staging directory and renamed into place, so `output_dir`
@@ -277,10 +290,13 @@ def _initialize_fresh_output(output_dir: Path, freeze: str, workers: int) -> Pat
     staging.mkdir(parents=False, exist_ok=False)
     published = False
     try:
-        acquire_resume_lock(staging)
-        write_json(staging / 'started.json', {'freeze_commit': freeze, 'seeds': list(HELD_OUT_SEEDS), 'workers': workers})
+        acquire_resume_lock(staging, token)
+        write_json(staging / 'started.json', {'freeze_commit': freeze, 'seeds': list(HELD_OUT_SEEDS), 'workers': workers,
+                                              'run_token': token})
         _publish_staging(staging, output_dir)
         published = True
+        if state is not None:
+            state['published_by_this_call'] = True
     except BaseException:
         # `staging` no longer existing means the rename already happened even if the interrupt landed before
         # `published = True` was set; only then is `output_dir/.resume.lock` ours to release.
@@ -294,25 +310,28 @@ def _initialize_fresh_output(output_dir: Path, freeze: str, workers: int) -> Pat
 
 def run_held_out_once(freeze: str, workers: int, *, resume_incomplete: bool = False,
                       lock_path: Path = HELD_OUT_LOCK, output_dir: Path = HELD_OUT_DIR) -> None:
+    """Ownership of every file this call creates is decided by a per-invocation `run_token` written into the
+    one-shot lock, `.resume.lock` and `started.json`, never by call-return bookkeeping. A catchable exception or
+    `KeyboardInterrupt` at ANY point (even between a function's return and the caller's assignment) therefore
+    releases exactly what THIS call created and never a preexisting lock/directory."""
     verify_freeze(freeze, REPOSITORY)
     progress = output_dir / '.progress'
-    resume_lock = None
-    if resume_incomplete:
-        if not output_dir.is_dir():
-            raise FileNotFoundError(f'cannot resume: output directory does not exist: {output_dir}')
-    else:
-        acquire_held_out_lock(lock_path, freeze, workers)  # atomic: a second held-out run is impossible
+    token = uuid.uuid4().hex
+    state = {'published_by_this_call': False}
+    if resume_incomplete and not output_dir.is_dir():
+        raise FileNotFoundError(f'cannot resume: output directory does not exist: {output_dir}')
     cases = held_out_cases()
     try:
         if resume_incomplete:
             # Active-execution lock first (raises FileExistsError if any other run is active); validate only
             # AFTER holding it (started.json present, complete.json absent), so a concurrent, uninitialized
             # or already-completed directory can never reach run_matrix.
-            resume_lock = acquire_resume_lock(output_dir)
+            acquire_resume_lock(output_dir, token)
             verify_resume_lock(lock_path, output_dir, freeze)
         else:
+            acquire_held_out_lock(lock_path, freeze, workers, token)  # atomic: a second held-out run is impossible
             # Fresh run: output_dir appears atomically with the lock and started.json already inside it.
-            resume_lock = _initialize_fresh_output(output_dir, freeze, workers)
+            _initialize_fresh_output(output_dir, freeze, workers, token, state)
         try:
             run_matrix('held-out', HELD_OUT_SEEDS, cases, progress, workers)
             for seed in HELD_OUT_SEEDS:
@@ -321,14 +340,18 @@ def run_held_out_once(freeze: str, workers: int, *, resume_incomplete: bool = Fa
             verify_freeze(freeze, REPOSITORY)
         write_json(output_dir / 'complete.json', {'freeze_commit': freeze, 'seeds': list(HELD_OUT_SEEDS)})
     except BaseException:
-        # Fresh run that failed before output_dir was published: release the one-shot lock THIS call created so a
-        # fresh retry is possible. Once output_dir exists the lock is kept so --resume-incomplete can recover.
-        if not resume_incomplete and not output_dir.exists():
-            lock_path.unlink(missing_ok=True)
+        # Fresh run: release the one-shot lock only if THIS call created it (token match, so a lock left by another
+        # run is never touched, e.g. after FileExistsError) and THIS call did not publish its own run directory
+        # (flag or its token in started.json). A concurrently created foreign/empty `output_dir` therefore does
+        # not strand the lock; a published run keeps it so --resume-incomplete can recover.
+        if not resume_incomplete:
+            published = state['published_by_this_call'] or _holds_token(output_dir / 'started.json', token)
+            if not published and _holds_token(lock_path, token):
+                lock_path.unlink(missing_ok=True)
         raise
     finally:
-        if resume_lock is not None:
-            resume_lock.unlink(missing_ok=True)
+        if _holds_token(output_dir / '.resume.lock', token):
+            (output_dir / '.resume.lock').unlink(missing_ok=True)
 
 
 def main() -> None:

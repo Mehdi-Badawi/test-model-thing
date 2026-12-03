@@ -619,3 +619,72 @@ def test_renameat2_errno_mapping_with_fake_libc(tmp_path, monkeypatch, code, out
     else:
         with pytest.raises(outcome):
             runner._renameat2_noreplace(tmp_path / 'a', tmp_path / 'b')
+
+
+def _fresh_env(tmp_path, monkeypatch, tag):
+    out, lock = tmp_path / 'held', tmp_path / 'w29.lock'
+    monkeypatch.setattr(runner, 'verify_freeze', lambda *a, **k: None)
+    monkeypatch.setattr(runner, '_assemble', lambda *a, **k: None)
+    entered = []
+    monkeypatch.setattr(runner, 'run_matrix', lambda *a: entered.append(1))
+    return out, lock, tag * 40, entered
+
+
+def test_interrupt_right_after_one_shot_lock_acquisition_releases_it_and_fresh_retry_succeeds(tmp_path, monkeypatch):
+    out, lock, freeze, entered = _fresh_env(tmp_path, monkeypatch, 'e')
+    real_acquire = runner.acquire_held_out_lock
+
+    def interrupted_acquire(*args, **kwargs):
+        real_acquire(*args, **kwargs)
+        raise KeyboardInterrupt  # lands at the lock hand-off, before any caller bookkeeping
+
+    monkeypatch.setattr(runner, 'acquire_held_out_lock', interrupted_acquire)
+    with pytest.raises(KeyboardInterrupt):
+        runner.run_held_out_once(freeze, 1, lock_path=lock, output_dir=out)
+    assert not lock.exists() and not out.exists() and not list(tmp_path.glob('.held.staging-*'))
+    monkeypatch.setattr(runner, 'acquire_held_out_lock', real_acquire)
+    runner.run_held_out_once(freeze, 1, lock_path=lock, output_dir=out)
+    assert entered == [1] and (out / 'complete.json').exists()
+
+
+def test_interrupt_at_initializer_return_releases_resume_lock_and_resume_succeeds(tmp_path, monkeypatch):
+    out, lock, freeze, entered = _fresh_env(tmp_path, monkeypatch, 'f')
+    real_init = runner._initialize_fresh_output
+
+    def interrupted_return(*args, **kwargs):
+        real_init(*args, **kwargs)
+        raise KeyboardInterrupt  # after atomic publication, before the caller could record the lock handle
+
+    monkeypatch.setattr(runner, '_initialize_fresh_output', interrupted_return)
+    with pytest.raises(KeyboardInterrupt):
+        runner.run_held_out_once(freeze, 1, lock_path=lock, output_dir=out)
+    assert not (out / '.resume.lock').exists() and (out / 'started.json').is_file() and lock.is_file()
+    monkeypatch.setattr(runner, '_initialize_fresh_output', real_init)
+    runner.run_held_out_once(freeze, 1, resume_incomplete=True, lock_path=lock, output_dir=out)
+    assert entered == [1] and (out / 'complete.json').exists() and not (out / '.resume.lock').exists()
+
+
+def test_empty_directory_collision_releases_this_calls_one_shot_lock_and_retry_succeeds(tmp_path, monkeypatch):
+    out, lock, freeze, entered = _fresh_env(tmp_path, monkeypatch, 'a')
+    real_publish = runner._publish_staging
+
+    def colliding_publish(staging, output_dir):
+        output_dir.mkdir()  # concurrently created empty directory wins the race
+        raise FileExistsError(f'held-out output directory already exists: {output_dir}')
+
+    monkeypatch.setattr(runner, '_publish_staging', colliding_publish)
+    with pytest.raises(FileExistsError):
+        runner.run_held_out_once(freeze, 1, lock_path=lock, output_dir=out)
+    assert not lock.exists() and out.is_dir() and not list(out.iterdir()) and not list(tmp_path.glob('.held.staging-*'))
+    monkeypatch.setattr(runner, '_publish_staging', real_publish)
+    out.rmdir()
+    runner.run_held_out_once(freeze, 1, lock_path=lock, output_dir=out)
+    assert entered == [1] and (out / 'complete.json').exists()
+
+
+def test_preexisting_one_shot_lock_is_never_unlinked_by_a_failed_fresh_call(tmp_path, monkeypatch):
+    out, lock, freeze, entered = _fresh_env(tmp_path, monkeypatch, 'b')
+    lock.write_text('{"freeze_commit": "other"}', encoding='utf-8')
+    with pytest.raises(FileExistsError):
+        runner.run_held_out_once(freeze, 1, lock_path=lock, output_dir=out)
+    assert lock.read_text(encoding='utf-8') == '{"freeze_commit": "other"}' and not out.exists() and entered == []
