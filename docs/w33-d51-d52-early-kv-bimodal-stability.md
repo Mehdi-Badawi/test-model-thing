@@ -315,3 +315,30 @@ LF-normalized SHA-256 (`tr -d '\r' < <path> | sha256sum`):
 | `test/runtime/test_w33_early_kv_bimodal_stability.py` | `053a15b9587c917a1b2f1564d85844b752ab1fcd671e1fed01a9a7909a616497` |
 
 Verification (Host R WSL1, `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/src"`, gated venv Python): both W33 test files `119 passed`; full suite `872 passed, 1 failed` (`547.07 s`). The single failure, `test/model/test_model.py::test_optimizer_traces_once` (`assert 20 <= 2`), is unrelated to Wave 33: it fails identically on an untouched `git archive` of the parent `27e9c42c` and when run alone, and no W33 file touches it. Prereg diff versus `5106d76` = `0` bytes (also `0` bytes on all Wave 31 / Wave 32 files); `120/120` original table lines from `a8fd132f` match; the first `292` lines match parent `27e9c42c`.
+
+## Post-Audit Remediation Note 5 (`VPS-REAUDIT4-CODEX-W33`)
+
+Closes the `1 Medium / 2 Low` findings of the fourth re-audit of `1a9e41d2`. The held-out benchmark was NOT rerun, no held-out seed was touched, the prereg and all Wave 31 / Wave 32 files are byte-identical to the freeze `5106d762` (`0` bytes of diff), and lines `1..317` of this report are byte-identical to `1a9e41d2` (all `120` original table lines untouched; Note 5 is append-only).
+
+| Finding | Closure |
+| --- | --- |
+| Medium `M1`: the variable-width temp name (`.w33tmp.<pid>.<time_ns>.<hex>.tmp`, `47+` bytes) could push an accepted `out_path` over `PATH_MAX` only after the lock had been acquired | `write_json_excl` now uses the fixed-width `24`-byte sibling basename `.w33tmp.<16 hex>` (`_TMP_PREFIX` `8` bytes + `secrets.token_hex(8)`), independent of PID, time and the target name. New `_PATH_MAX = 4095` (Linux `PATH_MAX` `4096` includes the trailing NUL). Before any lock, directory or temp file, `reject_out_path_overlapping_lock` checks the raw and `abspath` byte length of `out_path`, the raw and `abspath` byte length of the worst-case sibling `raw.with_name('.w33tmp.' + '0' * 16)`, and `os.lstat` of that sibling (any non-`ENOENT` `OSError`, e.g. `ENAMETOOLONG`, is a `ValidationError` / CLI exit `2`). `resolve_pinned_lock` applies the same `<= 4095` raw and absolute check to the lock path, and `write_json_excl` re-checks its output and temp paths against `_PATH_MAX` before creating anything |
+| Low `L1`: an unpaired surrogate (`Path('\ud800')`, `'a/\ud800'`) leaked a raw `UnicodeEncodeError` from `os.fsencode` | New `_fsbytes` wraps `os.fsencode` in `try/except (TypeError, ValueError, UnicodeError)` and raises `ValidationError`; it is used for every encode in the `NAME_MAX` / `PATH_MAX` checks and explicitly on the raw `out_path` and `lock_path` in both `reject_out_path_overlapping_lock` and `resolve_pinned_lock` |
+| Low `L2`: the `out_path` handoff test asserted only equality | The test now spies on `_guard_heldout_call` and asserts `seen[0] is validated[0]` (exact object identity) between the guard's validated `Path` and what `write_json_excl` receives |
+
+Tests (additive, `test/runtime/test_w33_early_kv_bimodal_stability.py`, `13` new cases, no assertion weakened): `_PATH_MAX == 4095` and fixed `24`-byte `.w33tmp.<16hex>` name shape; `write_json_excl` links from the fixed-width basename and leaves no stray temp; `write_json_excl` rejects a `4095`-byte target whose sibling exceeds `4095` bytes with the tree unchanged; a `4095`-byte `out_path` with an over-long sibling is rejected before lock acquisition on the Python API and the CLI (exit `2`, no traceback, zero lock / directory / temp created) while a `24`-byte-name `4095`-byte path is accepted at the boundary; injected `ENAMETOOLONG` on the sibling `lstat`; a lock path over `PATH_MAX`; unpaired-surrogate `out_path` (`4` forms) and `lock_path` (`3` forms) raise `ValidationError` on every API entry point and the CLI exits `2` with no traceback. A real-CLI smoke with a `4095`-byte `out_path` exited `2` (`error: held-out output path sibling temp file raw path is longer than 4095 bytes`) with nothing created; a CLI argument of non-UTF-8 bytes decodes via `surrogateescape` to a valid, round-trippable path and is correctly accepted by validation.
+
+Verification (Host R WSL1 `Ubuntu`, gated venv Python, `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/src"`, kept light because long experiments are running): only the targeted files were run. `pytest test/runtime/test_w33_early_kv_bimodal_stability.py` = `61 passed`; with `test/runtime/test_w33_early_kv_stability.py` = `132 passed in 38.95s` (previously `119 passed`). The full suite was deliberately NOT run on WSL1 (to spare Host R and because of the unrelated pre-existing WSL1 `test/model/test_model.py::test_optimizer_traces_once` failure); full-suite verification will run natively on the Linux VPS in the next re-audit. The report references `scripts/run_w33_early_kv_stability.py`; there is no separate `*_run.py` / `*_report.py` pair in this wave (the CLI has `report` as a sub-command).
+
+LF-normalized SHA-256 (`tr -d '\r' < <path> | sha256sum`):
+
+| Item | SHA-256 |
+| --- | --- |
+| Report prefix before this note (first `317` lines, `head -n 317 docs/w33-d51-d52-early-kv-bimodal-stability.md`; identical to `1a9e41d2`) | `6dc115fadc09b8327a81cca42b447344eaecdf12dae8f1ace404d0f78fff12fa` |
+| `src/tmt/runtime/w33_early_kv_stability.py` | `a374f618f187cb06fcef5b012befa779c0e16bd719c3a9fb97aea7a7ee1581d6` |
+| `test/runtime/test_w33_early_kv_bimodal_stability.py` | `c78c15d17546b6a30256bede35cba18dd4ecdaa0a3d9da66b321636aa8a22d92` |
+| `test/runtime/test_w33_early_kv_stability.py` (unchanged) | `7c220379dd0c1a578ad3a74fa0b53fa2ce4baf5d456e9ca4d191a7fa58fdce24` |
+| `scripts/run_w33_early_kv_stability.py` (unchanged) | `a848136ce5746d4aa58fd15dfe29175f2ca506a90bc2009ae137e96971e7ec21` |
+| `docs/w33-d51-d52-early-kv-bimodal-stability-prereg.md` (unchanged) | `42067f68bc6bd0987502bbc98e071744d6a2661385f5a70f32c6e1486e367d1e` |
+
+The digest of this report file including Note 5 cannot be embedded in itself; it is reported in the commit message and the hand-off message.

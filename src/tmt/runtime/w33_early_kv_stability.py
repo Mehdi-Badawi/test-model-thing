@@ -287,7 +287,25 @@ def acquire_heldout_lock(
 
 
 _NAME_MAX = 255
+_PATH_MAX = 4095  # Linux PATH_MAX is 4096 INCLUDING the trailing NUL, so at most 4095 usable bytes
+_TMP_PREFIX = '.w33tmp.'  # 8 bytes; + 16 hex chars = a fixed 24-byte sibling temp basename
+_TMP_HEX_CHARS = 16
 _PLAIN_PATH = type(Path())  # concrete plain Path class (PosixPath / WindowsPath); never a subclass
+
+
+def _fsbytes(value: Any, what: str) -> bytes:
+    """`os.fsencode` that maps an unencodable path (unpaired surrogate, ...) to `ValidationError`."""
+
+    try:
+        return os.fsencode(value)
+    except (TypeError, ValueError, UnicodeError) as exc:
+        raise validation.ValidationError(f'{what} cannot be encoded as a filesystem path: {exc}') from exc
+
+
+def _fixed_tmp_name() -> str:
+    """Fixed-width (24-byte) sibling temp basename, independent of PID, time and the target name."""
+
+    return f'{_TMP_PREFIX}{secrets.token_hex(_TMP_HEX_CHARS // 2)}'
 
 
 def _reject_overlong_component(raw: Path, what: str) -> None:
@@ -298,8 +316,40 @@ def _reject_overlong_component(raw: Path, what: str) -> None:
     """
 
     for part in raw.parts:
-        if len(os.fsencode(part)) > _NAME_MAX:
+        if len(_fsbytes(part, what)) > _NAME_MAX:
             raise validation.ValidationError(f'{what} has a path component longer than {_NAME_MAX} bytes: {raw}')
+
+
+def _reject_overlong_path(raw: Path, what: str) -> None:
+    """Reject a raw or absolute path longer than `_PATH_MAX` bytes (`ENAMETOOLONG`), before any disk work."""
+
+    try:
+        absolute = os.path.abspath(os.fspath(raw))
+    except (OSError, ValueError, TypeError) as exc:
+        raise validation.ValidationError(f'{what} is not usable: {exc}') from exc
+    for label, candidate in (('raw', os.fspath(raw)), ('absolute', absolute)):
+        if len(_fsbytes(candidate, what)) > _PATH_MAX:
+            raise validation.ValidationError(f'{what} {label} path is longer than {_PATH_MAX} bytes')
+
+
+def _reject_unusable_sibling_tmp(raw: Path, what: str) -> None:
+    """Pre-lock: the worst-case fixed sibling temp path must fit `_PATH_MAX` and `lstat` as `ENOENT`."""
+
+    try:
+        probe = raw.with_name(_TMP_PREFIX + '0' * _TMP_HEX_CHARS)
+    except ValueError as exc:
+        raise validation.ValidationError(f'{what} has no usable file name: {raw}') from exc
+    _reject_overlong_path(probe, f'{what} sibling temp file')
+    try:
+        os.lstat(str(probe))
+    except OSError as exc:
+        if exc.errno == errno.ENOENT:
+            return
+        raise validation.ValidationError(
+            f'{what} sibling temp file {probe} is not usable ({exc.strerror or exc})'
+        ) from exc
+    except ValueError as exc:
+        raise validation.ValidationError(f'{what} sibling temp file {probe} is not usable') from exc
 
 
 def resolve_pinned_lock(lock: Path | str) -> Path:
@@ -321,11 +371,13 @@ def resolve_pinned_lock(lock: Path | str) -> Path:
         raw = Path(os.fspath(lock))
         if '\x00' in str(raw):
             raise ValueError('embedded NUL in lock path')
+        _fsbytes(str(raw), 'held-out lock')
         if '..' in raw.parts:
             raise validation.ValidationError(
                 f"held-out lock must be the canonical path (no '..' components allowed), got {lock}"
             )
         _reject_overlong_component(raw, 'held-out lock')
+        _reject_overlong_path(raw, 'held-out lock')
         prefixes = [*reversed(raw.parents), raw]
         for prefix in prefixes:
             try:
@@ -381,7 +433,11 @@ def reject_out_path_overlapping_lock(out_path: Any, lock_path: Path | str) -> Pa
         '..' not in raw.parts,
         f"held-out output path must not contain '..' components, got {out_path}",
     )
+    _fsbytes(str(raw), 'held-out output path')
+    _fsbytes(str(lock_raw), 'held-out lock path')
     _reject_overlong_component(raw, 'held-out output path')
+    _reject_overlong_path(raw, 'held-out output path')
+    _reject_unusable_sibling_tmp(raw, 'held-out output path')  # BEFORE any lock, directory or temp file
     for prefix in [*reversed(raw.parents), raw]:
         try:
             st = os.lstat(str(prefix))
@@ -426,12 +482,14 @@ def write_json_excl(out_path: Path, payload: dict[str, Any]) -> Path:
     """
 
     out_path = Path(out_path)
+    tmp_path = out_path.with_name(_fixed_tmp_name())
+    _reject_overlong_path(out_path, 'output file')
+    _reject_overlong_path(tmp_path, 'output sibling temp file')
     out_path.parent.mkdir(parents = True, exist_ok = True)
     if out_path.exists():
         raise validation.ValidationError(f'refusing to overwrite existing output file at {out_path}')
     # Short fixed-length sibling name, independent of `out_path.name`, so a valid 255-byte basename can
     # never fail with `ENAMETOOLONG` after the lock has been acquired.
-    tmp_path = out_path.with_name(f'.w33tmp.{os.getpid()}.{time.time_ns()}.{secrets.token_hex(4)}.tmp')
     try:
         fd = os.open(str(tmp_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
         with os.fdopen(fd, 'w', encoding = 'utf-8') as handle:

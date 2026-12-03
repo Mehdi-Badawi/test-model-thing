@@ -8,6 +8,7 @@ from __future__ import annotations
 import errno
 import importlib.util
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -570,12 +571,22 @@ def test_guard_returns_fresh_plain_validated_out_path_and_run_benchmark_writes_i
 
     # run_benchmark must hand the guard's validated Path (not the caller's argument) to the writer.
     seen: list[Path] = []
+    validated: list[Path | None] = []
+    real_guard = w33._guard_heldout_call
+
+    def _spy_guard(*a, **k):
+        result = real_guard(*a, **k)
+        validated.append(result[3])
+        return result
+
+    monkeypatch.setattr(w33, '_guard_heldout_call', _spy_guard)
     monkeypatch.setattr(w33, 'acquire_heldout_lock', lambda *a, **k: canon)
     monkeypatch.setattr(w33, '_cell_worker', lambda job: {})
     monkeypatch.setattr(w33, 'summarize_results', lambda *a, **k: {})
     monkeypatch.setattr(w33, 'write_json_excl', lambda p, payload: seen.append(p) or p)
     w33.run_benchmark(**_kwargs(canon, out_path = str(tmp_path / 'o.json')))
     assert len(seen) == 1 and type(seen[0]) is type(Path()) and seen[0] == tmp_path / 'o.json'
+    assert len(validated) == 1 and seen[0] is validated[0]  # exact object identity, not just equality
 
 
 class _EqMeta(type):
@@ -628,4 +639,136 @@ def test_out_direct_injected_lstat_eloop_rejected(tmp_path: Path, monkeypatch):
         w33.reject_out_path_overlapping_lock(out, canon)
     with pytest.raises(validation.ValidationError):
         w33.run_benchmark(**_kwargs(canon, out_path = out))
+    assert not canon.exists()
+
+
+# ---------------------------------------------------------------------------
+# Re-audit 4: fixed-width temp name + PATH_MAX pre-lock (M1), unencodable paths (L1)
+# ---------------------------------------------------------------------------
+
+
+def _path_of_exact_len(base: Path, name: str, total: int) -> Path:
+    """`base/<dirs...>/name` whose `str` is exactly `total` bytes (every component <= 255 bytes)."""
+
+    cur = str(base)
+    remaining = total - len(cur) - 1 - len(name)  # bytes for the intermediate directory chain
+    assert remaining >= 0
+    while remaining > 0:
+        comp = min(200, remaining - 1)
+        if remaining - (comp + 1) == 1:  # never leave a lone '/' remainder
+            comp -= 1
+        cur += '/' + 'd' * comp
+        remaining -= comp + 1
+    out = Path(cur) / name
+    assert len(os.fsencode(str(out))) == total
+    return out
+
+
+def test_path_max_constant_and_fixed_tmp_name_width():
+    assert w33._PATH_MAX == 4095
+    names = {w33._fixed_tmp_name() for _ in range(8)}
+    assert len(names) == 8
+    for n in names:
+        assert re.fullmatch(r'\.w33tmp\.[0-9a-f]{16}', n) and len(n) == 24
+
+
+def test_write_json_excl_uses_fixed_width_tmp_basename(tmp_path: Path, monkeypatch):
+    out = tmp_path / 'o.json'
+    seen: list[str] = []
+    real_link = os.link
+
+    def _spy_link(src, dst, *a, **k):
+        seen.append(Path(src).name)
+        return real_link(src, dst, *a, **k)
+
+    monkeypatch.setattr(os, 'link', _spy_link)
+    assert w33.write_json_excl(out, {'k': 1}) == out
+    assert len(seen) == 1 and re.fullmatch(r'\.w33tmp\.[0-9a-f]{16}', seen[0]) and len(seen[0]) == 24
+    assert [p.name for p in tmp_path.iterdir()] == ['o.json']
+
+
+def test_write_json_excl_rejects_overlong_temp_path_before_any_dir(tmp_path: Path):
+    out = _path_of_exact_len(tmp_path, 'o.json', 4095)  # fits PATH_MAX itself; its 24-byte sibling does not
+    before = _tree(tmp_path)
+    with pytest.raises(validation.ValidationError):
+        w33.write_json_excl(out, {'k': 1})
+    assert _tree(tmp_path) == before
+
+
+def test_out_path_4095_bytes_with_overlong_sibling_rejected_before_lock_api_and_cli(
+    tmp_path: Path, monkeypatch, capsys
+):
+    canon = _canonical_in(tmp_path, monkeypatch)
+    out = _path_of_exact_len(tmp_path, 'o.json', 4095)
+    ok = _path_of_exact_len(tmp_path, 'o' * 19 + '.json', 4095)  # 24-byte name: sibling is also 4095 -> accepted
+    _forbid_lock(monkeypatch)
+    before = _tree(tmp_path)
+    with pytest.raises(validation.ValidationError):
+        w33.reject_out_path_overlapping_lock(out, canon)
+    with pytest.raises(validation.ValidationError):
+        w33.run_benchmark(**_kwargs(canon, out_path = out))
+    mod = _load_script()
+    _wire_cli(mod, monkeypatch)
+    assert mod.main(['held_out', str(out), '--lock', str(canon)]) == 2
+    assert 'Traceback' not in capsys.readouterr().err
+    assert _tree(tmp_path) == before and not canon.exists()  # zero lock / dir / temp created
+    assert w33.reject_out_path_overlapping_lock(ok, canon) == ok  # boundary: sibling exactly 4095 bytes
+
+
+def test_out_path_sibling_lstat_non_enoent_rejected_before_lock(tmp_path: Path, monkeypatch):
+    canon = _canonical_in(tmp_path, monkeypatch)
+    out = tmp_path / 'missing_parent' / 'o.json'
+    real_lstat = os.lstat
+
+    def _toolong(path, *a, **k):
+        if Path(str(path)).name.startswith('.w33tmp.'):
+            raise OSError(errno.ENAMETOOLONG, 'File name too long')
+        return real_lstat(path, *a, **k)
+
+    monkeypatch.setattr(os, 'lstat', _toolong)
+    _forbid_lock(monkeypatch)
+    with pytest.raises(validation.ValidationError):
+        w33.reject_out_path_overlapping_lock(out, canon)
+    with pytest.raises(validation.ValidationError):
+        w33.run_benchmark(**_kwargs(canon, out_path = out))
+    assert not canon.exists() and not out.parent.exists()
+
+
+def test_lock_path_over_path_max_rejected(tmp_path: Path):
+    long_lock = _path_of_exact_len(tmp_path, 'l.lock', 4096)
+    with pytest.raises(validation.ValidationError):
+        w33.resolve_pinned_lock(long_lock)
+
+
+@pytest.mark.parametrize('bad', [Path('\ud800'), Path('a/\ud800'), '\ud800', 'a/\ud800/b.json'])
+def test_unpaired_surrogate_out_path_is_validation_error_not_unicode_error(tmp_path: Path, monkeypatch, capsys, bad):
+    canon = _canonical_in(tmp_path, monkeypatch)
+    _forbid_lock(monkeypatch)
+    with pytest.raises(validation.ValidationError):
+        w33.reject_out_path_overlapping_lock(bad, canon)
+    with pytest.raises(validation.ValidationError):
+        w33._guard_heldout_call(w33.W33Hyperparams(), None, w33.FOCUSED_CELL_PAIRS, 1, canon, bad)
+    with pytest.raises(validation.ValidationError):
+        w33.run_benchmark(**_kwargs(canon, out_path = bad))
+    mod = _load_script()
+    _wire_cli(mod, monkeypatch)
+    assert mod.main(['held_out', str(bad), '--lock', str(canon)]) == 2
+    assert 'Traceback' not in capsys.readouterr().err
+    assert not canon.exists()
+
+
+@pytest.mark.parametrize('bad', [Path('\ud800'), Path('a/\ud800'), '\ud800'])
+def test_unpaired_surrogate_lock_path_is_validation_error_not_unicode_error(tmp_path: Path, monkeypatch, capsys, bad):
+    canon = _canonical_in(tmp_path, monkeypatch)
+    _forbid_lock(monkeypatch)
+    with pytest.raises(validation.ValidationError):
+        w33.resolve_pinned_lock(bad)
+    with pytest.raises(validation.ValidationError):
+        w33.run_benchmark(**_kwargs(canon, lock_path = bad))
+    with pytest.raises(validation.ValidationError):
+        w33.reject_out_path_overlapping_lock(tmp_path / 'o.json', bad)
+    mod = _load_script()
+    _wire_cli(mod, monkeypatch)
+    assert mod.main(['held_out', str(tmp_path / 'o.json'), '--lock', str(bad)]) == 2
+    assert 'Traceback' not in capsys.readouterr().err
     assert not canon.exists()
