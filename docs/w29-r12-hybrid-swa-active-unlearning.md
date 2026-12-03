@@ -533,6 +533,22 @@ Re-audit 3 `VPS-REAUDIT3-CODEX-W29-R12-HYBRID-LOCK` (`0` Critical / `0` High / `
   - `docs/w29-r12-hybrid-swa-active-unlearning.md` before this note: `c63393d54e6a30b96b7c852f68f22f50d8adb2bb8e009f471efe660e5e1e8b39`
 - Full Host R WSL1 `Ubuntu` suite at `f2151641a27f5dec8da9ee6c86915e8f38418cf6`: `574 passed, 1 skipped` (the skip is the real-syscall `renameat2` test, `ENOSYS` on WSL1).
 
+### Post-Audit Remediation Note 5
+
+Re-audit 4 `VPS-REAUDIT4-CODEX-W29-R12-HYBRID-LOCK` (`ad0eb664`; `0` Critical / `0` High / `2` Medium / `0` Low; L1 confirmed closed) was closed on top of `7e5a67ff690c553b11ea31500c35cda2f300a04f` by code/test commit `d03dc7664b63b415f4b9897f3f1b5d0f3986fa88`.
+
+- Mechanism: every `run_held_out_once` call generates a per-invocation `run_token` that is written into the one-shot lock, `.resume.lock` and `started.json`. Cleanup decides ownership by reading that token, not by call-return bookkeeping, so it is correct wherever a catchable exception lands. `acquire_held_out_lock` now runs inside the guarded `try:`, and a caller-owned `state['published_by_this_call']` flag is set inside `_initialize_fresh_output` right after publication.
+- M1a (catchable SIGINT windows): an interrupt right after `acquire_held_out_lock` returns now unwinds through the handler and releases the fresh one-shot lock; an interrupt at `_initialize_fresh_output`'s return releases `output_dir/.resume.lock` through the final `finally` (token match) while leaving `started.json` and the one-shot lock so `--resume-incomplete` recovers.
+- M1b (empty-directory collision): when `_publish_staging` loses to a concurrently created directory, THIS call's one-shot lock is now unlinked unless this call published its own run directory (flag, or its token in `started.json`). A preexisting lock (`FileExistsError` on acquisition) never carries this call's token and is never unlinked. The foreign empty directory is left intact and a fresh retry succeeds.
+- Honest limits: the token check is a read-then-unlink, and the few bytecodes between `os.open` creating a lock and the guarded `try` inside `acquire_*` remain exposed to a signal; uncatchable termination (`SIGKILL`, OOM-kill, power loss) still cannot be handled, as stated in Note 4.
+- Four regression tests added: interrupt at the one-shot lock hand-off (fresh retry succeeds); interrupt at the initializer return (resume succeeds, `.resume.lock` released); empty-directory publish collision (lock unlinked, empty directory intact, retry succeeds); a preexisting one-shot lock is never unlinked.
+- `git diff --binary 3980e5386ffd81b280f4a8ba12b67f4515b0dffa..HEAD -- src/tmt/runtime/w29_hybrid_unlearning.py docs/w29-r12-hybrid-swa-active-unlearning-prereg.md` is `0` bytes; `git diff --binary 65c3ef135ef9bfbaeab7e034e8e8187ff0443f6c..HEAD -- src/tmt/runtime/w29_hybrid_report.py` is `0` bytes. All `448` table rows and every held-out number are byte-identical; `0` held-out experiments were re-run.
+- LF SHA-256 at `d03dc7664b63b415f4b9897f3f1b5d0f3986fa88`:
+  - `src/tmt/runtime/w29_hybrid_report.py`: `cf0019dac3c537ff5ea77cd567d97de3074bc97295ad299306b03b0b9cbb8e42` (unchanged)
+  - `scripts/run_w29_hybrid_r12_unlearning.py`: `1c8a5c4b2dfdbc8914348515723792a1e0409d1e8ae36ebd4f05a417931d9f6b`
+  - `test/runtime/test_w29_hybrid_r12_unlearning.py`: `9244b60767f2b36cf5172226ac187f0b38f42d054382b2c9620c1c135e68a881`
+  - `docs/w29-r12-hybrid-swa-active-unlearning.md` before this note (includes the Note 4 wording fix): `9330f38bd1102df7da3bd0c90603db81d13ea992e32fe703ea6df30b0cc3802b`
+- Full Host R WSL1 `Ubuntu` suite at `d03dc7664b63b415f4b9897f3f1b5d0f3986fa88`: `578 passed, 1 skipped` (the skip is the real-syscall `renameat2` test, `ENOSYS` on WSL1).
 ## Held-out SHA-256
 
 - `1ade8318c6c7aa40718ec212657da22c93b9d405599700eafc21a8050b4fb313`  `held-out-27701.json`
