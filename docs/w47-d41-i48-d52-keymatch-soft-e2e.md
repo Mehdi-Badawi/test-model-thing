@@ -171,3 +171,16 @@ Freeze `668b348c3b5da932f015a91eadb81949db4f620a`. Host R WSL1 executed exactly 
 | `docs/w39-d41-bpe-long-horizon-tying.md` | 8 | 2301 | `2aedb12f74d967b775a30e82429201a14bdeaf30ed6a407e00490df69277d354` |
 
 Byte-for-byte reconstruction SHA-256 60471b8833b3c8797c941a661a998e54251769075e2101d9f64bc812fe9af943. Maximum absolute independent Student-t and Holm p-value error 1.88e-13.
+
+## Note 1 — Post-Audit Scope, Validator & Environment Clarifications
+
+**M1.** Wave 47 draws all binding keys from the same `A–P` alphabet. Target and stale bindings use `:`, while distractor bindings use `;`. Every arm receives this input-side role cue, which reduces effective slot competition to about six colon-delimited bindings (four current and two stale) for eight slots. The label-free arms have zero auxiliary supervision losses and receive the same delimiter cue. Wave 48 is the matched-delimiter all-colon control.
+
+**L1–L3.** The lock, journal, and evidence readers report excessive JSON nesting as a journal error. The audit requires a finite positive float for the trailer's elapsed time and verifies the corpus hashes, record counts, and per-document manifests against the registered corpus. It checks exact integer parameter counts against each arm's `ByteModel` and requires total prose NLL to be below 1,000,000 nats. The revised audit reconstructed the existing 60-cell result from the locked evidence.
+
+**L4.** The native Linux VPS CPU audit (`VPS-AUDIT-CLAUDE-W47`) reported 1,959 passed, zero failed, and zero skipped before this remediation. The earlier Host R WSL1 full suite reported 20 calls against a bound of 2 in `test_optimizer_traces_once` at both umasks. The same test failed at both umasks on the untouched Showcase baseline. The streaming-parity assertion retains its strict float32 maximum absolute error bound of `1e-5`. Host R WSL1 passed all 132 targeted tests under each of umasks `0077` and `0022`. Full-suite re-verification of the remediation is deferred to VPS re-audit.
+
+| File | LF SHA-256 |
+| --- | --- |
+| `src/tmt/runtime/w47_keymatch_soft_e2e.py` | `88c0913b44f5c9152f01179221dbc471630516cc022c6ffc6d39fd89de9fa1a7` |
+| `test/runtime/test_w47_keymatch_soft_e2e.py` | `8dd55f2a4904726697166479006785eb4fbd0c06e7abec7c07054f5c4213d03e` |

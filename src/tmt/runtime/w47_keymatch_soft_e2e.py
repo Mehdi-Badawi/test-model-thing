@@ -23,9 +23,10 @@ import mlx.nn as nn
 import mlx.optimizers as optim
 
 from tmt.model.w47_keymatch_soft_e2e import (
-    ARMS, BANK_ARMS, DIM, GDN_RANK, KEY_DIM, SLOTS, SUPERVISED, VOCAB, SOFT_ARMS, INPLACE_ARM,
+    ARMS, BANK_ARMS, DIM, GDN_RANK, KEY_DIM, SLOTS, SUPERVISED, SOFT_ARMS, INPLACE_ARM,
     ByteModel, enforce_spread, parameter_count, training_loss,
 )
+from tmt.runtime.checkpoint import preserve_seed
 from tmt.runtime.i48_benchmark import holm_bonferroni, paired_t_summary
 from tmt.util.validation import ValidationError, require
 
@@ -85,6 +86,19 @@ PROSE_SOURCES = {
 }
 MIN_PROSE_GAIN = 0.50
 SMOOTHING = 0.5
+MAX_PROSE_NLL_NATS = 1_000_000.0
+# Corpus metadata from the locked Wave 47 journal. Manifest digests pin every
+# source path, byte count, record count, and per-document SHA-256.
+HELDOUT_CORPUS_METADATA = {
+    'training_prose_sha256': 'e0906720962685e9896a0425a14d6d96cd0f33f18bb80575865964dbab8d46f6',
+    'scoring_prose_sha256': '838e3107d5324207af0c4d1f57bdf44306f64bb65e48de466038c0a8fc1549ba',
+    'scoring_prose_records': 11,
+    'overlapping_scoring_records_excluded': 1,
+}
+HELDOUT_MANIFEST_DIGESTS = {
+    'training_documents': '89a4cc35ebee1fb65d17065b6aa39c22700698aac5328825d4ed5b4096d00f10',
+    'scoring_documents': 'de277205b2c7642424d45619f9e8e0b610f6c995afc9d5013cf45475c5c89049',
+}
 
 @dataclass(frozen=True)
 class Settings:
@@ -535,7 +549,7 @@ def recover_freeze():
         _lstat_scan(LOCK, new=False)
         raw = LOCK.read_bytes()
         pin = json.loads(raw)
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, RecursionError) as exc:
         raise JournalError('cannot read the execution lock') from exc
     if not (isinstance(pin, dict) and pin.keys() == {'freeze', 'pid', 'seeds', 'controls_sha256', 'dev_sha256'}
             and _sha(pin['freeze']) and _digest(pin['controls_sha256']) and _digest(pin['dev_sha256'])
@@ -627,7 +641,13 @@ def _state_budget(arm):
     return 4 * (DIM + 1 + 2 * KEY_DIM * STREAM_BYTES), 12 * DIM
 
 
-def _validate_row(row, settings, *, mode, freeze, expected_bytes):
+def _registered_parameter_counts():
+    with preserve_seed():
+        return {arm: (parameter_count(model), parameter_count(model, backbone_only=True))
+                for arm, model in zip(ARMS, map(ByteModel, ARMS), strict=True)}
+
+
+def _validate_row(row, settings, *, mode, freeze, expected_bytes, registered_counts):
     fields = {'status', 'mode', 'freeze', 'arm', 'seed', 'params', 'backbone_params', 'bank', 'reader',
               'counts', 'untrained', 'prose', 'stream', 'train_seconds', 'wall_seconds', 'last_loss', 'baselines'}
     require(isinstance(row, dict) and row.keys() == fields, 'invalid journal row schema')
@@ -635,9 +655,9 @@ def _validate_row(row, settings, *, mode, freeze, expected_bytes):
             'invalid journal status, mode or freeze')
     arm = row['arm']
     require(isinstance(arm, str) and arm in ARMS and type(row['seed']) is int, 'invalid journal seed or arm')
-    require(all(type(row[name]) is int and row[name] > 0 for name in ('params', 'backbone_params'))
-            and row['params'] - row['backbone_params'] == 2 * DIM * VOCAB + VOCAB + 2 * DIM,
-            'invalid journal parameter counts')
+    counts = row['params'], row['backbone_params']
+    if any(type(count) is not int for count in counts) or counts != registered_counts[arm]:
+        raise JournalError('invalid journal parameter counts')
     capacity = SLOTS if arm in BANK_ARMS else 0
     bank = row['bank']
     require(isinstance(bank, dict) and bank.keys() == {'capacity', 'used'}
@@ -651,9 +671,10 @@ def _validate_row(row, settings, *, mode, freeze, expected_bytes):
     _validate_baseline(row['baselines'])
     require(row['baselines']['bytes'] == expected_bytes, 'inconsistent baseline bytes')
     prose = row['prose']
-    require(isinstance(prose, dict) and prose.keys() == {'bytes', 'nll_nats'}
+    if not (isinstance(prose, dict) and prose.keys() == {'bytes', 'nll_nats'}
             and type(prose['bytes']) is int and prose['bytes'] == expected_bytes
-            and _numeric(prose['nll_nats']) and prose['nll_nats'] >= 0, 'invalid journal prose totals')
+            and _numeric(prose['nll_nats']) and 0 <= prose['nll_nats'] < MAX_PROSE_NLL_NATS):
+        raise JournalError('invalid journal prose totals')
     stream = row['stream']
     require(isinstance(stream, dict) and stream.keys() == {
         'tokens', 'seconds', 'attention_peak_bytes', 'recurrent_peak_bytes',
@@ -672,18 +693,16 @@ def summarize(rows, seeds, settings, *, held_out, expected_bytes, freeze=None):
     if held_out:
         require(tuple(seeds) == HELDOUT_SEEDS, 'held-out statistics require the ten registered seeds')
     require(_sha(freeze) if held_out else freeze is None, 'invalid journal freeze')
+    registered_counts = _registered_parameter_counts()
     for row in rows:
         _validate_row(row, settings, mode='held_out' if held_out else 'dev',
-                      freeze=freeze, expected_bytes=expected_bytes)
+                      freeze=freeze, expected_bytes=expected_bytes, registered_counts=registered_counts)
     expected = {(seed, arm) for seed in seeds for arm in ARMS}
     cells = {(row['seed'], row['arm']): row for row in rows}
     require(set(cells) == expected and len(rows) == len(expected), 'journal is missing or duplicating seed/arm cells')
     arms = {}
     for arm in ARMS:
         group = [cells[seed, arm] for seed in seeds]
-        for name in ('params', 'backbone_params'):
-            require(all(type(row[name]) is type(group[0][name]) and row[name] == group[0][name]
-                        for row in group), f'inconsistent parameter counts for {arm}')
         arms[arm] = {name: group[0][name] for name in ('params', 'backbone_params')}
         arms[arm].update({name: sum(_metric(row, name) for row in group) / len(group)
                           for name in (*FAMILIES['recall'], 'prose_bpb')})
@@ -712,7 +731,7 @@ def read_journal(data):
     try:
         rows = [json.loads(line) for line in data.splitlines()]
         canonical = b''.join(_json(row) for row in rows)
-    except (ValueError, UnicodeError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise JournalError('journal must contain valid finite JSON lines') from exc
     if canonical != data or not rows or not all(isinstance(row, dict) for row in rows):
         raise JournalError('journal must contain canonical JSON objects')
@@ -728,6 +747,19 @@ def _read_journal_file():
         raise JournalError('cannot read the held-out journal') from exc
 
 
+def _validate_corpus_metadata(metadata):
+    elapsed = metadata['wall_seconds']
+    if type(elapsed) is not float or not math.isfinite(elapsed) or elapsed <= 0:
+        raise JournalError('invalid journal wall_seconds')
+    for field, expected in HELDOUT_CORPUS_METADATA.items():
+        value = metadata[field]
+        if type(value) is not type(expected) or value != expected:
+            raise JournalError(f'journal {field} differs from the registered corpus')
+    for field, expected in HELDOUT_MANIFEST_DIGESTS.items():
+        if hashlib.sha256(_json(metadata[field])).hexdigest() != expected:
+            raise JournalError(f'journal {field} differs from the registered corpus')
+
+
 def audit_journal(*, evidence=False):
     pin = recover_freeze()
     freeze = pin['freeze']
@@ -741,6 +773,7 @@ def audit_journal(*, evidence=False):
         'scoring_prose_sha256', 'scoring_prose_records', 'overlapping_scoring_records_excluded',
         'controls_sha256', 'dev_sha256', 'training_documents', 'scoring_documents',
     } and rows, 'invalid journal run metadata')
+    _validate_corpus_metadata(metadata)
     baseline = rows[0].get('baselines')
     _validate_baseline(baseline)
     require(all(row.get('baselines') == baseline for row in rows), 'inconsistent journal prose baselines')
@@ -759,7 +792,7 @@ def audit_journal(*, evidence=False):
         published = json.loads(published_bytes)
         if not isinstance(published, dict) or _json(published) != published_bytes:
             raise JournalError('the held-out payload is not canonical JSON')
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         raise JournalError('cannot read the held-out payload') from exc
     ordered = sorted(rows, key=lambda row: (row['seed'], ARMS.index(row['arm'])))
     reconstructed = dict(metadata, rows=ordered, summary=summary, journal_sha256=hashlib.sha256(raw).hexdigest())
@@ -777,7 +810,7 @@ def _read_artifact(raw):
         value = json.loads(data)
         if not isinstance(value, dict) or _json(value) != data:
             raise JournalError('noncanonical evidence artifact')
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         raise JournalError('invalid evidence artifact') from exc
     return value, hashlib.sha256(data).hexdigest()
 
@@ -923,8 +956,8 @@ def run_benchmark(mode, workers, raw_output, *, controls, dev_artifact=None, loc
                 and settings == replace(SETTINGS, updates=settings.updates), 'invalid development settings')
         ensure_root(output.parent)
         seeds = DEV_SEEDS[:1]
-    counts = [(parameter_count(model), parameter_count(model, backbone_only=True)) for model in map(ByteModel, ARMS)]
-    for totals in zip(*counts, strict=True):
+    registered_counts = _registered_parameter_counts()
+    for totals in zip(*registered_counts.values(), strict=True):
         enforce_spread(totals)
     train = _read_prose('train')
     dev = _read_prose('dev')
@@ -952,7 +985,8 @@ def run_benchmark(mode, workers, raw_output, *, controls, dev_artifact=None, loc
                 for future in as_completed(futures):
                     row = future.result()
                     row.update(mode=mode, freeze=freeze, status='complete', baselines=baseline)
-                    _validate_row(row, settings, mode=mode, freeze=freeze, expected_bytes=baseline['bytes'])
+                    _validate_row(row, settings, mode=mode, freeze=freeze,
+                                  expected_bytes=baseline['bytes'], registered_counts=registered_counts)
                     rows.append(row)
                     if fd is not None:
                         _write_all(fd, _json(row))

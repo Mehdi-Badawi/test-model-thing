@@ -424,6 +424,62 @@ def test_dev_gates_use_mean_and_require_strict_bigram_gain():
         bench.dev_gates(rows, summary, base)
 
 
+def _pin_mock_corpus(monkeypatch, train, scoring):
+    monkeypatch.setattr(bench, 'HELDOUT_CORPUS_METADATA', {
+        'training_prose_sha256': hashlib.sha256(bench._corpus_bytes(bench._paragraphs(train))).hexdigest(),
+        'scoring_prose_sha256': hashlib.sha256(bench._corpus_bytes(bench._paragraphs(scoring))).hexdigest(),
+        'scoring_prose_records': len(bench._paragraphs(scoring)),
+        'overlapping_scoring_records_excluded': 0,
+    })
+    monkeypatch.setattr(bench, 'HELDOUT_MANIFEST_DIGESTS', {
+        field: hashlib.sha256(bench._json(bench._corpus_manifest(documents))).hexdigest()
+        for field, documents in (('training_documents', train), ('scoring_documents', scoring))
+    })
+
+
+@pytest.mark.parametrize('field,path,value', [
+    ('wall_seconds', (), 'GARBAGE'),
+    ('wall_seconds', (), True),
+    ('wall_seconds', (), 1),
+    ('wall_seconds', (), 0.0),
+    ('wall_seconds', (), -1.0),
+    ('scoring_prose_records', (), -5),
+    ('scoring_prose_records', (), 2),
+    ('scoring_prose_records', (), True),
+    ('training_prose_sha256', (), 'GARBAGE'),
+    ('training_prose_sha256', (), '0' * 64),
+    ('scoring_prose_sha256', (), '0' * 64),
+    ('training_documents', (), {}),
+    ('training_documents', ('train.md', 'records'), 1.0),
+    ('training_documents', ('train.md', 'records'), -5),
+    ('training_documents', ('train.md', 'bytes'), 12),
+    ('scoring_documents', ('score.md', 'records'), 2),
+    ('scoring_documents', ('score.md', 'sha256'), '0' * 64),
+    ('overlapping_scoring_records_excluded', (), 1),
+])
+def test_audit_rejects_forged_corpus_metadata(monkeypatch, forbid_call, field, path, value):
+    train = {'train.md': ('synthetic training record',)}
+    scoring = {'score.md': ('synthetic scoring record',)}
+    _pin_mock_corpus(monkeypatch, train, scoring)
+    pin = {'freeze': FREEZE, 'controls_sha256': 'b' * 64, 'dev_sha256': 'c' * 64}
+    payload = bench._build_payload('held_out', FREEZE, 3, bench.HELDOUT_SEEDS, bench.SETTINGS,
+                                   1.0, [], {}, {}, b'{}\n', train, scoring, bench._paragraphs(scoring),
+                                   0, pin['controls_sha256'], pin['dev_sha256'])
+    metadata = {name: item for name, item in payload.items() if name not in ('rows', 'summary', 'journal_sha256')}
+    bench._validate_corpus_metadata(metadata)
+    if path:
+        doc, key = path
+        metadata[field][doc][key] = value
+    else:
+        metadata[field] = value
+    raw = b'{}\n' + bench._json({'run_metadata': metadata})
+    monkeypatch.setattr(bench, 'recover_freeze', lambda: pin)
+    monkeypatch.setattr(bench, '_read_journal_file', lambda: raw)
+    monkeypatch.setattr(bench, '_validate_baseline', forbid_call)
+    with pytest.raises(bench.JournalError, match=field):
+        bench.audit_journal()
+
+
 def test_mock_run_publishes_complete_lock_bound_journal(monkeypatch, tmp_path):
     root = tmp_path / 'held'
     paths = {'ROOT': root, 'LOCK': root / 'held_out_w47.lock',
@@ -435,6 +491,7 @@ def test_mock_run_publishes_complete_lock_bound_journal(monkeypatch, tmp_path):
     control_sha = hashlib.sha256(controls.read_bytes()).hexdigest()
     documents = {split: {f'docs/{split}-{i}.md': (f'{split} token{i} ' * 40 + '.',)
                          for i in range(2)} for split in ('train', 'dev', 'held_out')}
+    _pin_mock_corpus(monkeypatch, documents['train'], documents['held_out'])
 
     def read_prose(split, *, freeze=None):
         if split == 'held_out':
@@ -538,12 +595,24 @@ def test_mock_run_publishes_complete_lock_bound_journal(monkeypatch, tmp_path):
     bench.JOURNAL.write_bytes(b''.join(bench._json(row) for row in [*forged, metadata]))
     with pytest.raises(ValidationError, match='state byte counts'):
         bench.audit_journal()
-    for offset, message in ((0.0, 'invalid journal parameter'), (1, 'inconsistent parameter counts')):
+    for offset in (0.0, 1, 10**100):
         forged = deepcopy(journal)
         for field in ('params', 'backbone_params'):
             forged[0][field] += offset
         bench.JOURNAL.write_bytes(b''.join(bench._json(row) for row in [*forged, metadata]))
-        with pytest.raises(ValidationError, match=message):
+        with pytest.raises(bench.JournalError, match='invalid journal parameter counts'):
+            bench.audit_journal()
+    forged = deepcopy(journal)
+    for row in forged:
+        row.update(params=15213, backbone_params=2572)
+    bench.JOURNAL.write_bytes(b''.join(bench._json(row) for row in [*forged, metadata]))
+    with pytest.raises(bench.JournalError, match='invalid journal parameter counts'):
+        bench.audit_journal()
+    for nll in (1e300, bench.MAX_PROSE_NLL_NATS):
+        forged = deepcopy(journal)
+        forged[0]['prose']['nll_nats'] = nll
+        bench.JOURNAL.write_bytes(b''.join(bench._json(row) for row in [*forged, metadata]))
+        with pytest.raises(bench.JournalError, match='invalid journal prose totals'):
             bench.audit_journal()
     bench.JOURNAL.write_bytes(b''.join(bench._json(row) for row in [*journal[:-1], metadata]))
     with pytest.raises(ValidationError, match='missing or duplicating'):
@@ -554,6 +623,31 @@ def test_mock_run_publishes_complete_lock_bound_journal(monkeypatch, tmp_path):
 def test_malformed_journal_is_rejected(raw):
     with pytest.raises(bench.JournalError, match='journal'):
         bench.read_journal(raw)
+
+
+@pytest.mark.parametrize('reader,message', [
+    ('read_journal', 'valid finite JSON lines'),
+    ('recover_freeze', 'cannot read the execution lock'),
+    ('_read_artifact', 'invalid evidence artifact'),
+])
+def test_deep_json_raises_journal_error(monkeypatch, tmp_path, reader, message):
+    depth = 200_000
+    raw = b'{"nested":' + b'[' * depth + b'0' + b']' * depth + b'}\n'
+    lock = tmp_path / 'held' / 'held_out_w47.lock'
+    lock.parent.mkdir(mode=0o700)
+    lock.write_bytes(raw)
+    artifact = tmp_path / 'artifact.json'
+    artifact.write_bytes(raw)
+    monkeypatch.setattr(bench, 'ROOT', lock.parent)
+    monkeypatch.setattr(bench, 'LOCK', lock)
+
+    with pytest.raises(bench.JournalError, match=message):
+        if reader == 'read_journal':
+            bench.read_journal(raw)
+        elif reader == 'recover_freeze':
+            bench.recover_freeze()
+        else:
+            bench._read_artifact(str(artifact))
 
 
 def test_inplace_replaces_matching_admitted_key_and_retains_unrelated_keys():
