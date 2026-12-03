@@ -949,3 +949,145 @@ def test_resolve_pinned_lock_enotdir_ancestor_is_rejected_api_and_cli(tmp_path: 
     fresh = tmp_path / 'fresh' / 'canon' / canon.name
     monkeypatch.setattr(w32, 'DEFAULT_HELDOUT_LOCK', fresh)
     assert w32.resolve_pinned_lock(fresh) == fresh
+
+
+# ---------------------------------------------------------------------------
+# Re-audit 5 regressions (Note 6): 255-byte leaf temp name, full-prefix lstat scan, single immutable
+# Path conversion, identity container checks
+# ---------------------------------------------------------------------------
+
+
+def test_write_json_excl_publishes_valid_255_byte_basename(tmp_path: Path):
+    leaf = ('a' * 250) + '.json'
+    assert len(leaf) == 255
+    out = tmp_path / 'long' / leaf
+    published = w32.write_json_excl(out, {'ok': True})
+    assert published == out
+    assert json.loads(out.read_text(encoding = 'utf-8')) == {'ok': True}
+    assert [p.name for p in out.parent.iterdir()] == [leaf]  # temp removed
+    with pytest.raises(validation.ValidationError):
+        w32.write_json_excl(out, {'ok': False})
+    # The preflight accepts the valid 255-byte leaf (nonexistent) and then rejects it once present.
+    fresh = tmp_path / 'fresh' / leaf
+    w32._reject_unsafe_out_path(fresh)
+    with pytest.raises(validation.ValidationError, match = 'already exists'):
+        w32._reject_unsafe_out_path(out)
+
+
+def test_reject_unsafe_out_path_scans_every_prefix_after_enoent(tmp_path: Path, monkeypatch):
+    import errno
+
+    seen: list[str] = []
+    real = os.lstat
+    target = tmp_path / 'missing' / 'deeper' / 'o.json'
+
+    def fake(p, *a, **k):
+        seen.append(str(p))
+        if str(p) == str(target.parent):
+            raise OSError(errno.ELOOP, 'loop')  # non-ENOENT error below a missing directory
+        return real(p, *a, **k)
+
+    monkeypatch.setattr(os, 'lstat', fake)
+    with pytest.raises(validation.ValidationError, match = 'cannot be inspected'):
+        w32._reject_unsafe_out_path(target)
+    assert str(tmp_path / 'missing') in seen and str(target.parent) in seen
+    # No early stop: all prefixes through the leaf are inspected when everything is merely missing.
+    seen.clear()
+    monkeypatch.setattr(os, 'lstat', lambda p, *a, **k: (seen.append(str(p)), real(p, *a, **k))[1])
+    w32._reject_unsafe_out_path(target)
+    assert seen[-1] == str(target) and str(target.parent) in seen
+
+
+def test_overlong_or_empty_out_path_rejected_before_lock_api_and_cli(tmp_path: Path, monkeypatch, capsys):
+    mod = _load_script()
+    canon = _canon_patch(tmp_path, monkeypatch)
+    monkeypatch.setattr(mod, 'resolve_pinned_lock', w32.resolve_pinned_lock)
+    monkeypatch.setattr(mod, 'run_benchmark', w32.run_benchmark)
+    calls = _count_acquire(monkeypatch)
+    long_name = 'a' * 256
+    bad = [
+        tmp_path / 'missing' / long_name / 'o.json',  # overlong middle component under a missing parent
+        tmp_path / 'missing' / long_name,  # overlong leaf under a missing parent
+        tmp_path / long_name,  # overlong leaf under an existing parent
+        tmp_path / ('é' * 128),  # 256 bytes UTF-8, 128 characters
+        Path('/'),  # empty basename
+    ]
+    for out in bad:
+        with pytest.raises(validation.ValidationError):
+            w32.run_benchmark(mode = 'held_out', lock_path = canon, out_path = out, verbose = False)
+        with pytest.raises(validation.ValidationError):
+            w32.write_json_excl(out, {'ok': True})
+        assert mod.main(['held_out', str(out), '--lock', str(canon)]) == 2, out
+    assert capsys.readouterr().err.count('error:') == len(bad)
+    assert calls == []
+    assert not canon.exists() and not canon.parent.exists()
+    assert not (tmp_path / 'missing').exists()
+
+
+def test_stateful_path_subclass_out_path_is_rejected_and_cannot_redirect(tmp_path: Path, monkeypatch):
+    canon = _canon_patch(tmp_path, monkeypatch)
+    calls = _count_acquire(monkeypatch)
+    good = tmp_path / 'good.json'
+    evil = tmp_path / 'evil.json'
+
+    class StatefulPath(type(Path())):
+        n = 0
+
+        def __fspath__(self):
+            StatefulPath.n += 1
+            return str(good if StatefulPath.n == 1 else evil)
+
+    sp = StatefulPath(good)
+    for fn in (
+        lambda: w32.run_benchmark(mode = 'held_out', lock_path = canon, out_path = sp, verbose = False),
+        lambda: w32.write_json_excl(sp, {'ok': True}),
+        lambda: w32._reject_unsafe_out_path(sp),
+        lambda: w32._reject_out_path_lock_collision(sp, canon),
+    ):
+        with pytest.raises(validation.ValidationError, match = 'exact str or plain Path'):
+            fn()
+
+    class StrSub(str):
+        pass
+
+    with pytest.raises(validation.ValidationError, match = 'exact str or plain Path'):
+        w32.write_json_excl(StrSub(str(good)), {'ok': True})  # type: ignore[arg-type]
+    assert calls == [] and not good.exists() and not evil.exists()
+    assert not canon.exists() and not canon.parent.exists()
+    # The validated value is a fresh plain Path, equal to the input for exact types.
+    plain = w32._plain_out_path(str(good))
+    assert type(plain) is type(Path()) and plain == good
+
+
+def test_container_subclass_with_metaclass_eq_is_rejected_before_any_lock(tmp_path: Path, monkeypatch):
+    canon = tmp_path / 'canon' / w32.DEFAULT_HELDOUT_LOCK.name
+    monkeypatch.setattr(w32, 'DEFAULT_HELDOUT_LOCK', canon)
+    calls = _count_acquire(monkeypatch)
+
+    class LyingMeta(type):
+        def __eq__(cls, other):
+            return True
+
+        def __hash__(cls):
+            return id(cls)
+
+    class LyingTuple(tuple, metaclass = LyingMeta):
+        pass
+
+    class LyingList(list, metaclass = LyingMeta):
+        pass
+
+    seeds = LyingTuple(w32.HELDOUT_SEEDS)
+    pairs = tuple(w32.FOCUSED_CELL_PAIRS)
+    for kwargs in (
+        {'seeds': seeds},
+        {'seeds': LyingList(w32.HELDOUT_SEEDS)},
+        {'cell_pairs': LyingTuple(pairs)},
+        {'cell_pairs': LyingList(pairs)},
+        {'cell_pairs': [LyingTuple(p) for p in pairs]},
+        {'cell_pairs': [LyingList(p) for p in pairs]},
+    ):
+        with pytest.raises(validation.ValidationError):
+            w32.run_benchmark(mode = 'held_out', lock_path = canon, verbose = False, **kwargs)
+    assert calls == []
+    assert not canon.exists() and not canon.parent.exists()

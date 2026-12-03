@@ -281,3 +281,23 @@ LF SHA-256 (CRLF stripped, `tr -d '\r' < FILE | sha256sum`):
 | `src/tmt/runtime/w32_early_kv_bpb_scaling.py` (after) | `8188d40cf40ca1a6dde34c0786049a894a0b92c5984d748fb297b5d45072103f` |
 | `scripts/run_w32_early_kv_bpb_scaling.py` (unchanged) | `991cc8dcda88f5591994c5661f5c89687eceac67a2a09bfc9f350469b7c0ed03` |
 | `test/runtime/test_w32_early_kv_bpb_scaling.py` (after) | `7e90447b913214010763570dea57825b2e6651ddb3f855332aa9e40ddd3d2936` |
+
+## Post-Audit Remediation Note 6 (`VPS-REAUDIT5-CODEX-W32-D51-D52-EARLY-KV-BPB`, `eb96cb1e`)
+
+Closes `1 Medium / 1 Low` findings **without re-running any held-out experiment** (`0` held-out reruns; `docs/w32-d51-d52-early-kv-bpb-scaling-prereg.md` is `0B` diff vs `fdbeb56d`; `0` changes to model/training/optimizer/eval/stats code; this commit changes no `scripts/` file; the `114` original table rows and Notes 1-5 are untouched).
+
+- **M1:** `write_json_excl` now uses a short fixed-length sibling temp name (`.w32tmp.<pid>.<time_ns>.<token_hex(4)>.tmp`) independent of `out_path.name`, so a valid 255-byte output basename publishes without `ENAMETOOLONG`. `_reject_unsafe_out_path` no longer stops at the first `ENOENT`: it `os.lstat`s EVERY raw prefix through the final leaf, so any non-`ENOENT` error under a missing directory is rejected pre-lock; `_plain_out_path` also rejects any component over 255 bytes and an empty basename without touching disk. `out_path` is copied ONCE into a fresh plain `Path` (exact `str` or exact plain `Path` only; subclasses rejected) before lock validation, and that value is passed to `write_json_excl`, so a stateful `Path` subclass cannot redirect output after the lock is acquired.
+- **L1:** every container check now uses identity (`type(x) is tuple or type(x) is list`) instead of `type(x) in (tuple, list)`, so container subclasses whose metaclass customizes `__eq__` are rejected (`seeds`, `cell_pairs`, inner pairs).
+- **Tests:** +5 regression tests (valid 255-byte basename publishes cleanly with full prefix `lstat` coverage; non-`ENOENT` error below a missing directory is still caught; overlong/empty component or leaf rejected pre-lock via API and CLI exit `2`; stateful `Path`/`str` subclass rejected; metaclass-`__eq__` container subclasses rejected).
+
+`test/runtime/test_w32_early_kv_bpb_scaling.py`: `65 passed` on Host R WSL1 `Ubuntu`. Full suite: `798 passed`, `1 failed` (`test/model/test_model.py::test_optimizer_traces_once`, `20 <= 2` optimizer-trace count; unrelated: it does not import any W32 module and fails when run alone in the current `mlx_cpu 0.32.5` venv).
+
+LF SHA-256 (CRLF stripped, `tr -d '\r' < FILE | sha256sum`):
+
+| File | SHA-256 |
+| --- | --- |
+| parent doc (`eb96cb1e`) | `660cbf3031e11a49b5320ce3f0fa75aa9cc6b2f442acdc543a8896ddc0ab3efa` |
+| this doc before this note (literal prefix, incl. blank separator line) | `be17840f2b81f2e5ab8e6649325148614740cb7cada5e091c8d249b90057a1dc` |
+| `src/tmt/runtime/w32_early_kv_bpb_scaling.py` (after) | `2c1e4193bdf25becc07003b044ec3d1153e108dc379ccd2772885bccf1e6b950` |
+| `scripts/run_w32_early_kv_bpb_scaling.py` (unchanged) | `991cc8dcda88f5591994c5661f5c89687eceac67a2a09bfc9f350469b7c0ed03` |
+| `test/runtime/test_w32_early_kv_bpb_scaling.py` (after) | `7c4531b39cb59a4e2be90fb72c8e920e5e706bd4d9c79b0773ae81aaa59434c2` |

@@ -41,6 +41,7 @@ import json
 import math
 import multiprocessing
 import os
+import secrets
 import stat
 import time
 from concurrent.futures import ProcessPoolExecutor
@@ -189,7 +190,7 @@ def verify_seed_split(seeds: Sequence[int], mode: Literal['dev', 'held_out']) ->
     # could differ between calls), then ONE immutable snapshot that every later check and the
     # returned value use.
     validation.require(
-        type(seeds) in (tuple, list),
+        (type(seeds) is tuple or type(seeds) is list),
         f'seeds must be an exact tuple/list of exact ints, got {type(seeds).__name__}',
     )
     checked = tuple(seeds)
@@ -317,31 +318,64 @@ def resolve_pinned_lock(lock: Path | str) -> Path:
     return canonical
 
 
+_PLAIN_PATH_TYPE = type(Path())
+_MAX_NAME_BYTES = 255
+
+
+def _plain_out_path(out_path: Any) -> Path:
+    """Copy `out_path` ONCE into a fresh plain `Path` (exact `str` / exact plain `Path` only).
+
+    A `str`/`Path` subclass (e.g. a stateful `Path` whose `__fspath__`/`parts` change between calls) is
+    rejected, so the validated value cannot be redirected after the lock is acquired. Also rejects an
+    empty basename or any component longer than 255 bytes cleanly (no filesystem access).
+    """
+
+    if not (type(out_path) is str or type(out_path) is _PLAIN_PATH_TYPE):
+        raise validation.ValidationError(
+            f'held_out out_path must be an exact str or plain Path, got {type(out_path).__name__}'
+        )
+    try:
+        plain = Path(os.fspath(out_path))
+        parts = plain.parts
+        for part in parts:
+            if len(os.fsencode(part)) > _MAX_NAME_BYTES:
+                raise validation.ValidationError(
+                    f'held_out out_path component exceeds {_MAX_NAME_BYTES} bytes (ENAMETOOLONG): {part[:32]!r}...'
+                )
+        if plain.name == '' or plain.name in ('.', '..'):
+            raise validation.ValidationError(f'held_out out_path {plain} has no valid file basename')
+    except (TypeError, ValueError, UnicodeError) as exc:
+        raise validation.ValidationError(f'held_out out_path {out_path!r} is not a valid path') from exc
+    return plain
+
+
 def _reject_unsafe_out_path(out_path: Path | str) -> None:
     """Preflight `out_path` BEFORE any lock exists; touches nothing on disk (only `os.lstat`).
 
     Rejects any `..` part, any symlink prefix component, any non-`ENOENT` `OSError` (`ENOTDIR`,
-    `ELOOP`, ...) and ANY existing directory entry at `out_path` itself (including a dangling symlink),
-    so the single held-out attempt cannot be consumed by a doomed publication.
+    `ELOOP`, `ENAMETOOLONG`, ...) on EVERY raw prefix through the final leaf (a missing prefix does
+    not stop the scan), and ANY existing directory entry at `out_path` itself (including a dangling
+    symlink), so the single held-out attempt cannot be consumed by a doomed publication.
     """
 
-    try:
-        out = Path(out_path)
-        parts = out.parts
-    except (TypeError, ValueError) as exc:
-        raise validation.ValidationError(f'held_out out_path {out_path!r} is not a valid path') from exc
-    validation.require('..' not in parts, f"held_out out_path must not contain '..' parts, got {out}")
+    out = _plain_out_path(out_path)
+    validation.require('..' not in out.parts, f"held_out out_path must not contain '..' parts, got {out}")
     abs_out = Path(os.path.abspath(out))
-    _reject_symlink_components(abs_out, 'held_out out_path')
-    try:
-        os.lstat(str(abs_out))
-    except FileNotFoundError:
-        return
-    except (OSError, ValueError) as exc:
-        raise validation.ValidationError(
-            f'held_out out_path {out} cannot be inspected ({type(exc).__name__}: {exc})'
-        ) from exc
-    raise validation.ValidationError(f'refusing to run held_out: output path already exists at {out}')
+    exists = False
+    for prefix in (*reversed(abs_out.parents), abs_out):
+        try:
+            st = os.lstat(str(prefix))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError) as exc:
+            raise validation.ValidationError(
+                f'held_out out_path {out} cannot be inspected at {prefix} ({type(exc).__name__}: {exc})'
+            ) from exc
+        if stat.S_ISLNK(st.st_mode) or os.path.islink(str(prefix)):
+            raise validation.ValidationError(f'held_out out_path {out} has symlink component {prefix}')
+        exists = prefix == abs_out
+    if exists:
+        raise validation.ValidationError(f'refusing to run held_out: output path already exists at {out}')
 
 
 def _reject_out_path_lock_collision(out_path: Path | str, canonical_lock: Path) -> None:
@@ -352,8 +386,8 @@ def _reject_out_path_lock_collision(out_path: Path | str, canonical_lock: Path) 
     Touches nothing on disk.
     """
 
+    out = _plain_out_path(out_path)
     try:
-        out = Path(out_path)
         out_forms = {Path(os.path.abspath(out)), Path(os.path.realpath(out))}
         lock_forms = {Path(os.path.abspath(canonical_lock)), Path(os.path.realpath(canonical_lock))}
     except (OSError, ValueError, RuntimeError) as exc:
@@ -377,11 +411,13 @@ def write_json_excl(out_path: Path, payload: dict[str, Any]) -> Path:
     temp file is always removed.
     """
 
-    out_path = Path(out_path)
+    out_path = _plain_out_path(out_path)
     out_path.parent.mkdir(parents = True, exist_ok = True)
     if out_path.exists():
         raise validation.ValidationError(f'refusing to overwrite existing output file at {out_path}')
-    tmp_path = out_path.with_name(f'.{out_path.name}.{os.getpid()}.{time.time_ns()}.tmp')
+    # Short fixed-length sibling temp name, independent of `out_path.name` (a valid 255-byte leaf must
+    # not hit ENAMETOOLONG on the temp file).
+    tmp_path = out_path.with_name(f'.w32tmp.{os.getpid()}.{time.time_ns()}.{secrets.token_hex(4)}.tmp')
     try:
         fd = os.open(str(tmp_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
         with os.fdopen(fd, 'w', encoding = 'utf-8') as handle:
@@ -1473,7 +1509,7 @@ def run_benchmark(
         # container is materialized into an immutable snapshot ONCE; all later validation and the
         # job construction use only the snapshots (a list/tuple subclass cannot change after passing).
         validation.require(
-            type(seeds) in (tuple, list),
+            (type(seeds) is tuple or type(seeds) is list),
             f'held_out requires seeds as an exact tuple/list of exact ints, got {type(seeds).__name__}',
         )
         seeds = tuple(seeds)
@@ -1482,14 +1518,14 @@ def run_benchmark(
             'held_out requires exact int seeds (no float/str/bool)',
         )
         validation.require(
-            type(cell_pairs) in (tuple, list),
+            (type(cell_pairs) is tuple or type(cell_pairs) is list),
             f'held_out requires cell_pairs as an exact tuple/list, got {type(cell_pairs).__name__}',
         )
         # Materialize the immutable snapshot FIRST (exact container types only), THEN validate
         # pair length and exact element types on the snapshot, never on mutable caller containers.
         outer_pairs = tuple(cell_pairs)
         validation.require(
-            all(type(p) in (tuple, list) for p in outer_pairs),
+            all((type(p) is tuple or type(p) is list) for p in outer_pairs),
             'held_out requires cell_pairs of exact tuple/list pairs',
         )
         cell_pairs_snap = tuple(tuple(p) for p in outer_pairs)
@@ -1528,6 +1564,8 @@ def run_benchmark(
         )
 
     if mode == 'held_out' and out_path is not None:
+        # Convert ONCE to a fresh plain Path; every later step (and the publication) uses this value.
+        out_path = _plain_out_path(out_path)
         # Before any lock exists: out_path may not equal, sit under, or contain the lock, and must
         # pass the lexists/`..`/symlink-prefix/ENOTDIR preflight.
         _reject_out_path_lock_collision(out_path, canonical_lock)
@@ -1569,7 +1607,7 @@ def run_benchmark(
     }
     if out_path is not None:
         if mode == 'held_out':
-            write_json_excl(Path(out_path), payload)
+            write_json_excl(out_path, payload)
         else:
             p = Path(out_path)
             p.parent.mkdir(parents = True, exist_ok = True)
