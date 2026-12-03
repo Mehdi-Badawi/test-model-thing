@@ -109,3 +109,11 @@ The following SHA-256 digests use LF bytes.
 | `src/tmt/model/w43_gdn_kv_prose.py` | `9175b48472df7181f683b2952f816a92912697542837302761d59074e99efb36` |
 | `src/tmt/runtime/w43_gdn_kv_prose.py` | `6676d27a3d7d126a6d245f79511d33fee96e365d16a996424566ca5e6aaf9aa8` |
 | `test/runtime/test_w43_gdn_kv_prose.py` | `3d3c479184bcc9e629d8565a9d36bebb989569a6c42b70576ab54909409f0d3d` |
+
+## Note 1 — Post-audit remediation
+
+Wave 43 used unequal auxiliary supervision across arms. `pure_gdn` received neither address nor salience auxiliary loss. `tmt0_swa` and `tmt0_global_attn` received address auxiliary loss only. `gdn_salience_kv`, `tmt0_swa_salience_kv`, and `tmt0_linear_attn_salience_kv` received both address and salience auxiliary losses. Wave 44 provides the direct matched-supervision versus end-to-end ablation.
+
+The `test_artifact_root_security[safe]` fixture now calls `root.chmod(0o755)` immediately after creating the existing directory. Under `umask 0077`, creation starts at `0o700`, and the explicit mode change sets the fixture to `0o755`.
+
+The updated LF-normalized SHA-256 of `test/runtime/test_w43_gdn_kv_prose.py` is `0d0d59153f592ceaab093a208eaeb94de669641dc39d46b14fa69ef7ac6b94d5`. The preregistration, model, runtime, and script files each have a 0-byte diff against freeze `c919d45c`. Post-fix verification of the full suite, with 1,926 passing tests expected, is deferred to the Linux VPS re-audit.

@@ -422,6 +422,7 @@ def test_artifact_root_security(case, tmp_path, monkeypatch):
         root.symlink_to(tmp_path, target_is_directory=True)
     elif case != 'missing':
         root.mkdir(mode=0o755)
+        root.chmod(0o755)
         if case == 'write':
             root.chmod(0o775)
         if case == 'foreign':
