@@ -483,3 +483,26 @@ To check whether the weak dense/stride baselines are an artefact of the bank-arm
 | `tmt0_multiscalex3+swa+stride_kv` | 53.5% | 42.9% | 37.1% | 38.7% | 50.0 / 57.8 / 55.5% | 41.1% | 30.0% | 0.449 |
 
 The numbers are close to the held-out dense/stride results at `lr 8e-3` (`48.6%` / `46.0%` at `K = 4`). **This comparison confounds two factors:** both the learning rate (`5e-3` here vs `8e-3` held-out) **and** the seed cohort (dev `(11, 22, 33)` vs held-out `(27901..27945)`) differ, so it does not isolate the learning-rate effect; isolating it would require a same-cohort comparison (the same seeds at both learning rates), which was not run. Read it only as weak, post-hoc evidence that the baselines stay at the `~50%` level that Wave 29 also measured for dense SWA (`@16 = 53.1%`) at both settings. A longer budget for the baselines was not tried.
+
+
+## Post-Audit Remediation Note (`VPS-AUDIT-CODEX-W30-D52-SALIENCE-KV-OVERLOAD`: 0 Critical / 0 High / 2 Medium / 2 Low)
+
+Closed on top of report commit `21b7939` (freeze `844e2af`); remediation code commit `0e2dfa5`. No primary held-out recall, intrusion, BPB, `t`, `p_raw`, `p_holm`, `Sig` or `W/L/T` number was changed, and `src/tmt/model/salience_kv_v2.py`, `src/tmt/runtime/i48_benchmark.py` and the preregistration are byte-identical to `844e2af`.
+
+- **M1.** `score_cell` returns `acc_given_hit` / `acc_given_miss` = `None` (not `0.0`) when the conditioning set is empty; `summarize` averages them only over seeds with `n > 0` and records `n_total` / `n_seeds_defined`; `scripts/w30_report.py` prints `n/a (0 misses)` or `<acc>% (<correct>/<n> misses)`. The overwrite `K = 4`, `@48` miss-conditional figure `20.0%` is replaced by `1/1 (100%, only 1 miss in 640 probes)`; the bank-diagnostics table gains an `≈ misses` column. Model/eval math is unchanged.
+- **M2.** The rank-local `Holm-Adjusted CI` column is removed from `holm_table` and from every Holm table here; each table carries a note that `95% Paired CI` is unadjusted and multiplicity is controlled by the monotone step-down `p_holm` (e.g. `salience_kv` vs stride `[+1.34, +85.85]` with `p_holm = 0.05618`).
+- **L1.** `cap_workers` validates every `--workers` / `--workers=<val>` occurrence (range `[1, 4]`, integer, present).
+- **L2.** The dev sensitivity addendum states that both learning rate and seed cohort differ.
+- **Tests.** Full Host R WSL1 `Ubuntu` suite after the change: `332 passed, 0 failed, 0 skipped` (`pytest -q -p no:cacheprovider`, `87.47 s` in-pytest, `105.6 s` wall).
+
+LF SHA-256 of git blobs at `0e2dfa5` (`git cat-file blob 0e2dfa5:<path> | sha256sum`; this document's own digest cannot be embedded, so the value below is the blob **before** this note was appended):
+
+| Path | SHA-256 |
+| --- | --- |
+| `src/tmt/runtime/w30_kv_overload_benchmark.py` | `9cb1ec14ac253dc1c44c70570c7cc58299d8c2e32bfcf3fd89610feb9e4d6068` |
+| `test/runtime/test_w30_kv_overload.py` | `c266422de6b75a9cdf6c58a9ed226b3c8298f9e396eb8dd2f275292030528bd9` |
+| `scripts/w30_kv_overload_run.py` | `e030b7dc8450deb74700bc91d7e4290297f7395ba4661d449eaf9978e9fe550a` |
+| `scripts/w30_report.py` | `691f744c81e380ee23b6e666c8cb3e71c32ddf0609ed139ab5f22dbf0dc9dbcf` |
+| `docs/w30-d52-salience-kv-overload-multibind.md` (pre-note) | `18dad0a866732d2e4497edfb367ef8e4577369817f35e4fb8c72c329dd8ef32a` |
+| `src/tmt/model/salience_kv_v2.py` (unchanged) | `12650f619d12d9752246622cda7649d6c77a0e33206516bf1727a5a087a30f6c` |
+| `docs/w30-d52-salience-kv-overload-multibind-prereg.md` (unchanged) | `67f1ba6cb399b61cc6c784a058e179ba0bf1d2c26f6b12df3cc7cede25a385fe` |
