@@ -156,3 +156,37 @@ Frozen blobs and the untracked run artifacts have these LF SHA-256 digests.
 | `/var/tmp/tmt-w40-i15-ppr-ood-gate-preservation/held_out_w40.lock` | `fad468b452f46e586cd6be36719c21521e4d45a844d1ce78dc7ec0d7b7684528` |
 | `/var/tmp/tmt-w40-i15-ppr-ood-gate-preservation/held_out.rows.jsonl` | `dd080b192e7177e465c62aea15620a3bb92c75625bcd26f998acb14246b7f858` |
 | `/var/tmp/tmt-w40-i15-ppr-ood-gate-preservation/held_out.json` | `8b126a9039a470a0a4d421619dabe289b43de2a2de1c01f5539a76a0c4e27de7` |
+
+## Post-Audit Remediation Note 1
+
+This note answers `VPS-AUDIT-CODEX-W40-I15-PPR-OOD-GATE` (0 Critical / 1 High / 4 Medium / 3 Low). Lines 1 to 158 above are unchanged. The held-out benchmark was not rerun, and the frozen model and training objective in `src/tmt/runtime/w40_ppr_task.py` are untouched, so the held-out artifact for seeds 8913001 to 8913078 still matches the code. Where this note conflicts with the text above, this note governs.
+
+### H1. Protocol deviation: the training objective was not the preregistered four-choice cross-entropy
+
+`docs/w40-i15-ppr-ood-gate-preservation-prereg.md` (line 70 in this checkout, cited by the audit as line 68) specifies the KG term as a four-choice cross-entropy on the final query byte. The frozen code does not do that. At `src/tmt/runtime/w40_ppr_task.py:242`, `train` computes `nn.losses.cross_entropy` over the full 257-token vocabulary against the KG answer byte and discards the candidate labels that `probe_arrays` returns. Evaluation does restrict the logits to the four candidates. Training and evaluation therefore use different output spaces.
+
+All four arms trained with the same 257-way KG cross-entropy plus calibration prose cross-entropy, so the deviation is symmetric across arms. The held-out recall, BPB, and openness numbers report that symmetric objective. They are not results of the preregistered four-choice objective, and the preregistration was not met on this point. The deviation was found by the audit after the held-out run, not before it.
+
+### M2. The OOD prose pool was seen during development
+
+The eight OOD prose sentences were excluded from gradient updates. They were not unseen, though. Dev evaluation scored the same eight sentences, and `prereg:60` set the entropy-gate constants from dev-seed statistics of KG queries against OOD prose tokens. The held-out result therefore generalizes across fresh model seeds (8913001 to 8913078). It does not show generalization to an unseen prose corpus. The OOD BPB and OOD openness figures are in-pool measurements.
+
+### M3. Retraction of the Holm claim on line 31
+
+The sentence "That separation is Holm-significant in the secondary family" on line 31 is retracted. The 12 secondary Holm tests compare arms within KG openness and within OOD openness, separately. The separation inside one arm between KG openness (0.710) and OOD openness (0.00962) was registered as descriptive only and was never Holm-tested. The separation is large, but no test supports a significance claim for it.
+
+### L8. Attribution caveat for comparisons with `gdn_base`
+
+`gdn_base` and the PPR arms also differ in residual MLP width (`WIDTHS = (128, 100, 100, 100)` at `src/tmt/model/w40_ppr_gate.py`, set to match parameter counts), and all arms are trained end to end. A ΔBPB against `gdn_base` therefore measures the overall arm difference. It does not isolate the effect of reinjection alone.
+
+### Code and test changes in this remediation
+
+- **M4.** `w40_ppr_publication.py` now enforces the 4,095-byte limit on the raw input string before `Path()` collapses repeated separators, so a 4,159-byte repeated-slash path is rejected. All UTF-16 surrogates (`U+D800` to `U+DFFF`) are rejected through strict UTF-8 encoding before `os.fsencode`, in output preflight and in `resolve_pinned_lock`. The CLI exits 2 with no traceback.
+- **M5.** Output preflight now always checks the requested destination, even when its basename starts with `.w40tmp.`. Only the synthetic sibling temp probe is exempt from the existence check. An existing `.w40tmp.existing` file is rejected before the lock is acquired.
+- **L6.** Journal validation rejects any `gdn_base` row with nonzero KG or OOD gate openness.
+- **L7.** `scripts/run_w40_report.py` formats `"inf"` and `"-inf"` t-statistics without raising.
+- Regression tests for each item are in `test/runtime/test_w40_ppr_ood.py`. The synthetic journal fixture now gives `gdn_base` zero openness.
+
+### Verification scope
+
+Only the targeted file `test/runtime/test_w40_ppr_ood.py` was run, in Host R WSL1 (`Ubuntu`, `/root/tmt-venv-cpu`, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH=$PWD/src`), to keep Host R CPU light: 34 passed. Full-suite verification (1,486+ tests) is deferred to the Linux VPS in the cross-family re-audit.

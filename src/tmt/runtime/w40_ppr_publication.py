@@ -23,9 +23,17 @@ _TMP_HEX_CHARS = 16
 
 def _byte_len(text, what):
     try:
+        text.encode('utf-8', errors='strict')
         return len(os.fsencode(text))
     except UnicodeError as exc:
         raise ValidationError(f'{what} is not encodable as a filesystem path') from exc
+
+
+def _check_raw_text(text, what):
+    """Budget the raw string before Path() can collapse repeated separators."""
+    total = _byte_len(text, what)
+    if total > _PATH_MAX:
+        raise ValidationError(f'{what} is {total} bytes, over PATH_MAX usable {_PATH_MAX}')
 
 
 def _sibling_name():
@@ -112,6 +120,7 @@ def _plain_out_path(out_path):
         plain = out_path
     elif type(out_path) is str:
         try:
+            _check_raw_text(out_path, 'held_out out_path')
             plain = Path(os.fspath(out_path))
         except (TypeError, ValueError, UnicodeError) as exc:
             raise ValidationError('held_out out_path is not a valid path') from exc
@@ -145,17 +154,13 @@ def validated_out_path(value, *, reserved=(), allow=()):
         forms = [Path(text) for _, text in _forms(plain)]
     except (OSError, ValueError, RuntimeError, UnicodeError) as exc:
         raise ValidationError('held_out out_path cannot be resolved') from exc
-    probes = []
     for form in forms:
-        probes.extend((form, _sibling_probe(form)))
-    for probe in probes:
-        kind = 'held_out out_path sibling temp' if probe.name.startswith(_TMP_PREFIX) else 'held_out out_path'
-        _lstat_scan(probe, kind)
-        info = _stat_walk(probe, kind)
-        if probe.name.startswith(_TMP_PREFIX):
-            continue
-        if info is not None:
+        _lstat_scan(form, 'held_out out_path')
+        if _stat_walk(form, 'held_out out_path') is not None:
             raise ValidationError('output already exists')
+        sibling = _sibling_probe(form)
+        _lstat_scan(sibling, 'held_out out_path sibling temp')
+        _stat_walk(sibling, 'held_out out_path sibling temp')
     blocked = tuple(item for item in (LOCK, JOURNAL, DEV, *reserved) if item not in allow)
     try:
         real_forms = forms + [Path(os.path.realpath(os.fspath(form))) for form in forms]
@@ -177,6 +182,7 @@ def resolve_pinned_lock(value):
         raise ValidationError('path must be a plain string or Path')
     try:
         raw = os.fspath(value)
+        _check_raw_text(raw, 'held-out lock path')
         _check_path_limits(Path(raw), 'held-out lock path')
         _require_absolute(raw)
     except (TypeError, ValueError, UnicodeError) as exc:

@@ -271,14 +271,19 @@ def synthetic_journal():
                 'loss': 1.0,
                 'cells': deepcopy(cells),
                 'ood': {'nll': OOD_BYTES * math.log(2), 'bytes': OOD_BYTES, 'bpb': 1.0},
-                'gate': {'kg_micro': 192 * GATE_MICRO // 2, 'kg_n': 192, 'ood_micro': OOD_BYTES * GATE_MICRO // 5, 'ood_n': OOD_BYTES},
+                'gate': {
+                    'kg_micro': 0 if arm == ARMS[0] else 192 * GATE_MICRO // 2,
+                    'kg_n': 192,
+                    'ood_micro': 0 if arm == ARMS[0] else OOD_BYTES * GATE_MICRO // 5,
+                    'ood_n': OOD_BYTES,
+                },
             })
     return [header, *rows]
 
 
 def test_metrics_use_counts_when_cached_rates_are_wrong(synthetic_journal):
     _, rows = validate_journal(synthetic_journal)
-    row = deepcopy(rows[0])
+    row = deepcopy(rows[1])
     row['cells'][0]['accuracy'] = 0.0
     row['ood']['bpb'] = 50.0
     row['gate']['cached_mean'] = 0.0
@@ -319,3 +324,92 @@ def test_journal_schema_counts_and_ratios(synthetic_journal, defect):
 def test_dev_control_helper_rejects_a_heldout_seed():
     with pytest.raises(ValidationError):
         benchmark_controls(HELDOUT_SEEDS[0], None)
+
+
+# Post-audit remediation regressions
+
+SURROGATES = ('\ud800', '\udc80', '\udcff', '\udfff')
+
+
+def _repeated_slash_path(base, total):
+    head, tail = str(base), 'out.json'
+    raw = head + '/' * (total - len(head) - len(tail)) + tail
+    assert len(os.fsencode(raw)) == total and Path(raw) == base / tail
+    return raw
+
+
+def test_raw_repeated_slash_path_is_budgeted_before_normalisation(paths):
+    raw = _repeated_slash_path(paths, 4159)
+    with pytest.raises(ValidationError, match='PATH_MAX'):
+        publication.validated_out_path(raw)
+    with pytest.raises(ValidationError, match='PATH_MAX'):
+        publication.resolve_pinned_lock(raw)
+
+
+@pytest.mark.parametrize('bad', SURROGATES, ids=('d800', 'dc80', 'dcff', 'dfff'))
+def test_every_surrogate_is_rejected_in_preflight_lock_and_cli(paths, cli_main, capsys, bad):
+    for item in (f'{paths}/{bad}', f'{paths}/a{bad}b/out.json', Path(f'{paths}/{bad}')):
+        with pytest.raises(ValidationError):
+            publication.validated_out_path(item)
+        with pytest.raises(ValidationError):
+            publication.resolve_pinned_lock(item if item != Path(f'{paths}/{bad}') else str(item))
+    with pytest.raises(SystemExit) as exc:
+        cli_main(['--mode', 'held_out', '--freeze', '0' * 40, '--pinned-lock', str(publication.LOCK), '--out', f'{paths}/{bad}'])
+    assert exc.value.code == 2
+    with pytest.raises(SystemExit) as exc:
+        cli_main(['--mode', 'held_out', '--freeze', '0' * 40, '--pinned-lock', f'{paths}/{bad}', '--out', str(paths / 'out.json')])
+    assert exc.value.code == 2
+    assert 'Traceback' not in capsys.readouterr().err
+    assert not paths.exists()
+
+
+def test_cli_rejects_overlong_raw_paths_without_traceback(paths, cli_main, capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli_main(['--mode', 'held_out', '--freeze', '0' * 40, '--pinned-lock', str(publication.LOCK), '--out', _repeated_slash_path(paths, 4159)])
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert 'PATH_MAX' in err and 'Traceback' not in err
+
+
+def test_existing_tmp_named_destination_is_rejected_before_lock(paths, cli_main, capsys):
+    paths.mkdir()
+    existing = paths / '.w40tmp.existing'
+    existing.write_bytes(b'keep')
+    with pytest.raises(ValidationError, match='already exists'):
+        publication.validated_out_path(existing)
+    with pytest.raises(SystemExit) as exc:
+        cli_main(['--mode', 'held_out', '--freeze', '0' * 40, '--pinned-lock', str(publication.LOCK), '--out', str(existing)])
+    assert exc.value.code == 2
+    assert 'already exists' in capsys.readouterr().err
+    assert not publication.LOCK.exists()
+    assert existing.read_bytes() == b'keep'
+    assert publication.validated_out_path(paths / '.w40tmp.fresh') == paths / '.w40tmp.fresh'
+
+
+@pytest.mark.parametrize('field', ('kg_micro', 'ood_micro'))
+def test_journal_rejects_nonzero_gdn_base_openness(synthetic_journal, field):
+    base = synthetic_journal[1]
+    assert base['arm'] == ARMS[0]
+    base['gate'][field] = 1
+    with pytest.raises(ValidationError, match='gdn_base'):
+        validate_journal(synthetic_journal)
+
+
+def test_report_formats_infinite_t_statistic(synthetic_journal, tmp_path, capsys):
+    import json
+    _, rows = validate_journal(synthetic_journal)
+    for row in rows:
+        if row['arm'] == ARMS[1]:
+            row['ood']['nll'] += 100.0
+    result = analysis(rows, HELDOUT_SEEDS)
+    stats = [item['t_stat'] for item in result['contrasts']]
+    assert 'inf' in stats or '-inf' in stats
+    artifact = tmp_path / 'artifact.json'
+    artifact.write_text(json.dumps({'rows': rows, 'analysis': result}), encoding='utf-8')
+    script = Path(__file__).resolve().parents[2] / 'scripts/run_w40_report.py'
+    spec = importlib.util.spec_from_file_location('w40_report_test', script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.main([str(artifact)])
+    out = capsys.readouterr().out
+    assert re.search(r't=-?inf ', out)

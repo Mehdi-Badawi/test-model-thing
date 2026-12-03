@@ -7,6 +7,14 @@ from tmt.model.w40_ppr_gate import ARMS
 from tmt.runtime.w40_ppr_benchmark import GATE_METRICS, PRIMARY, metrics
 
 
+def _fixed(value):
+    """Format finite numbers to six places and pass 'inf' or '-inf' strings through."""
+    try:
+        return f'{float(value):.6f}'
+    except (TypeError, ValueError):
+        return str(value)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('artifact', type=argparse.FileType('r', encoding='utf-8'))
@@ -26,7 +34,7 @@ def main(argv=None):
         for item in payload['analysis'][key]:
             print(
                 f"{item['metric']} {item['arm']} - {item['baseline']} diff={item['mean_diff']:.6f} "
-                f"t={item['t_stat']:.6f} ci=[{item['ci95_low']:.6f},{item['ci95_high']:.6f}] "
+                f"t={_fixed(item['t_stat'])} ci=[{item['ci95_low']:.6f},{item['ci95_high']:.6f}] "
                 f"p={item['p_raw']:.6g} p_holm={item['p_holm']:.6g}"
             )
     if 'controls' in payload:

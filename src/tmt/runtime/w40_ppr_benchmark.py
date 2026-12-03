@@ -155,6 +155,8 @@ def validate_journal(records):
                 raise ValidationError('invalid journal gate count')
             if type(gate[micro_key]) is not int or not 0 <= gate[micro_key] <= expected_n * GATE_MICRO:
                 raise ValidationError('invalid journal gate numerator')
+            if arm == ARMS[0] and gate[micro_key] != 0:
+                raise ValidationError('gdn_base has no reader; its journal gate openness must be 0')
     return header, [by_key[seed, arm] for seed in HELDOUT_SEEDS for arm in ARMS]
 
 
