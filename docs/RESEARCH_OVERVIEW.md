@@ -2,11 +2,19 @@
 
 This is the contributor guide to the `mehdi/research-showcase` branch. It is written for Jack (`jrz97619761`) and everyone in the TMT community who wants to check these results, reproduce them, reuse a piece of the code, or tell me where I got something wrong.
 
-The branch is one runnable tree that combines 26 audited topics, including five Wave 29–30 additions from PRs #117–#121. Each topic is available on a `feat/*` branch on the fork. The Wave 30 split-tying branch also carries the Wave 29 partial hybrid tying history. [Standalone branch directory](#standalone-branch-directory)
+The branch is one runnable tree that combines 31 audited topics, including five Wave 30–31 additions from PRs #122–#126. Each topic is available on a `feat/*` branch on the fork. [Standalone branch directory](#standalone-branch-directory)
 
 **Scale and scope.** Most experiments use small models, byte-level or small BPE vocabularies, synthetic recall tasks and small prose samples, and run on CPU. The depth experiments extend to eight layers. The results describe behavior on these tasks and at these scales.
 
-## Latest Wave 29 and 30 results
+## Latest Wave 30 and 31 results
+
+- **#122 · Rear SalienceKV in a decoupled pipeline (D#51 × D#52).** End-to-end training (`e2e_k1`) gained `14.27 pp` of beyond-window recall over dense SWA (`p_holm = 0.00676` per metric, about `0.0338` with pooled metrics). The prose BPB difference was `−0.0003` (95% paired CI `[−0.2119, +0.2114]`), leaving equivalence uncertain. The matched `K = 2` and `K = 4` stop-gradient comparisons showed no significant recall advantage. The rear SalienceKV arm fell to near chance, and boundary alignment did not restore its end-to-end recall. Pipeline bubble estimates come from a simulator. [Wave 30 report](w30-d51-d52-salience-kv-pipeline-recall.md)
+- **#123 · High-power partial-vocabulary tying (D#41).** At `n = 8`, prefix-only and gradient-decoupled tying improved BPE hybrid live recall by `42.77 pp` and `30.37 pp` over plain tying (`p_holm = 0.00189` for each). Three of four gates passed. The joint gate failed because the gradient arm's mean `byte:tmt0` prose BPB rose by `0.049` (95% paired CI `[-0.099, +0.196]`). [Wave 31 report](w31-d41-partial-vocab-high-power.md)
+- **#124 · Supervised sparse overwrite under code distractors (D#52).** At 40% code, the sparse arm reached 100% `K = 16` and latest-value recall, writing zero of 194,163 eligible code-origin tokens. The sparse arm used oracle training-layout labels for definition positions and key identity. The study did not isolate the effect of architecture from supervision. Baseline recall showed no significant degradation across 0%, 15% and 40% code (Holm-adjusted `p >= 0.44`), so the advantage was present across ratios. [Wave 31 report](w31-d52-salience-kv-code-distractors.md)
+- **#125 · SalienceKV overload and in-place revision (D#52).** With 16 slots, beyond-window overwrite recall fell from `90.8%` at `K = 16` to `76.1%` at `K = 24`. The revision verdict was `overwrite_wins=NO` at `n = 5`. Against ordinary SalienceKV, the latest-value recall gain (`+19.8 pp`) and obsolete-value intrusion reduction (`−14.3 pp`) both missed Holm significance. [Wave 30 report](w30-d52-salience-kv-overload-multibind.md)
+- **#126 · ZK-bound gradient verification and spot checks (D#47).** At width 256, analytic accounting estimated `78.9 M` constraints for `tmt0` and `86.9 M` for `gdn` on a padded 129-token batch. No real ZK prover or succinct verifier was built. CPU spot checks at `p_audit = 0.10 / 0.25 / 0.50` detected `9.7% / 24.0% / 48.1%` of consistent poison rounds in the modeled setting. [Wave 31 report](w31-d47-zk-bound-vs-spotcheck.md)
+
+## Wave 29 and 30 results from #117–#121
 
 - **#117 · Partial hybrid tying.** Both higher-rank and gradient-decoupled heads missed the joint BPE live-recall and byte prose BPB target. Gradient decoupling gained `11.25 pp` on BPE hybrid live recall versus plain tying (`p_holm = 1.000`) and `10.16 pp` on the secondary byte `tmt0` live-recall contrast (`p_holm = 0.00897`). [Wave 29 report](w29-d41-partial-hybrid-tying.md)
 - **#118 · Compiled fixed-buffer SalienceKV.** Streaming averaged `206.7` versus `110.4 tok/s` for Wave 29 eager salience (`+87.2%`, `p_holm = 0.084`). The `B = 32` step microbenchmark reached `3.65–3.76×` dense SWA throughput. Compiled and eager matched on all 35 seed-by-span recall measurements, with `84.74%` mean beyond-window recall and `0.43659` prose BPB. [Wave 30 report](w30-d51-d52-compiled-salience-kv-backend.md)
@@ -193,7 +201,7 @@ pip install -e '.[test]'          # macOS; on Linux/WSL use: bash scripts/instal
 pytest -q -p no:cacheprovider
 ```
 
-The full compiled MLX CPU run on Host R WSL1 `Ubuntu` completed with `796 passed in 760.64 s`, zero failures and zero skips. The Wave 30 integration smoke tests cover tied-head and compiled SalienceKV step/batch parity, split-head gradients, MLX-free checkpoint validation and a runtime checkpoint round trip, asynchronous pipeline configuration, and exact unlearning causality.
+The full compiled MLX CPU run on Host R WSL1 `Ubuntu` completed with `965 passed in 486.42 s`, zero failures and zero skips. The suite includes the earlier showcase integration tests and the tests shipped with #122–#126. Separate CPU smoke checks covered `tmt --help`, `tmt train --help`, a two-update batched `tmt train` run and checkpoint inspection, and reduced Wave 31 development runs.
 
 ### Key benchmarks
 
@@ -269,6 +277,11 @@ Every link below was checked against the fork's branch list. The W26B consolidat
 | #119 · W29 D#51 asynchronous `local_ce` | [`feat/w29-d51-local-ce-async-pipeline-scaling`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w29-d51-local-ce-async-pipeline-scaling) | yes |
 | #120 · W30 R12 trust-gated KV eviction | [`feat/w30-r12-salience-kv-active-unlearning`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w30-r12-salience-kv-active-unlearning) | yes |
 | #121 · W30 D#41 partial-vocabulary split tying | [`feat/w30-d41-partial-vocab-split-tying-v2`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w30-d41-partial-vocab-split-tying-v2) | yes |
+| #122 · W30 D#51 × D#52 rear SalienceKV pipeline recall | [`feat/w30-d51-d52-salience-kv-pipeline-recall`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w30-d51-d52-salience-kv-pipeline-recall) | yes |
+| #123 · W31 D#41 high-power partial-vocabulary tying | [`feat/w31-d41-partial-vocab-high-power`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w31-d41-partial-vocab-high-power) | yes |
+| #124 · W31 D#52 supervised sparse overwrite with code distractors | [`feat/w31-d52-salience-kv-code-distractors`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w31-d52-salience-kv-code-distractors) | yes |
+| #125 · W30 D#52 overload and in-place revision | [`feat/w30-d52-salience-kv-overload-multibind`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w30-d52-salience-kv-overload-multibind) | yes |
+| #126 · W31 D#47 analytic ZK-bound verification and spot checks | [`feat/w31-d47-zk-bound-vs-spotcheck`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w31-d47-zk-bound-vs-spotcheck) | yes |
 | D#41 vectorized MoE for traces | [`feat/mlx-moe-traces-coherence-v2`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/mlx-moe-traces-coherence-v2) | no (standalone) |
 | Sleep consolidation v2 | [`feat/sleep-consolidation-v2`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/sleep-consolidation-v2) | no (standalone) |
 | Titans episodic meta-learning | [`feat/titans-episodic-meta`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/titans-episodic-meta) | no (standalone) |

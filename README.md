@@ -43,15 +43,25 @@ _While I personally don't use LLM agents (due to $$$ requirements), LLM contribu
 
 ## Community Research & Continual Learning Showcase (`mehdi/research-showcase`)
 
-This branch is a single, runnable integration of a body of experiments I have been running on top of Jack's TMT codebase, written up so that anyone in the community can check, reproduce, cherry-pick or argue with it. It combines 26 audited topics, including five Wave 29–30 additions from PRs #117–#121. See the [branch directory](docs/RESEARCH_OVERVIEW.md#standalone-branch-directory).
+This branch is a single, runnable integration of a body of experiments I have been running on top of Jack's TMT codebase, written up so that anyone in the community can check, reproduce, cherry-pick or argue with it. It combines 31 audited topics, including five Wave 30–31 additions from PRs #122–#126. See the [branch directory](docs/RESEARCH_OVERVIEW.md#standalone-branch-directory).
 
-The full compiled MLX CPU suite passed all **796 tests** on Host R WSL1 `Ubuntu` in `760.64 s`, with zero failures and zero skips. [Test suite details](docs/RESEARCH_OVERVIEW.md#full-test-suite)
+The full compiled MLX CPU suite passed all **965 tests** on Host R WSL1 `Ubuntu` in `486.42 s`, with zero failures and zero skips. [Test suite details](docs/RESEARCH_OVERVIEW.md#full-test-suite)
 
 What is in it: batched `(B, T)` training, a parallel sweep runtime, new recurrent blocks (`tmt1`, `gdn`, `cms`, `swa`, `complex_rot`, a 2x2 structured-RTRL block), a causal sliding-window-attention hybrid, memory-capped continual-learning benchmarks, DiffusionBlocks/DiLoCo comparisons, and a BPE-prose unlearning suite with a preservation-aware sleep variant, opt-in input/output weight tying (off by default), and unequal-block-size experiments for decoupled H-Net training.
 
 How the experiments are run, in short: parameter-matched stacks, development seeds kept separate from a single frozen held-out run, paired Student-t tests with Holm-Bonferroni correction, matched `FormatControl` baselines, and an exact `0.0` future-token causality check. Negative and null results are reported next to the positive ones. The full standards, per-topic numbers and caveats are in **[`docs/RESEARCH_OVERVIEW.md`](docs/RESEARCH_OVERVIEW.md)**.
 
-### Latest Wave 29 and 30 results
+### Latest Wave 30 and 31 results
+
+| Topic | Held-out result |
+| --- | --- |
+| #122 · Rear SalienceKV pipeline recall | End-to-end training gained `14.27 pp` of beyond-window recall over dense SWA (`p_holm = 0.00676`), with no significant prose BPB difference. The recall gain disappeared in the matched decoupled comparisons, including with boundary alignment. [Report](docs/w30-d51-d52-salience-kv-pipeline-recall.md) |
+| #123 · High-power partial-vocabulary tying | Both partial-vocabulary arms cleared the BPE live-recall gate at `n = 8`. Three of four confirmatory gates passed. The joint gate failed because the gradient arm raised mean prose BPB on `byte:tmt0` by `0.049`. [Report](docs/w31-d41-partial-vocab-high-power.md) |
+| #124 · Supervised sparse KV with code distractors | At 40% code, the sparse arm achieved 100% `K = 16` and latest-value recall with zero code-origin writes. It received oracle training-layout supervision. Baseline recall showed no significant change across ratios (Holm-adjusted `p >= 0.44`). [Report](docs/w31-d52-salience-kv-code-distractors.md) |
+| #125 · KV overload and in-place revision | With 16 slots and `K = 24`, overwrite recall reached 76.1%. The preregistered revision verdict was `overwrite_wins=NO` at `n = 5`. [Report](docs/w30-d52-salience-kv-overload-multibind.md) |
+| #126 · ZK-bound gradient verification | The study compared exact re-execution, random projections and `p_audit` spot checks on CPU. ZK constraint counts are analytic. No real ZK prover or succinct verifier was built. [Report](docs/w31-d47-zk-bound-vs-spotcheck.md) |
+
+### Wave 29 and 30 results from #117–#121
 
 | Topic | Held-out result |
 | --- | --- |
