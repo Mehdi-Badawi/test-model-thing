@@ -48,12 +48,13 @@ import multiprocessing
 import os
 import time
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any, Literal, Sequence
 
 import mlx.core as mx
 import mlx.optimizers as opt
+from mlx.utils import tree_flatten
 
 import tmt.runtime.d51_heavy_rear_k4_eager as d51_w29
 import tmt.runtime.d51_k_scaling_hnet as d51_k
@@ -285,17 +286,17 @@ def acquire_heldout_lock(
 def resolve_pinned_lock(lock: Path | str) -> Path:
     """Return the canonical held-out lock path, or raise `ValidationError` if `lock` is not it.
 
-    Purely lexical/filesystem-resolving; touches nothing on disk. Cyclic symlinks
-    (`RuntimeError` on Python <= 3.12, `OSError` on 3.13+) and embedded NULs (`ValueError`) are
-    treated as "not the canonical path" instead of escaping as a traceback.
+    The comparison is made on *filesystem-resolved* paths only (`Path.resolve`, which follows each
+    symlink before applying a following `..`). A lexical `normpath` comparison is deliberately NOT
+    used: `<canonical-dir>/link/../<name>` normalizes lexically to the canonical path although it
+    really names `<link-target>/../<name>` elsewhere. Cyclic symlinks (`RuntimeError` on Python <= 3.12,
+    `OSError` on 3.13+) and embedded NULs (`ValueError`) are "not the canonical path", never a raw
+    traceback. Touches nothing on disk.
     """
 
     canonical = Path(DEFAULT_HELDOUT_LOCK)
     try:
-        requested = Path(lock)
-        same = os.path.normpath(os.path.abspath(requested)) == os.path.normpath(os.path.abspath(canonical))
-        if not same:
-            same = requested.resolve() == canonical.resolve()
+        same = Path(lock).resolve() == canonical.resolve()
     except (RuntimeError, OSError, ValueError):
         same = False
     validation.require(
@@ -305,7 +306,54 @@ def resolve_pinned_lock(lock: Path | str) -> Path:
     return canonical
 
 
-write_json_excl = w32.write_json_excl
+def write_json_excl(out_path: Path, payload: dict[str, Any]) -> Path:
+    """Publish strict RFC 8259 JSON atomically: temp file, `fsync`, then no-overwrite `os.link`.
+
+    `allow_nan = False`: a non-finite float raises (`ValueError`) instead of emitting `NaN`/`Infinity`.
+    A serialization failure or an existing target leaves no (new) target file behind, and the temp file
+    is always removed.
+    """
+
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents = True, exist_ok = True)
+    if out_path.exists():
+        raise validation.ValidationError(f'refusing to overwrite existing output file at {out_path}')
+    tmp_path = out_path.with_name(f'.{out_path.name}.{os.getpid()}.{time.time_ns()}.tmp')
+    try:
+        fd = os.open(str(tmp_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        with os.fdopen(fd, 'w', encoding = 'utf-8') as handle:
+            json.dump(payload, handle, indent = 2, allow_nan = False)
+            handle.write('\n')
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.link(str(tmp_path), str(out_path))
+        except FileExistsError as exc:
+            raise validation.ValidationError(
+                f'refusing to overwrite existing output file at {out_path}'
+            ) from exc
+    finally:
+        try:
+            os.unlink(str(tmp_path))
+        except FileNotFoundError:
+            pass
+    return out_path
+
+
+def json_safe(obj: Any) -> Any:
+    """Recursively map `NaN` -> `None` (JSON `null`) so inapplicable fields serialize as strict JSON.
+
+    Applied only at the output boundary (after every statistic has been computed from the raw rows),
+    so no statistic changes. `+-Inf` is left untouched and makes `allow_nan = False` raise loudly.
+    """
+
+    if isinstance(obj, float):
+        return None if math.isnan(obj) else obj
+    if isinstance(obj, dict):
+        return {k: json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [json_safe(v) for v in obj]
+    return obj
 
 
 # ---------------------------------------------------------------------------
@@ -331,7 +379,80 @@ stage_mem_bytes = w32.stage_mem_bytes
 kv_bank_mem_bytes = w32.kv_bank_mem_bytes
 rms_norm = w32.rms_norm
 forward_staged_batched = w32.forward_staged_batched
-verify_zero_cross_stage_gradient = w32.verify_zero_cross_stage_gradient
+
+
+def max_abs_upstream_gradient(grads: Sequence[Any], num_stages: int) -> float:
+    """Exact elementwise `max(|g|)` over every upstream-stage (`0 .. num_stages - 2`) gradient leaf.
+
+    Hardened replacement for the frozen Wave 32 check, which accumulated `sum(g * g)` in float32: a
+    genuine gradient entry below `~1e-23` squares to `0.0` (float32 underflow; `1e-30 ** 2 == 1e-60`),
+    so a small-but-real leak would have been reported as `0.0`. Here the magnitude is taken without
+    squaring, and any `NaN` / `+-Inf` entry is rejected explicitly (`mx.isnan` / `mx.isinf`, evaluated
+    before `mx.max`, because `NaN` comparisons are `False` and could otherwise let a corrupted
+    gradient pass as `0.0`).
+    """
+
+    validation.require(num_stages >= 2, 'cross-stage gradient check requires K >= 2')
+    probes: list[tuple[mx.array, mx.array, mx.array]] = []
+    for s in range(num_stages - 1):
+        for _, g in tree_flatten(grads[s]):
+            if int(g.size) == 0:
+                continue
+            g32 = g.astype(mx.float32)
+            probes.append((mx.any(mx.isnan(g32)), mx.any(mx.isinf(g32)), mx.max(mx.abs(g32))))
+    if not probes:
+        return 0.0
+    mx.eval([x for trio in probes for x in trio])
+    max_abs = 0.0
+    for has_nan, has_inf, m in probes:
+        validation.require(
+            not bool(has_nan.item()) and not bool(has_inf.item()),
+            'non-finite (NaN/Inf) upstream gradient in cross-stage check',
+        )
+        max_abs = max(max_abs, float(m.item()))
+    return max_abs
+
+
+def verify_zero_cross_stage_gradient(
+    model: Model,
+    in_ids: mx.array,
+    tgt_ids: mx.array,
+    weights: mx.array,
+    partition: tuple[int, ...],
+    *,
+    rear_h0_alpha: float = 0.0,
+    rear_h0_norm: bool = False,
+    rms_norm_eps: float = 1e-5,
+) -> float:
+    """Return `max(|g|)` over all upstream-stage gradients of the final stage's loss (`detach_boundaries=True`).
+
+    Must be exact `0.0` for every decoupled `K >= 2` regime; raises `ValidationError` on `NaN`/`+-Inf`.
+    Unlike `w32.verify_zero_cross_stage_gradient` (max of per-stage float32 *squared* norms), the value
+    is an elementwise max-abs and cannot underflow to `0.0`.
+    """
+
+    num_stages = len(partition)
+    validation.require(num_stages >= 2, 'cross-stage gradient check requires K >= 2')
+    stage_params = d51_k._split_k_stage_params(model, partition)
+
+    def _final_loss(sp_list: list[dict[str, Any]]) -> mx.array:
+        model.update(d51_k._merge_k_stage_params(sp_list))
+        out = forward_staged_batched(
+            model,
+            in_ids,
+            partition,
+            detach_boundaries = True,
+            rear_h0_alpha = rear_h0_alpha,
+            rear_h0_norm = rear_h0_norm,
+            rms_norm_eps = rms_norm_eps,
+        )
+        return d51_k._weighted_ce(out['logits'], tgt_ids, weights)
+
+    try:
+        _, grads = mx.value_and_grad(_final_loss)(stage_params)
+    finally:
+        model.update(d51_k._merge_k_stage_params(stage_params))
+    return max_abs_upstream_gradient(grads, num_stages)
 evaluate_model = w32.evaluate_model
 holm_adjust = w32.holm_adjust
 
@@ -516,7 +637,7 @@ def _run_decoupled_w33(
     grad_norms: list[float] = []
     stale_drift_hist: list[float] = []
     max_bsz, max_seq_len = d51_w27._batch_extents(batches)
-    cross_stage_grad_max_sq_norm = 0.0
+    cross_stage_grad_max_abs = 0.0
     cross_stage_checked_steps = 0
     cross_stage_leak_steps = 0
     stage0_gate_sg_steps = 0
@@ -531,7 +652,7 @@ def _run_decoupled_w33(
         seq_len = int(in_ids.shape[1])
         bsz_now = int(in_ids.shape[0])
 
-        g_leak = w32.verify_zero_cross_stage_gradient(
+        g_leak = verify_zero_cross_stage_gradient(
             model,
             in_ids,
             tgt_ids,
@@ -546,9 +667,9 @@ def _run_decoupled_w33(
             cross_stage_leak_steps += 1
         validation.require(
             g_leak == 0.0,
-            f'cross-stage gradient invariant violated at step {step_idx}: max upstream sq-norm = {g_leak}',
+            f'cross-stage gradient invariant violated at step {step_idx}: max upstream |g| = {g_leak}',
         )
-        cross_stage_grad_max_sq_norm = max(cross_stage_grad_max_sq_norm, g_leak)
+        cross_stage_grad_max_abs = max(cross_stage_grad_max_abs, g_leak)
 
         if stale_tau > 0:
             param_history.append(w31._snapshot_params(model))
@@ -720,7 +841,10 @@ def _run_decoupled_w33(
         'sync_steps': 0,
         'decoupled_steps': n_steps,
         'sync_fraction': 0.0,
-        'cross_stage_grad_max_sq_norm': cross_stage_grad_max_sq_norm,
+        'cross_stage_grad_max_abs': cross_stage_grad_max_abs,
+        # LEGACY NAME (frozen held-out JSON used it for a float32 sum-of-squares); now an alias of
+        # `cross_stage_grad_max_abs` (elementwise max |g|). Prefer `cross_stage_grad_max_abs`.
+        'cross_stage_grad_max_sq_norm': cross_stage_grad_max_abs,
         'cross_stage_checked_steps': cross_stage_checked_steps,
         'cross_stage_leak_steps': cross_stage_leak_steps,
         'stage0_gate_sg_steps': stage0_gate_sg_steps,
@@ -819,7 +943,9 @@ def run_cell(
     batches = datasets['batches']
 
     if arm.objective == 'e2e':
-        stats = w32._run_e2e_k1(model, batches, hp)
+        stats = dict(w32._run_e2e_k1(model, batches, hp))
+        # Inapplicable (no cross-stage check under E2E): NaN here, `null` in the JSON output.
+        stats['cross_stage_grad_max_abs'] = float('nan')
         eval_partition = (len(model.blocks),)
         eval_alpha = 0.0
         eval_norm = False
@@ -980,6 +1106,9 @@ def summarize_results(
     def _finite(v: float) -> bool:
         return not math.isnan(v)
 
+    def _num(v: Any) -> float:
+        return float('nan') if v is None else float(v)
+
     cells_summary: dict[str, Any] = {}
     param_counts: dict[str, int] = {}
     for ck, seed_map in by_cell.items():
@@ -988,14 +1117,15 @@ def summarize_results(
         metrics: dict[str, dict[str, float]] = {}
         for k in scalar_keys + optional_keys:
             if k in sample:
-                col = [float(seed_map[int(s)][k]) for s in seeds]
+                col = [_num(seed_map[int(s)][k]) for s in seeds]
                 if k == 'sal_digit_gap' and not all(_finite(v) for v in col):
                     continue
                 metrics[k] = w31._mean_sd(col)
         cross_vals = [
-            float(seed_map[int(s)]['cross_stage_grad_max_sq_norm'])
-            for s in seeds
-            if not math.isnan(float(seed_map[int(s)]['cross_stage_grad_max_sq_norm']))
+            v
+            for v in (_num(seed_map[int(s)].get('cross_stage_grad_max_abs', seed_map[int(s)].get(
+                'cross_stage_grad_max_sq_norm'))) for s in seeds)
+            if not math.isnan(v)
         ]
         cells_summary[ck] = {
             'backbone': sample['backbone'],
@@ -1015,7 +1145,8 @@ def summarize_results(
             'params': sample['params'],
             'trainer_lag_impl': sample['trainer_lag_impl'],
             'sim_schedule_kind': sample['sim_schedule_kind'],
-            'cross_stage_grad_max_sq_norm': max(cross_vals) if cross_vals else None,
+            'cross_stage_grad_max_abs': max(cross_vals) if cross_vals else None,
+            'cross_stage_grad_max_sq_norm': max(cross_vals) if cross_vals else None,  # legacy alias
             'cross_stage_checked_steps': sum(
                 int(seed_map[int(s)]['cross_stage_checked_steps']) for s in seeds
             ),
@@ -1071,6 +1202,67 @@ def summarize_results(
     }
 
 
+def _exact_equal(a: Any, b: Any) -> bool:
+    """Equality that also requires identical concrete types (`200.0 != 200`, `True != 1`), recursively."""
+
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, (tuple, list)):
+        return len(a) == len(b) and all(_exact_equal(x, y) for x, y in zip(a, b))
+    return bool(a == b)
+
+
+def _guard_heldout_call(
+    hp: Any,
+    seeds: Any,
+    cell_pairs: Any,
+    workers: Any,
+    lock_path: Any,
+    out_path: Any,
+) -> Path:
+    """Direct-Python held-out guards (mirrors the CLI); returns the canonical lock path. Touches no disk."""
+
+    canonical_lock = resolve_pinned_lock(lock_path)
+
+    if hp is not None:
+        default = W33Hyperparams()
+        validation.require(
+            type(hp) is W33Hyperparams, f'held-out mode requires exact W33Hyperparams, got {type(hp).__name__}'
+        )
+        bad = [
+            f.name for f in fields(W33Hyperparams)
+            if not _exact_equal(getattr(hp, f.name), getattr(default, f.name))
+        ]
+        validation.require(not bad, f'held-out mode requires the frozen hyperparameters; mismatched: {bad}')
+
+    if seeds is not None:
+        validation.require(
+            isinstance(seeds, (tuple, list))
+            and all(type(x) is int for x in seeds)
+            and tuple(seeds) == HELDOUT_SEEDS,
+            f'held-out mode requires the exact frozen int seed cohort {HELDOUT_SEEDS}',
+        )
+
+    pairs_ok = isinstance(cell_pairs, (tuple, list)) and all(
+        isinstance(p, (tuple, list)) and len(p) == 2 and all(type(x) is str for x in p) for p in cell_pairs
+    )
+    validation.require(
+        pairs_ok and tuple(tuple(p) for p in cell_pairs) == FOCUSED_CELL_PAIRS,
+        'held-out mode requires the exact frozen cell_pairs (FOCUSED_CELL_PAIRS)',
+    )
+
+    validation.require(
+        type(workers) is int and workers >= 1,
+        f'held-out mode requires an int workers >= 1, got {workers!r}',
+    )
+
+    if out_path is not None and os.path.lexists(str(out_path)):
+        raise validation.ValidationError(
+            f'refusing to run held_out: output file already exists at {out_path}'
+        )
+    return canonical_lock
+
+
 def run_benchmark(
     *,
     mode: Literal['dev', 'held_out'],
@@ -1082,6 +1274,11 @@ def run_benchmark(
     out_path: Path | None = None,
     verbose: bool = True,
 ) -> dict[str, Any]:
+    validation.require(mode in ('dev', 'held_out'), f'invalid benchmark mode {mode!r}')
+    if mode == 'held_out':
+        # Every held-out guard runs BEFORE the lock is touched, so a rejected call can never burn the
+        # single attempt (no lock file is created when any guard fails).
+        lock_path = _guard_heldout_call(hp, seeds, cell_pairs, workers, lock_path, out_path)
     hp = hp if hp is not None else W33Hyperparams()
     if seeds is None:
         seeds = DEV_SEEDS if mode == 'dev' else HELDOUT_SEEDS
@@ -1090,10 +1287,6 @@ def run_benchmark(
     if mode == 'held_out':
         stray = sorted({r for _, r in cell_pairs} - FOCUSED_REGIMES)
         validation.require(not stray, f'held-out mode forbids non-frozen arms: {stray}')
-        if out_path is not None and Path(out_path).exists():
-            raise validation.ValidationError(
-                f'refusing to run held_out: output file already exists at {out_path}'
-            )
 
     backbones = tuple(dict.fromkeys(b for b, _ in cell_pairs))
     regimes = tuple(dict.fromkeys(r for _, r in cell_pairs))
@@ -1116,7 +1309,7 @@ def run_benchmark(
     wall_sec = max(time.perf_counter() - t0, 1e-9)
 
     summary = summarize_results(runs, checked_seeds, backbones, regimes, hp)
-    payload: dict[str, Any] = {
+    payload: dict[str, Any] = json_safe({
         'benchmark': 'w33_d51_d52_early_kv_stability',
         'mode': mode,
         'cohort_sha': cohort_sha(checked_seeds),
@@ -1128,14 +1321,14 @@ def run_benchmark(
         'configs': {b: dict(cfg) for b, cfg in configs.items()},
         'runs': runs,
         'summary': summary,
-    }
+    })
     if out_path is not None:
         if mode == 'held_out':
             write_json_excl(Path(out_path), payload)
         else:
             p = Path(out_path)
             p.parent.mkdir(parents = True, exist_ok = True)
-            p.write_text(json.dumps(payload, indent = 2) + '\n', encoding = 'utf-8')
+            p.write_text(json.dumps(payload, indent = 2, allow_nan = False) + '\n', encoding = 'utf-8')
     return payload
 
 
@@ -1174,6 +1367,8 @@ __all__ = [
     'estimate_params',
     'evaluate_model',
     'holm_adjust',
+    'json_safe',
+    'max_abs_upstream_gradient',
     'resolve_pinned_lock',
     'run_benchmark',
     'run_cell',

@@ -577,3 +577,249 @@ def test_mini_end_to_end_smoke_exact_holm_family_sizes_and_report():
     assert 'Family A' in md and 'Family B' in md and 'Family C' in md
     assert 'Binding Reliability' in md and 'p_holm (pooled)' in md
     json.dumps(payload)  # serializable
+
+
+# ---------------------------------------------------------------------------
+# Post-audit hardening (H1, H2, M1, M2)
+# ---------------------------------------------------------------------------
+
+
+def _grads(*leaf_values: float, dtype = mx.float32) -> list[dict]:
+    """Two upstream stages + a (never inspected) final stage."""
+
+    ups = [{'w': mx.array([v, 0.0], dtype = dtype)} for v in leaf_values]
+    return ups + [{'w': mx.array([123.0], dtype = dtype)}]
+
+
+def test_gradient_verifier_rejects_nan_and_inf_and_does_not_underflow():
+    ok = w33.max_abs_upstream_gradient(_grads(0.0, 0.0), 3)
+    assert ok == 0.0
+    # Final-stage gradients are legitimately non-zero and must be ignored.
+    assert w33.max_abs_upstream_gradient(_grads(0.0, 0.0), 3) == 0.0
+
+    for bad in (float('nan'), float('inf'), float('-inf')):
+        with pytest.raises(validation.ValidationError):
+            w33.max_abs_upstream_gradient(_grads(0.0, bad), 3)
+        with pytest.raises(validation.ValidationError):
+            w33.max_abs_upstream_gradient(_grads(bad, 0.0), 3)
+        # NaN/Inf in the FINAL stage is not an upstream leak and is not inspected here.
+        w33.max_abs_upstream_gradient([{'w': mx.array([0.0])}, {'w': mx.array([0.0])}, {'w': mx.array([bad])}], 3)
+
+    # float32 1e-30: g*g underflows to 0.0 (the old sum-of-squares check would call this "clean").
+    tiny = mx.array([1e-30], dtype = mx.float32)
+    assert float(mx.sum(tiny * tiny).item()) == 0.0
+    leaked = w33.max_abs_upstream_gradient(_grads(0.0, 1e-30), 3)
+    assert leaked == pytest.approx(1e-30, rel = 1e-6) and leaked != 0.0
+    assert w33.max_abs_upstream_gradient(_grads(-2.5, 1.0), 3) == 2.5  # |g|, sign-agnostic
+
+    with pytest.raises(validation.ValidationError):
+        w33.max_abs_upstream_gradient(_grads(0.0), 1)
+
+
+def test_trainer_aborts_on_tiny_leak_and_keeps_legacy_field_alias(monkeypatch):
+    hp = _mini_hp(updates = 3)
+    cfg = w33.build_backbone_configs(hp, backbones = (w33.BACKBONE_EARLY_KV,))[w33.BACKBONE_EARLY_KV]
+    ds = w26_bench.build_seed_datasets(22, hp)
+
+    row = w33.run_cell(w33.BACKBONE_EARLY_KV, w33.REFERENCE_ARM, cfg, 22, ds, hp)
+    assert row['cross_stage_grad_max_abs'] == 0.0
+    assert row['cross_stage_grad_max_sq_norm'] == row['cross_stage_grad_max_abs']
+
+    monkeypatch.setattr(w33, 'verify_zero_cross_stage_gradient', lambda *a, **k: 1e-30)
+    with pytest.raises(validation.ValidationError, match = 'invariant violated'):
+        w33.run_cell(w33.BACKBONE_EARLY_KV, w33.REFERENCE_ARM, cfg, 22, ds, hp)
+
+
+def _canonical_in(tmp_path: Path, monkeypatch) -> Path:
+    canon_dir = tmp_path / 'canon'
+    canon_dir.mkdir(exist_ok = True)
+    canon = canon_dir / f'held_out_{w33.HELDOUT_COHORT_SHA}.lock'
+    monkeypatch.setattr(w33, 'DEFAULT_HELDOUT_LOCK', canon)
+    return canon
+
+
+def test_resolve_pinned_lock_rejects_symlink_dotdot_escape_and_cycles(tmp_path: Path, monkeypatch):
+    canon = _canonical_in(tmp_path, monkeypatch)
+    elsewhere = tmp_path / 'else' / 'deep'
+    elsewhere.mkdir(parents = True)
+    link = canon.parent / 'link'
+    os.symlink(str(elsewhere), str(link))
+
+    # Lexically `canon.parent/link/../<name>` == canon, but the OS resolves it to `else/<name>`.
+    sneaky = canon.parent / 'link' / '..' / canon.name
+    assert os.path.normpath(str(sneaky)) == os.path.normpath(str(canon))
+    with pytest.raises(validation.ValidationError):
+        w33.resolve_pinned_lock(sneaky)
+    with pytest.raises(validation.ValidationError):
+        w33.resolve_pinned_lock(str(sneaky))
+
+    # Cyclic symlink, bare and as a path component, never escapes as a raw error.
+    a, b = tmp_path / 'ca', tmp_path / 'cb'
+    os.symlink(str(b), str(a))
+    os.symlink(str(a), str(b))
+    for bad in (a, a / canon.name, a / '..' / canon.name):
+        with pytest.raises(validation.ValidationError):
+            w33.resolve_pinned_lock(bad)
+
+    # The canonical path and a plain `..` round-trip through a real directory are still accepted.
+    assert w33.resolve_pinned_lock(canon) == canon
+    (canon.parent / 'real_sub').mkdir()
+    assert w33.resolve_pinned_lock(canon.parent / 'real_sub' / '..' / canon.name) == canon
+
+    # CLI: exits 2 (no traceback) for the symlink/.. escape.
+    mod = _load_script()
+    monkeypatch.setattr(mod, 'resolve_pinned_lock', w33.resolve_pinned_lock)
+    monkeypatch.setattr(mod, 'run_benchmark', lambda **k: pytest.fail('benchmark must not run'))
+    out = tmp_path / 'held_out.json'
+    assert mod.main(['held_out', str(out), '--lock', str(sneaky)]) == 2
+    assert not out.exists() and not (elsewhere.parent / canon.name).exists()
+
+
+def test_exact_equal_requires_identical_types():
+    assert w33._exact_equal(200, 200)
+    assert not w33._exact_equal(200.0, 200)
+    assert not w33._exact_equal(True, 1)
+    assert not w33._exact_equal((1, 2), (1.0, 2))
+    assert not w33._exact_equal([1, 2], (1, 2))
+    assert w33._exact_equal((1, 2.0), (1, 2.0))
+
+
+def _heldout_kwargs(tmp_path: Path, monkeypatch, **overrides):
+    canon = _canonical_in(tmp_path, monkeypatch)
+    kwargs = dict(
+        mode = 'held_out',
+        seeds = w33.HELDOUT_SEEDS,
+        hp = w33.W33Hyperparams(),
+        cell_pairs = w33.FOCUSED_CELL_PAIRS,
+        workers = 1,
+        lock_path = canon,
+        out_path = tmp_path / 'held_out.json',
+        verbose = False,
+    )
+    kwargs.update(overrides)
+    return canon, kwargs
+
+
+class _Reached(Exception):
+    pass
+
+
+def test_heldout_guards_accept_frozen_call_and_reach_lock(tmp_path: Path, monkeypatch):
+    canon, kwargs = _heldout_kwargs(tmp_path, monkeypatch)
+
+    def _acquire(lock_path, *, seeds):
+        assert Path(lock_path) == canon and tuple(seeds) == w33.HELDOUT_SEEDS
+        raise _Reached
+
+    monkeypatch.setattr(w33, 'acquire_heldout_lock', _acquire)
+    with pytest.raises(_Reached):
+        w33.run_benchmark(**kwargs)
+    for variant in (
+        dict(hp = None, seeds = None),
+        dict(seeds = list(w33.HELDOUT_SEEDS), cell_pairs = [list(p) for p in w33.FOCUSED_CELL_PAIRS]),
+    ):
+        _, kw = _heldout_kwargs(tmp_path, monkeypatch, **variant)
+        with pytest.raises(_Reached):
+            w33.run_benchmark(**kw)
+
+
+@pytest.mark.parametrize(
+    'name',
+    [
+        'bad_lock', 'hp_updates_float', 'hp_updates_changed', 'hp_grad_clip_int', 'hp_eval_spans_float',
+        'hp_subclass', 'seeds_float', 'seeds_bool_mix', 'seeds_subset', 'seeds_reordered', 'seeds_dev',
+        'pairs_subset', 'pairs_reordered', 'pairs_dev_only_arm', 'pairs_non_str', 'workers_float',
+        'workers_bool', 'workers_zero', 'workers_none', 'out_exists', 'out_dangling_symlink', 'bad_mode',
+    ],
+)
+def test_heldout_direct_python_guards_fire_before_lock_creation(tmp_path: Path, monkeypatch, name: str):
+    hp = w33.W33Hyperparams()
+
+    class _SubHp(w33.W33Hyperparams):
+        pass
+
+    existing = tmp_path / 'already.json'
+    existing.write_text('{}', encoding = 'utf-8')
+    dangling = tmp_path / 'dangling.json'
+    try:
+        os.symlink(str(tmp_path / 'nowhere'), str(dangling))
+    except OSError:  # pragma: no cover - symlink-less FS
+        dangling = existing
+    dev_only = sorted(set(w33.ARM_SPECS) - w33.FOCUSED_REGIMES)[0]
+    seeds_mixed = (True,) + tuple(w33.HELDOUT_SEEDS[1:])
+    overrides = {
+        'bad_lock': {'lock_path': tmp_path / 'other.lock'},
+        'hp_updates_float': {'hp': replace(hp, updates = 200.0)},
+        'hp_updates_changed': {'hp': replace(hp, updates = 199)},
+        'hp_grad_clip_int': {'hp': replace(hp, grad_clip = 2)},
+        'hp_eval_spans_float': {'hp': replace(hp, eval_spans = tuple(float(x) for x in hp.eval_spans))},
+        'hp_subclass': {'hp': _SubHp()},
+        'seeds_float': {'seeds': tuple(float(s) for s in w33.HELDOUT_SEEDS)},
+        'seeds_bool_mix': {'seeds': seeds_mixed},
+        'seeds_subset': {'seeds': w33.HELDOUT_SEEDS[:7]},
+        'seeds_reordered': {'seeds': tuple(reversed(w33.HELDOUT_SEEDS))},
+        'seeds_dev': {'seeds': w33.DEV_SEEDS},
+        'pairs_subset': {'cell_pairs': w33.FOCUSED_CELL_PAIRS[:5]},
+        'pairs_reordered': {'cell_pairs': tuple(reversed(w33.FOCUSED_CELL_PAIRS))},
+        'pairs_dev_only_arm': {'cell_pairs': ((w33.BACKBONE_EARLY_KV, dev_only),)},
+        'pairs_non_str': {'cell_pairs': ((1, 2),) * 6},
+        'workers_float': {'workers': 1.0},
+        'workers_bool': {'workers': True},
+        'workers_zero': {'workers': 0},
+        'workers_none': {'workers': None},
+        'out_exists': {'out_path': existing},
+        'out_dangling_symlink': {'out_path': dangling},
+        'bad_mode': {'mode': 'held-out'},
+    }[name]
+    canon, kwargs = _heldout_kwargs(tmp_path, monkeypatch, **overrides)
+
+    def _must_not_lock(*a, **k):  # pragma: no cover
+        raise AssertionError('lock acquisition reached despite a failing guard')
+
+    monkeypatch.setattr(w33, 'acquire_heldout_lock', _must_not_lock)
+    with pytest.raises(validation.ValidationError):
+        w33.run_benchmark(**kwargs)
+    assert not canon.exists()
+    assert not any(canon.parent.iterdir())  # not even the artifact dir contents
+
+
+def test_json_output_is_strict_rfc8259_with_null_for_inapplicable_fields(tmp_path: Path):
+    hp = _mini_hp()
+    out = tmp_path / 'dev.json'
+    payload = w33.run_benchmark(
+        mode = 'dev',
+        seeds = (11, 22),
+        hp = hp,
+        cell_pairs = (
+            (w33.BACKBONE_SWA, 'local_ce_k4_1124_tau1'),
+            (w33.BACKBONE_EARLY_KV, 'e2e_k1'),
+            (w33.BACKBONE_EARLY_KV, w33.REFERENCE_ARM),
+        ),
+        workers = 1,
+        out_path = out,
+        verbose = False,
+    )
+
+    def _no_constants(token: str):
+        raise AssertionError(f'non-RFC-8259 token {token!r} in output')
+
+    text = out.read_text(encoding = 'utf-8')
+    loaded = json.loads(text, parse_constant = _no_constants)
+    assert loaded == json.loads(json.dumps(payload, allow_nan = False))
+    e2e = [r for r in loaded['runs'] if r['regime'] == 'e2e_k1'][0]
+    swa = [r for r in loaded['runs'] if r['regime'] == 'local_ce_k4_1124_tau1'][0]
+    assert e2e['cross_stage_grad_max_sq_norm'] is None and e2e['cross_stage_grad_max_abs'] is None
+    assert swa['sal_digit_gap'] is None  # SWA backbone has no SalienceKV block
+    assert loaded['summary']['cells'][w33.cell_key(w33.BACKBONE_EARLY_KV, 'e2e_k1')][
+        'cross_stage_grad_max_abs'
+    ] is None
+
+    # write_json_excl is strict as well, and leaves no file behind on failure.
+    for bad in (float('nan'), float('inf')):
+        target = tmp_path / 'strict' / 'x.json'
+        with pytest.raises(ValueError):
+            w33.write_json_excl(target, {'v': bad})
+        assert not target.exists() and not list(target.parent.glob('.*'))
+    assert w33.json_safe({'a': float('nan'), 'b': [1.0, float('nan')], 'c': (float('nan'),)}) == {
+        'a': None, 'b': [1.0, None], 'c': [None],
+    }
