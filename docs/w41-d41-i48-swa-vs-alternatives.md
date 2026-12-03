@@ -84,3 +84,13 @@ Repository digests use the committed LF blobs. Run digests use the raw files in 
 | `/var/tmp/tmt-w41-d41-i48-swa-vs-alternatives/held_out.rows.jsonl` | `6498ee25f0f86ea67b46074811916ad609e7f6f02b526753c2bcef62a3c55bc6` |
 | `/var/tmp/tmt-w41-d41-i48-swa-vs-alternatives/held_out_w41.lock` | `3634fb6d4668ddbd495ea11e1ef15c82c98f419516cc3005143e0b7d19d70700` |
 | `/var/tmp/tmt-w41-d41-i48-swa-vs-alternatives/dev-seed11-1400.json` | `f54275ba39b444f0c0a8f0746e6858612d3e45f124262ccd4bc0708d95a335bc` |
+
+## Post-Audit Remediation Note 1
+
+**Wave 41 does not establish a recall-based reason to choose SWA.** This supersedes line 3's claim that the result “gives a concrete reason to choose SWA when attention state is the limiting resource.” SWA recall stayed at chance (23.7–26.3% versus a 25% random baseline), including at `@16` within its 32-byte window. The 33–37% mean recall for `tmt0_global_attn` was driven by seed `6418001`, which scored 128/128 at each lag. The other seven seeds were consistent with chance. The 87.1% reduction in peak logical attention state (2,656 B versus 20,576 B at 256 streamed bytes) reflects the architecture and establishes only the state-size difference in this regime. Wave 42 investigates a non-degenerate recall regime.
+
+All six arms scored 6.03–7.03 BPB on the 539-byte unseen prose corpus. The smoothed byte unigram scored 4.24 BPB, and the uniform byte baseline was 8.0 BPB. The Holm-significant prose contrasts with SWA (p_holm = 0.00991 for `pure_tmt0` and 0.04027 for `pure_gdn`) measure optimization behavior under the joint loss. Since every arm trailed the unigram, these differences do not establish learned prose language modeling.
+
+The [preregistration](w41-d41-i48-swa-vs-alternatives-prereg.md#L24) registered dev seeds (11, 22, 33). The untrained-recall control ran only on dev seed 11 and reached a maximum of 29.69%. See the [development trial record](w41-d41-i48-swa-vs-alternatives-prereg.md#L40). The runtime's [`_run_arm`](../src/tmt/runtime/w41_swa_alternatives.py#L198) runs that control only in `dev` mode. The < 45% threshold was therefore never directly measured on the eight held-out seeds (`6418001..6418078`).
+
+Full-suite verification (1,501+ tests) is deferred to the Linux VPS cross-family re-audit.

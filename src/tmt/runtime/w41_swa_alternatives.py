@@ -306,6 +306,7 @@ def _exclusive(path):
 
 def publish(output, temporary, data):
     fd = _exclusive(temporary)
+    published = False
     try:
         try:
             _write_all(fd, data)
@@ -313,8 +314,13 @@ def publish(output, temporary, data):
         finally:
             os.close(fd)
         os.link(temporary, output)
+        published = True
     finally:
-        temporary.unlink()
+        try:
+            temporary.unlink()
+        except OSError:
+            if published:
+                raise
     _sync_directory(output.parent)
 
 
@@ -330,12 +336,11 @@ def acquire_lock(path, freeze):
 
 def _git(*args):
     # T3's Windows-linked worktree has a drive-letter gitdir; Linux git cannot resolve it.
-    shim = Path('/mnt/c/Program Files/Git/cmd/git.exe')
     windows_link = (REPO / '.git').is_file() and bool(re.match(
         r'gitdir: [A-Za-z]:', (REPO / '.git').read_text(encoding='utf-8'),
     ))
-    git = str(shim) if windows_link and shim.is_file() else ('git.exe' if windows_link else 'git')
-    require(shutil.which(git) is not None, 'git executable unavailable for freeze verification')
+    git = (shutil.which('git.exe') if windows_link else None) or shutil.which('git')
+    require(git is not None, 'git executable unavailable for freeze verification')
     result = subprocess.run([git, *args], cwd=REPO, capture_output=True, text=True)
     require(result.returncode == 0, f'git {args[0]} failed: {result.stderr.strip()}')
     return result.stdout.strip()
@@ -373,7 +378,8 @@ def summarize(rows, seeds, settings, *, held_out):
         nll = row['prose']['nll_nats']
         require(row['prose']['bytes'] == expected_bytes and math.isfinite(nll) and nll >= 0, 'invalid journal prose totals')
         stream = row['stream']
-        require(stream['tokens'] == STREAM_BYTES and math.isfinite(stream['seconds']) and stream['seconds'] > 0,
+        require(type(stream['tokens']) is int and stream['tokens'] == STREAM_BYTES
+                and math.isfinite(stream['seconds']) and stream['seconds'] > 0,
                 'invalid journal streaming counts')
     arms = {}
     for arm in ARMS:

@@ -1,4 +1,7 @@
+from concurrent.futures import Future
+from dataclasses import replace
 import errno
+import hashlib
 import importlib.util
 import json
 import math
@@ -6,7 +9,6 @@ import os
 import stat
 import subprocess
 import sys
-from dataclasses import replace
 
 import mlx.core as mx
 import mlx.nn as nn
@@ -44,6 +46,21 @@ def test_streaming_matches_batch(arm):
         keys, values = state[2][1]
         expected = tokens.size if arm == 'tmt0_global_attn' else model.WINDOW
         assert keys.shape == values.shape == (expected, model.KEY_DIM)
+
+
+@pytest.mark.parametrize(('arm', 'attention_bytes'), [
+    ('tmt0_swa', 2656),
+    ('tmt0_global_attn', 20576),
+    ('tmt0_swa_salience_kv', 4128),
+    ('tmt0_linear_attn_salience_kv', 4568),
+])
+def test_stream_measures_peak_state_bytes(arm, attention_bytes):
+    mx.random.seed(11)
+    result = run._stream(model.ByteModel(arm), 'dev')
+    assert result['tokens'] == 256
+    assert result['seconds'] > 0
+    assert result['attention_peak_bytes'] == attention_bytes
+    assert result['recurrent_peak_bytes'] == 288
 
 
 def test_actual_parameter_budget_and_exact_boundary():
@@ -202,6 +219,27 @@ def test_publish_loops_short_writes_and_keeps_existing_destination(tmp_path, mon
     assert output.read_bytes() == b'whole payload\n' and not temporary.exists()
 
 
+@pytest.mark.parametrize('destination_exists', [False, True], ids=['linked', 'link-failed'])
+def test_publish_cleanup_error_preserves_link_outcome(tmp_path, monkeypatch, destination_exists):
+    output, temporary = run.preflight_output(str(tmp_path / 'result.json'))
+    if destination_exists:
+        output.write_bytes(b'other writer')
+
+    def fail_unlink(path):
+        assert path == temporary
+        raise PermissionError('cannot unlink temporary')
+
+    monkeypatch.setattr(type(temporary), 'unlink', fail_unlink)
+    if destination_exists:
+        with pytest.raises(FileExistsError):
+            run.publish(output, temporary, b'payload')
+        assert output.read_bytes() == b'other writer'
+    else:
+        with pytest.raises(PermissionError, match='cannot unlink temporary'):
+            run.publish(output, temporary, b'payload')
+        assert output.read_bytes() == b'payload'
+
+
 @pytest.mark.parametrize('error', [errno.EINVAL, errno.EOPNOTSUPP, errno.ENOSYS, errno.EIO])
 def test_directory_fsync_propagates_io_error_only_after_link(monkeypatch, tmp_path, error):
     output, temporary = run.preflight_output(str(tmp_path / 'result.json'))
@@ -232,14 +270,156 @@ def test_second_held_out_lock_is_rejected(tmp_path, monkeypatch):
     assert json.loads(path.read_bytes())['freeze'] == 'first'
 
 
-def test_summary_rederives_metrics_and_limits_holm_families():
-    settings = replace(run.SETTINGS, per_lag=4)
-    size = sum(len(line.encode('utf-8')) for line in run.PROSE['held_out'])
-    rows = [{
+@pytest.mark.parametrize(('freeze', 'head', 'changes', 'status', 'error'), [
+    ('a' * 40, None, None, '', None),
+    ('a' * 39, None, None, '', 'full SHA'),
+    ('a' * 40, 'b' * 40, None, '', 'direct child'),
+    ('a' * 40, None, 'A\textra.py', '', 'exactly the five registered additions'),
+    ('a' * 40, None, None, '?? extra.py', 'checkout must be clean'),
+], ids=['clean', 'short-sha', 'wrong-parentage', 'wrong-files', 'dirty'])
+def test_verify_freeze(monkeypatch, freeze, head, changes, status, error):
+    responses = {
+        ('rev-list', '--parents', '-n', '1', 'HEAD'): head or f'{freeze} {run.BASE}',
+        ('diff', '--name-status', '--no-renames', run.BASE, freeze): (
+            changes or '\n'.join(f'A\t{name}' for name in run.FREEZE_FILES)
+        ),
+        ('status', '--porcelain', '--untracked-files=all'): status,
+    }
+    calls = []
+
+    def git(*args):
+        calls.append(args)
+        return responses[args]
+
+    monkeypatch.setattr(run, '_git', git)
+    if error is None:
+        run.verify_freeze(freeze)
+    else:
+        with pytest.raises(ValidationError, match=error):
+            run.verify_freeze(freeze)
+    checked = 0 if len(freeze) != 40 else 1 if head else 2 if changes else 3
+    assert calls == list(responses)[:checked]
+
+
+@pytest.mark.parametrize(('gitdir', 'executables', 'lookups', 'selected'), [
+    (None, {'git': '/usr/bin/git'}, ['git'], '/usr/bin/git'),
+    ('C:/repo/.git/worktrees/w41', {'git.exe': '/mnt/c/Git With Spaces/git.exe'},
+     ['git.exe'], '/mnt/c/Git With Spaces/git.exe'),
+    ('C:/repo/.git/worktrees/w41', {'git': '/usr/bin/git'}, ['git.exe', 'git'], '/usr/bin/git'),
+], ids=['native', 'windows-worktree', 'fallback'])
+def test_git_resolves_executable(tmp_path, monkeypatch, gitdir, executables, lookups, selected):
+    if gitdir:
+        (tmp_path / '.git').write_text(f'gitdir: {gitdir}\n', encoding='utf-8')
+    else:
+        (tmp_path / '.git').mkdir()
+    monkeypatch.setattr(run, 'REPO', tmp_path)
+    checked = []
+
+    def which(name):
+        checked.append(name)
+        return executables.get(name)
+
+    def execute(args, *, cwd, capture_output, text):
+        assert args == [selected, 'rev-parse', 'HEAD']
+        assert cwd == tmp_path and capture_output and text
+        return subprocess.CompletedProcess(args, 0, stdout='abc123\n', stderr='')
+
+    monkeypatch.setattr(run.shutil, 'which', which)
+    monkeypatch.setattr(run.subprocess, 'run', execute)
+    assert run._git('rev-parse', 'HEAD') == 'abc123'
+    assert checked == lookups
+
+
+def test_git_reports_failed_command(tmp_path, monkeypatch):
+    monkeypatch.setattr(run, 'REPO', tmp_path)
+    monkeypatch.setattr(run.shutil, 'which', lambda name: f'/usr/bin/{name}')
+    monkeypatch.setattr(run.subprocess, 'run', lambda args, **kwargs: subprocess.CompletedProcess(
+        args, 128, stdout='', stderr='  broken gitdir\n',
+    ))
+    with pytest.raises(ValidationError, match='git status failed: broken gitdir'):
+        run._git('status')
+
+
+def test_git_requires_executable(tmp_path, monkeypatch, forbid_call):
+    monkeypatch.setattr(run, 'REPO', tmp_path)
+    monkeypatch.setattr(run.shutil, 'which', lambda name: None)
+    monkeypatch.setattr(run.subprocess, 'run', forbid_call)
+    with pytest.raises(ValidationError, match='git executable unavailable'):
+        run._git('status')
+
+
+def _synthetic_row(seed, arm, size):
+    return {
         'seed': seed, 'arm': arm, 'params': 200, 'backbone_params': 100,
         'counts': {str(lag): {'correct': 1 + (arm != 'pure_tmt0'), 'total': 4} for lag in run.LAGS},
         'prose': {'nll_nats': size * math.log(2), 'bytes': size},
         'stream': {'tokens': run.STREAM_BYTES, 'seconds': 2.0, 'attention_peak_bytes': 4, 'recurrent_peak_bytes': 8},
+    }
+
+
+def test_run_journals_mocked_cells_and_publishes_summary(tmp_path, monkeypatch, forbid_call):
+    seeds = (101, 202)
+    freeze = 'a' * 40
+    settings = replace(run.SETTINGS, updates=1, per_lag=4)
+    root = tmp_path / 'run'
+    output, lock, journal = (root / name for name in ('held_out.json', 'lock', 'rows.jsonl'))
+    monkeypatch.setattr(run, 'ROOT', root)
+    monkeypatch.setattr(run, 'OUTPUT', output)
+    monkeypatch.setattr(run, 'LOCK', lock)
+    monkeypatch.setattr(run, 'JOURNAL', journal)
+    monkeypatch.setattr(run, 'HELDOUT_SEEDS', seeds)
+    monkeypatch.setattr(run, 'SETTINGS', settings)
+    monkeypatch.setattr(run, 'PROSE', {'held_out': ('synthetic.',)})
+    monkeypatch.setattr(run, 'ByteModel', lambda arm: arm)
+    monkeypatch.setattr(run, 'parameter_count', lambda arm, backbone_only=False: 100 if backbone_only else 200)
+    monkeypatch.setattr(run, '_run_arm', forbid_call)
+    monkeypatch.setattr(run, 'as_completed', reversed)
+    verified, submitted = [], []
+
+    def verify(candidate):
+        assert not lock.exists() and not journal.exists()
+        verified.append(candidate)
+
+    class InlinePool:
+        def __init__(self, *, max_workers, mp_context):
+            assert max_workers == 4 and mp_context.get_start_method() == 'spawn'
+            assert verified == [freeze] and lock.is_file() and journal.is_file()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exception):
+            pass
+
+        def submit(self, worker, job):
+            assert worker is forbid_call
+            seed, arm, mode, job_settings = job
+            assert mode == 'held_out' and job_settings == settings
+            submitted.append((seed, arm))
+            future = Future()
+            future.set_result({**_synthetic_row(seed, arm, len('synthetic.')), 'wall_seconds': 1.0})
+            return future
+
+    monkeypatch.setattr(run, 'verify_freeze', verify)
+    monkeypatch.setattr(run, 'ProcessPoolExecutor', InlinePool)
+    result = run.run('held_out', 4, str(output), lock=str(lock), freeze=freeze, settings=settings)
+
+    expected = [(seed, arm) for seed in seeds for arm in model.ARMS]
+    assert submitted == expected
+    journal_bytes = journal.read_bytes()
+    journal_rows = [json.loads(line) for line in journal_bytes.splitlines()]
+    assert [(row['seed'], row['arm']) for row in journal_rows] == expected[::-1]
+    assert result['rows'] == journal_rows[::-1]
+    assert result['journal_sha256'] == hashlib.sha256(journal_bytes).hexdigest()
+    assert output.read_bytes() == run._json(result)
+    assert result['summary']['arms']['pure_tmt0']['recall@16'] == 0.25
+
+
+def test_summary_rederives_metrics_and_limits_holm_families():
+    settings = replace(run.SETTINGS, per_lag=4)
+    size = sum(len(line.encode('utf-8')) for line in run.PROSE['held_out'])
+    rows = [{
+        **_synthetic_row(seed, arm, size),
         'recall@16': 1.0, 'prose_bpb': 999,
     } for seed in run.HELDOUT_SEEDS for arm in model.ARMS]
     result = run.summarize(rows[::-1], run.HELDOUT_SEEDS, settings, held_out=True)
@@ -260,3 +440,38 @@ def test_summary_rederives_metrics_and_limits_holm_families():
         run._json({'t': math.inf})
     with pytest.raises(ValidationError, match='duplicating'):
         run.summarize(rows + rows[:1], run.HELDOUT_SEEDS, settings, held_out=True)
+
+
+def test_summary_paired_t_with_nonzero_seed_variance(monkeypatch):
+    seeds = tuple(range(101, 109))
+    monkeypatch.setattr(run, 'HELDOUT_SEEDS', seeds)
+    monkeypatch.setattr(run, 'PROSE', {'held_out': ('synthetic.',)})
+    settings = replace(run.SETTINGS, per_lag=4)
+    rows = [_synthetic_row(seed, arm, len('synthetic.')) for seed in seeds for arm in model.ARMS]
+    for row in rows:
+        anchor_correct = 1 + row['seed'] % 2
+        row['counts']['16']['correct'] = anchor_correct + (
+            row['arm'] == 'tmt0_global_attn' and anchor_correct == 1
+        )
+
+    result = run.summarize(rows[::-1], seeds, settings, held_out=True)
+    contrast = next(row for row in result['families']['recall']
+                    if (row['arm'], row['metric']) == ('tmt0_global_attn', 'recall@16'))
+    assert contrast['per_seed_diffs'] == [0.0, 0.25] * 4
+    assert contrast['df'] == 7
+    assert contrast['mean_diff'] == 0.125
+    assert contrast['t_stat'] == pytest.approx(math.sqrt(7))
+    assert contrast['p_raw'] == pytest.approx(0.03314550026)
+    # Three zero-p contrasts at the other lags precede this one in the 20-test family.
+    assert contrast['p_holm'] == pytest.approx(17 * 0.03314550026)
+
+
+@pytest.mark.parametrize('tokens', [True, 1.0], ids=['bool', 'float'])
+def test_summary_requires_integer_stream_tokens(monkeypatch, tokens):
+    monkeypatch.setattr(run, 'STREAM_BYTES', 1)
+    monkeypatch.setattr(run, 'PROSE', {'dev': ('synthetic.',)})
+    settings = replace(run.SETTINGS, per_lag=4)
+    rows = [_synthetic_row(11, arm, len('synthetic.')) for arm in model.ARMS]
+    rows[0]['stream']['tokens'] = tokens
+    with pytest.raises(ValidationError, match='invalid journal streaming counts'):
+        run.summarize(rows, (11,), settings, held_out=False)
