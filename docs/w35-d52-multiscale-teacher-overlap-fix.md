@@ -1,0 +1,604 @@
+# Wave 35 D#52 newest-match teacher and overlap-resistant admission
+
+The witness-gated writer still fills the 16-slot bank with the recurring value bytes. At load 0.40, multi-scale K16 retention is 100.00% adjacent, 100.00% multi-byte, and 99.74% under lexical overlap. Code writes at that load are 0.00% adjacent, 0.00% multi-byte, and 0.70% lexical overlap (0.006998, 1672/238909). Conditional accuracy given a hit on the broken layouts is 100.00% and 100.00% multi-byte (context 99.35% and 97.71%) and 99.80% and 99.48% under lexical overlap (context 98.41% and 99.34%). The paired conditional tests against the carried arm stay unavailable on the broken layouts when that arm retains no probes. The frozen teachers select the newest match. [Preregistration](w35-d52-multiscale-teacher-overlap-fix-prereg.md)
+
+## Design
+
+Eight held-out seeds, three regimes, and three code loads produced 55,296 probes per arm. Each cell has 1,536 probes. The fits took 846.1 seconds on four workers on Host R WSL1 Ubuntu. All three banks hold 16 slots outside a 24-byte window. The base model has 42,646 parameters. Each reader has 32,898 parameters, so the multi-scale reader matches the carried reader and the context reader with no extra tensors. The writer adds none. Context surprise cutoffs were 2.965 to 2.972. The multi-scale admission cutoffs were 0.270 to 0.271, and the profile gaps were 0.148 to 0.151. Every seed admitted 4 byte types and kept 26 witness bytes. An offer scores 1 only when the byte is in that cluster and one of the four preceding bytes is a witness. Overlap used for the newest-match rule zeros rarity outside the witness set. Slot indexes are cast to signed integers before subtraction. Among matching slots, attention ranks by position with a margin larger than the clipped cosine scale.
+
+Holm uses paired within-seed rates of `w35_multiscale_kv` minus each baseline, with seven degrees of freedom. Recall, unrestricted recall, recall given a hit, and retention are families of 72. The code-write family has 12 tests. An unavailable conditional contrast stays in its family with a placeholder raw p-value of 1.0 and therefore ranks last; the published row has no p-value. Pooled count ratios match the seed means for recall and retention because every seed has 192 probes in a cell. The tables below use the pooled ratios. Conditional recall pools correct hits over hits.
+
+The runner fsynced all eight rows to `/var/tmp/tmt-w35-d52-multiscale-fix/held_out.rows.jsonl`, sorted the reloaded journal by seed, and published `/var/tmp/tmt-w35-d52-multiscale-fix/held_out.json` only after the frozen contrast functions agreed. No seed was refit.
+
+## Adjacent control
+
+### Load 0.00
+
+| Cell | Arm | Retained | Recall | Unrestricted | Given a hit |
+| --- | --- | --- | --- | --- | --- |
+| K8 | carried | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+| K8 | context | 0.00% (0/1536) | 23.44% | 0.00% | — |
+| K8 | multi | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+| K16 | carried | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+| K16 | context | 0.00% (0/1536) | 25.13% | 0.00% | — |
+| K16 | multi | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+| revised | carried | 97.98% (1505/1536) | 97.98% | 97.98% | 100.00% (1505 hits) |
+| revised | context | 2.47% (38/1536) | 29.17% | 2.60% | 100.00% (38 hits) |
+| revised | multi | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+| unrevised | carried | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+| unrevised | context | 0.00% (0/1536) | 25.26% | 0.39% | — |
+| unrevised | multi | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+
+Code writes: carried 0 offers; context 0 offers; multi 0 offers.
+
+### Load 0.15
+
+| Cell | Arm | Retained | Recall | Unrestricted | Given a hit |
+| --- | --- | --- | --- | --- | --- |
+| K8 | carried | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+| K8 | context | 0.00% (0/1536) | 24.74% | 0.00% | — |
+| K8 | multi | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+| K16 | carried | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+| K16 | context | 0.00% (0/1536) | 24.93% | 0.00% | — |
+| K16 | multi | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+| revised | carried | 97.92% (1504/1536) | 97.92% | 97.92% | 100.00% (1504 hits) |
+| revised | context | 3.19% (49/1536) | 28.65% | 3.12% | 100.00% (49 hits) |
+| revised | multi | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+| unrevised | carried | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+| unrevised | context | 0.00% (0/1536) | 25.39% | 0.46% | — |
+| unrevised | multi | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+
+Code writes: carried 0/98386 (0.00%); context 3724/98386 (3.79%); multi 0/98386 (0.00%).
+
+### Load 0.40
+
+| Cell | Arm | Retained | Recall | Unrestricted | Given a hit |
+| --- | --- | --- | --- | --- | --- |
+| K8 | carried | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+| K8 | context | 0.00% (0/1536) | 24.02% | 0.00% | — |
+| K8 | multi | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+| K16 | carried | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+| K16 | context | 0.00% (0/1536) | 25.26% | 0.00% | — |
+| K16 | multi | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+| revised | carried | 97.79% (1502/1536) | 97.79% | 97.79% | 100.00% (1502 hits) |
+| revised | context | 1.56% (24/1536) | 28.06% | 1.82% | 100.00% (24 hits) |
+| revised | multi | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+| unrevised | carried | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+| unrevised | context | 0.00% (0/1536) | 25.33% | 0.26% | — |
+| unrevised | multi | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+
+Code writes: carried 0/193334 (0.00%); context 7975/193334 (4.12%); multi 0/193334 (0.00%).
+
+## Broken adjacency, multi-byte separators
+
+### Load 0.00
+
+| Cell | Arm | Retained | Recall | Unrestricted | Given a hit |
+| --- | --- | --- | --- | --- | --- |
+| K8 | carried | 0.00% (0/1536) | 25.20% | 0.00% | — |
+| K8 | context | 47.85% (735/1536) | 60.16% | 20.70% | 96.87% (735 hits) |
+| K8 | multi | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+| K16 | carried | 0.00% (0/1536) | 25.59% | 0.00% | — |
+| K16 | context | 29.88% (459/1536) | 47.27% | 23.05% | 99.35% (459 hits) |
+| K16 | multi | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+| revised | carried | 0.00% (0/1536) | 27.21% | 0.00% | — |
+| revised | context | 37.17% (571/1536) | 49.61% | 16.60% | 97.72% (571 hits) |
+| revised | multi | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+| unrevised | carried | 0.00% (0/1536) | 24.87% | 0.00% | — |
+| unrevised | context | 32.03% (492/1536) | 48.89% | 17.45% | 99.59% (492 hits) |
+| unrevised | multi | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+
+Code writes: carried 0 offers; context 0 offers; multi 0 offers.
+
+### Load 0.15
+
+| Cell | Arm | Retained | Recall | Unrestricted | Given a hit |
+| --- | --- | --- | --- | --- | --- |
+| K8 | carried | 0.00% (0/1536) | 25.52% | 0.00% | — |
+| K8 | context | 47.85% (735/1536) | 60.22% | 20.83% | 96.87% (735 hits) |
+| K8 | multi | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+| K16 | carried | 0.00% (0/1536) | 25.59% | 0.00% | — |
+| K16 | context | 29.82% (458/1536) | 47.20% | 22.98% | 99.34% (458 hits) |
+| K16 | multi | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+| revised | carried | 0.00% (0/1536) | 25.33% | 0.00% | — |
+| revised | context | 37.11% (570/1536) | 49.54% | 16.67% | 97.37% (570 hits) |
+| revised | multi | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+| unrevised | carried | 0.00% (0/1536) | 24.09% | 0.00% | — |
+| unrevised | context | 31.97% (491/1536) | 48.24% | 17.77% | 99.80% (491 hits) |
+| unrevised | multi | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+
+Code writes: carried 393/141424 (0.28%); context 2531/141424 (1.79%); multi 0/141424 (0.00%).
+
+### Load 0.40
+
+| Cell | Arm | Retained | Recall | Unrestricted | Given a hit |
+| --- | --- | --- | --- | --- | --- |
+| K8 | carried | 0.00% (0/1536) | 23.89% | 0.00% | — |
+| K8 | context | 47.85% (735/1536) | 60.16% | 20.70% | 96.87% (735 hits) |
+| K8 | multi | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+| K16 | carried | 0.00% (0/1536) | 25.59% | 0.00% | — |
+| K16 | context | 29.88% (459/1536) | 47.20% | 23.11% | 99.35% (459 hits) |
+| K16 | multi | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+| revised | carried | 0.00% (0/1536) | 25.78% | 0.00% | — |
+| revised | context | 36.91% (567/1536) | 49.22% | 16.15% | 97.71% (567 hits) |
+| revised | multi | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+| unrevised | carried | 0.00% (0/1536) | 25.00% | 0.00% | — |
+| unrevised | context | 31.71% (487/1536) | 48.44% | 17.64% | 99.59% (487 hits) |
+| unrevised | multi | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+
+Code writes: carried 1076/273093 (0.39%); context 4710/273093 (1.72%); multi 0/273093 (0.00%).
+
+## Broken adjacency, lexical overlap
+
+### Load 0.00
+
+| Cell | Arm | Retained | Recall | Unrestricted | Given a hit |
+| --- | --- | --- | --- | --- | --- |
+| K8 | carried | 0.00% (0/1536) | 26.50% | 0.00% | — |
+| K8 | context | 48.50% (745/1536) | 59.77% | 20.77% | 97.45% (745 hits) |
+| K8 | multi | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+| K16 | carried | 0.00% (0/1536) | 24.22% | 0.00% | — |
+| K16 | context | 28.91% (444/1536) | 46.74% | 21.61% | 100.00% (444 hits) |
+| K16 | multi | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+| revised | carried | 0.00% (0/1536) | 25.00% | 0.00% | — |
+| revised | context | 36.72% (564/1536) | 49.48% | 16.67% | 98.58% (564 hits) |
+| revised | multi | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+| unrevised | carried | 0.00% (0/1536) | 24.67% | 0.00% | — |
+| unrevised | context | 33.92% (521/1536) | 50.59% | 17.12% | 99.42% (521 hits) |
+| unrevised | multi | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+
+Code writes: carried 0 offers; context 0 offers; multi 0 offers.
+
+### Load 0.15
+
+| Cell | Arm | Retained | Recall | Unrestricted | Given a hit |
+| --- | --- | --- | --- | --- | --- |
+| K8 | carried | 0.00% (0/1536) | 24.87% | 0.00% | — |
+| K8 | context | 37.50% (576/1536) | 52.60% | 18.82% | 97.92% (576 hits) |
+| K8 | multi | 99.61% (1530/1536) | 99.67% | 99.67% | 99.87% (1530 hits) |
+| K16 | carried | 0.00% (0/1536) | 25.07% | 0.00% | — |
+| K16 | context | 26.89% (413/1536) | 44.47% | 23.96% | 100.00% (413 hits) |
+| K16 | multi | 100.00% (1536/1536) | 100.00% | 100.00% | 100.00% (1536 hits) |
+| revised | carried | 0.00% (0/1536) | 25.59% | 0.00% | — |
+| revised | context | 31.71% (487/1536) | 47.07% | 18.82% | 99.38% (487 hits) |
+| revised | multi | 99.87% (1534/1536) | 99.87% | 99.87% | 100.00% (1534 hits) |
+| unrevised | carried | 0.00% (0/1536) | 25.20% | 0.00% | — |
+| unrevised | context | 30.01% (461/1536) | 46.03% | 20.25% | 99.78% (461 hits) |
+| unrevised | multi | 99.61% (1530/1536) | 99.48% | 99.48% | 99.80% (1530 hits) |
+
+Code writes: carried 4019/111500 (3.60%); context 47262/111500 (42.39%); multi 758/111500 (0.68%).
+
+### Load 0.40
+
+| Cell | Arm | Retained | Recall | Unrestricted | Given a hit |
+| --- | --- | --- | --- | --- | --- |
+| K8 | carried | 0.00% (0/1536) | 26.17% | 0.00% | — |
+| K8 | context | 31.25% (480/1536) | 48.76% | 20.12% | 97.50% (480 hits) |
+| K8 | multi | 99.61% (1530/1536) | 99.09% | 99.09% | 99.28% (1530 hits) |
+| K16 | carried | 0.00% (0/1536) | 24.09% | 0.00% | — |
+| K16 | context | 24.54% (377/1536) | 42.84% | 23.76% | 98.41% (377 hits) |
+| K16 | multi | 99.74% (1532/1536) | 99.54% | 99.54% | 99.80% (1532 hits) |
+| revised | carried | 0.00% (0/1536) | 24.67% | 0.00% | — |
+| revised | context | 29.62% (455/1536) | 44.86% | 20.70% | 99.34% (455 hits) |
+| revised | multi | 99.67% (1531/1536) | 99.28% | 99.28% | 99.48% (1531 hits) |
+| unrevised | carried | 0.00% (0/1536) | 25.78% | 0.00% | — |
+| unrevised | context | 27.80% (427/1536) | 46.22% | 20.57% | 99.77% (427 hits) |
+| unrevised | multi | 99.54% (1529/1536) | 99.09% | 99.09% | 99.48% (1529 hits) |
+
+Code writes: carried 8736/238909 (3.66%); context 95480/238909 (39.97%); multi 1672/238909 (0.70%).
+
+## Paired contrasts
+
+Differences are `w35_multiscale_kv` minus the named baseline. `n` is the number of seeds with both rates defined. Unavailable rows stayed in the Holm family through a placeholder raw p-value of 1.
+
+### `bank_hit`
+
+| Regime | Load | Cell | Baseline | n | Diff | 95% CI low | 95% CI high | p raw | Holm rank | p Holm |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| adjacent | 0.00 | K8 | carried | 8 | 0 | 0 | 0 | 1 | 64 | 1 |
+| adjacent | 0.00 | K8 | context | 8 | 1 | 1 | 1 | 0 | 1 | 0 |
+| adjacent | 0.00 | K16 | carried | 8 | 0 | 0 | 0 | 1 | 65 | 1 |
+| adjacent | 0.00 | K16 | context | 8 | 1 | 1 | 1 | 0 | 2 | 0 |
+| adjacent | 0.00 | revised | carried | 8 | 0.02018229166666664 | 0.008676664883029515 | 0.03168791845030378 | 0.004306694383594635 | 63 | 0.04306694383594635 |
+| adjacent | 0.00 | revised | context | 8 | 0.9752604166666667 | 0.9701878390635473 | 0.9803329942697862 | 6.578868126940193e-17 | 34 | 2.587110625844016e-15 |
+| adjacent | 0.00 | unrevised | carried | 8 | 0 | 0 | 0 | 1 | 66 | 1 |
+| adjacent | 0.00 | unrevised | context | 8 | 1 | 1 | 1 | 0 | 3 | 0 |
+| adjacent | 0.15 | K8 | carried | 8 | 0 | 0 | 0 | 1 | 67 | 1 |
+| adjacent | 0.15 | K8 | context | 8 | 1 | 1 | 1 | 0 | 4 | 0 |
+| adjacent | 0.15 | K16 | carried | 8 | 0 | 0 | 0 | 1 | 68 | 1 |
+| adjacent | 0.15 | K16 | context | 8 | 1 | 1 | 1 | 0 | 5 | 0 |
+| adjacent | 0.15 | revised | carried | 8 | 0.02083333333333334 | 0.01277078153046719 | 0.02889588513619949 | 0.0004862204375522644 | 62 | 0.005348424813074909 |
+| adjacent | 0.15 | revised | context | 8 | 0.9680989583333334 | 0.9626716870552717 | 0.973526229611395 | 1.111781659233909e-16 | 35 | 4.224770305088854e-15 |
+| adjacent | 0.15 | unrevised | carried | 8 | 0 | 0 | 0 | 1 | 69 | 1 |
+| adjacent | 0.15 | unrevised | context | 8 | 1 | 1 | 1 | 0 | 6 | 0 |
+| adjacent | 0.40 | K8 | carried | 8 | 0 | 0 | 0 | 1 | 70 | 1 |
+| adjacent | 0.40 | K8 | context | 8 | 1 | 1 | 1 | 0 | 7 | 0 |
+| adjacent | 0.40 | K16 | carried | 8 | 0 | 0 | 0 | 1 | 71 | 1 |
+| adjacent | 0.40 | K16 | context | 8 | 1 | 1 | 1 | 0 | 8 | 0 |
+| adjacent | 0.40 | revised | carried | 8 | 0.02213541666666666 | 0.01655436789985824 | 0.02771646543347507 | 3.26055066504065e-05 | 58 | 0.0004890825997560975 |
+| adjacent | 0.40 | revised | context | 8 | 0.984375 | 0.9786739149465256 | 0.9900760850534744 | 1.396246517068479e-16 | 36 | 5.166112113153372e-15 |
+| adjacent | 0.40 | unrevised | carried | 8 | 0 | 0 | 0 | 1 | 72 | 1 |
+| adjacent | 0.40 | unrevised | context | 8 | 1 | 1 | 1 | 0 | 9 | 0 |
+| nonadjacent_multibyte | 0.00 | K8 | carried | 8 | 1 | 1 | 1 | 0 | 10 | 0 |
+| nonadjacent_multibyte | 0.00 | K8 | context | 8 | 0.521484375 | 0.383879865815399 | 0.659088884184601 | 4.386931649570864e-05 | 59 | 0.0006141704309399209 |
+| nonadjacent_multibyte | 0.00 | K16 | carried | 8 | 1 | 1 | 1 | 0 | 11 | 0 |
+| nonadjacent_multibyte | 0.00 | K16 | context | 8 | 0.701171875 | 0.6734431135972834 | 0.7289006364027166 | 9.605926897447323e-11 | 40 | 3.169955876157617e-09 |
+| nonadjacent_multibyte | 0.00 | revised | carried | 8 | 1 | 1 | 1 | 0 | 12 | 0 |
+| nonadjacent_multibyte | 0.00 | revised | context | 8 | 0.6282552083333333 | 0.5342323053379033 | 0.7222781113287632 | 9.857095386707813e-07 | 56 | 1.675706215740328e-05 |
+| nonadjacent_multibyte | 0.00 | unrevised | carried | 8 | 1 | 1 | 1 | 0 | 13 | 0 |
+| nonadjacent_multibyte | 0.00 | unrevised | context | 8 | 0.6796875 | 0.6015528172646821 | 0.7578221827353179 | 1.610675575249821e-07 | 53 | 3.347766947717108e-06 |
+| nonadjacent_multibyte | 0.15 | K8 | carried | 8 | 1 | 1 | 1 | 0 | 14 | 0 |
+| nonadjacent_multibyte | 0.15 | K8 | context | 8 | 0.521484375 | 0.383879865815399 | 0.659088884184601 | 4.386931649570864e-05 | 60 | 0.0006141704309399209 |
+| nonadjacent_multibyte | 0.15 | K16 | carried | 8 | 1 | 1 | 1 | 0 | 15 | 0 |
+| nonadjacent_multibyte | 0.15 | K16 | context | 8 | 0.7018229166666667 | 0.6737242199525308 | 0.7299216133808026 | 1.046988534364359e-10 | 43 | 3.169955876157617e-09 |
+| nonadjacent_multibyte | 0.15 | revised | carried | 8 | 1 | 1 | 1 | 0 | 16 | 0 |
+| nonadjacent_multibyte | 0.15 | revised | context | 8 | 0.62890625 | 0.541363185291978 | 0.716449314708022 | 6.004809443447901e-07 | 55 | 1.080865699820622e-05 |
+| nonadjacent_multibyte | 0.15 | unrevised | carried | 8 | 1 | 1 | 1 | 0 | 17 | 0 |
+| nonadjacent_multibyte | 0.15 | unrevised | context | 8 | 0.6803385416666666 | 0.6033584985356175 | 0.7573185847977157 | 1.443856197625034e-07 | 51 | 3.176483634775074e-06 |
+| nonadjacent_multibyte | 0.40 | K8 | carried | 8 | 1 | 1 | 1 | 0 | 18 | 0 |
+| nonadjacent_multibyte | 0.40 | K8 | context | 8 | 0.521484375 | 0.383879865815399 | 0.659088884184601 | 4.386931649570864e-05 | 61 | 0.0006141704309399209 |
+| nonadjacent_multibyte | 0.40 | K16 | carried | 8 | 1 | 1 | 1 | 0 | 19 | 0 |
+| nonadjacent_multibyte | 0.40 | K16 | context | 8 | 0.701171875 | 0.6734431135972834 | 0.7289006364027166 | 9.605926897447323e-11 | 41 | 3.169955876157617e-09 |
+| nonadjacent_multibyte | 0.40 | revised | carried | 8 | 1 | 1 | 1 | 0 | 20 | 0 |
+| nonadjacent_multibyte | 0.40 | revised | context | 8 | 0.630859375 | 0.5446982200195983 | 0.7170205299804017 | 5.271036590780601e-07 | 54 | 1.001496952248314e-05 |
+| nonadjacent_multibyte | 0.40 | unrevised | carried | 8 | 1 | 1 | 1 | 0 | 21 | 0 |
+| nonadjacent_multibyte | 0.40 | unrevised | context | 8 | 0.6829427083333334 | 0.6075446460873116 | 0.7583407705793551 | 1.218448542111736e-07 | 50 | 2.802431646856992e-06 |
+| nonadjacent_lexical_overlap | 0.00 | K8 | carried | 8 | 1 | 1 | 1 | 0 | 22 | 0 |
+| nonadjacent_lexical_overlap | 0.00 | K8 | context | 8 | 0.5149739583333334 | 0.4045376596293265 | 0.6254102570373402 | 1.119565918213495e-05 | 57 | 0.0001791305469141591 |
+| nonadjacent_lexical_overlap | 0.00 | K16 | carried | 8 | 1 | 1 | 1 | 0 | 23 | 0 |
+| nonadjacent_lexical_overlap | 0.00 | K16 | context | 8 | 0.7109375 | 0.6833004648208545 | 0.7385745351791455 | 8.521314600322257e-11 | 39 | 2.897246964109567e-09 |
+| nonadjacent_lexical_overlap | 0.00 | revised | carried | 8 | 1 | 1 | 1 | 0 | 24 | 0 |
+| nonadjacent_lexical_overlap | 0.00 | revised | context | 8 | 0.6328125 | 0.5601749188791949 | 0.7054500811208051 | 1.594174737008147e-07 | 52 | 3.347766947717108e-06 |
+| nonadjacent_lexical_overlap | 0.00 | unrevised | carried | 8 | 1 | 1 | 1 | 0 | 25 | 0 |
+| nonadjacent_lexical_overlap | 0.00 | unrevised | context | 8 | 0.6608072916666667 | 0.6152914969212633 | 0.7063230864120702 | 4.613702136829812e-09 | 48 | 1.153425534207453e-07 |
+| nonadjacent_lexical_overlap | 0.15 | K8 | carried | 8 | 0.99609375 | 0.9940781120492834 | 0.9981093879507166 | 8.876044695940256e-20 | 28 | 4.009034989788879e-18 |
+| nonadjacent_lexical_overlap | 0.15 | K8 | context | 8 | 0.62109375 | 0.5540504279854601 | 0.6881370720145399 | 1.042939299903506e-07 | 49 | 2.503054319768414e-06 |
+| nonadjacent_lexical_overlap | 0.15 | K16 | carried | 8 | 1 | 1 | 1 | 0 | 26 | 0 |
+| nonadjacent_lexical_overlap | 0.15 | K16 | context | 8 | 0.7311197916666666 | 0.7107047189979211 | 0.7515348643354122 | 8.430604654779437e-12 | 37 | 3.035017675720597e-10 |
+| nonadjacent_lexical_overlap | 0.15 | revised | carried | 8 | 0.9986979166666666 | 0.9966822787159501 | 1.000713554617383 | 8.71529345606278e-20 | 27 | 4.009034989788879e-18 |
+| nonadjacent_lexical_overlap | 0.15 | revised | context | 8 | 0.681640625 | 0.6351824657589055 | 0.7280987842410945 | 4.286972629448074e-09 | 47 | 1.114612883656499e-07 |
+| nonadjacent_lexical_overlap | 0.15 | unrevised | carried | 8 | 0.99609375 | 0.9922340971731232 | 0.9999534028268768 | 8.378205668532715e-18 | 31 | 3.51884638078374e-16 |
+| nonadjacent_lexical_overlap | 0.15 | unrevised | context | 8 | 0.6959635416666666 | 0.6643977246419572 | 0.727529358691376 | 2.502527057758194e-10 | 44 | 7.257328467498762e-09 |
+| nonadjacent_lexical_overlap | 0.40 | K8 | carried | 8 | 0.99609375 | 0.9915866465241695 | 1.000600853475831 | 2.480771655084043e-17 | 32 | 1.017116378584458e-15 |
+| nonadjacent_lexical_overlap | 0.40 | K8 | context | 8 | 0.68359375 | 0.6410738208487879 | 0.7261136791512121 | 2.267109814452554e-09 | 46 | 6.121196499021896e-08 |
+| nonadjacent_lexical_overlap | 0.40 | K16 | carried | 8 | 0.9973958333333334 | 0.9941043103430369 | 1.00068735632363 | 2.723498915250317e-18 | 29 | 1.198339522710139e-16 |
+| nonadjacent_lexical_overlap | 0.40 | K16 | context | 8 | 0.751953125 | 0.7300036390460178 | 0.7739026109539822 | 1.149833135418113e-11 | 38 | 4.024415973963394e-10 |
+| nonadjacent_lexical_overlap | 0.40 | revised | carried | 8 | 0.9967447916666666 | 0.9915730663620163 | 1.001916516971317 | 6.46777656461004e-17 | 33 | 2.587110625844016e-15 |
+| nonadjacent_lexical_overlap | 0.40 | revised | context | 8 | 0.7005208333333334 | 0.6661563244335128 | 0.7348853422331539 | 4.327123465686018e-10 | 45 | 1.211594570392085e-08 |
+| nonadjacent_lexical_overlap | 0.40 | unrevised | carried | 8 | 0.9954427083333334 | 0.9918089653412936 | 0.9990764513253731 | 5.518019722448609e-18 | 30 | 2.372748480652902e-16 |
+| nonadjacent_lexical_overlap | 0.40 | unrevised | context | 8 | 0.7174479166666666 | 0.6889662558263242 | 0.7459295775070091 | 9.867373016531875e-11 | 42 | 3.169955876157617e-09 |
+
+### `recall`
+
+| Regime | Load | Cell | Baseline | n | Diff | 95% CI low | 95% CI high | p raw | Holm rank | p Holm |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| adjacent | 0.00 | K8 | carried | 8 | 0 | 0 | 0 | 1 | 64 | 1 |
+| adjacent | 0.00 | K8 | context | 8 | 0.765625 | 0.7352786574587604 | 0.7959713425412396 | 9.759265827624095e-11 | 34 | 3.806113672773397e-09 |
+| adjacent | 0.00 | K16 | carried | 8 | 0 | 0 | 0 | 1 | 65 | 1 |
+| adjacent | 0.00 | K16 | context | 8 | 0.7486979166666667 | 0.7347817404938726 | 0.7626140928394609 | 4.890452182560917e-13 | 9 | 3.137526972112986e-11 |
+| adjacent | 0.00 | revised | carried | 8 | 0.02018229166666664 | 0.008676664883029515 | 0.03168791845030378 | 0.004306694383594635 | 63 | 0.04306694383594635 |
+| adjacent | 0.00 | revised | context | 8 | 0.7083333333333334 | 0.6734991282654292 | 0.7431675384012375 | 4.402841343134694e-10 | 37 | 1.58502288352849e-08 |
+| adjacent | 0.00 | unrevised | carried | 8 | 0 | 0 | 0 | 1 | 66 | 1 |
+| adjacent | 0.00 | unrevised | context | 8 | 0.7473958333333334 | 0.7251932969106164 | 0.7695983697560503 | 1.299905399574542e-11 | 25 | 6.239545917957802e-10 |
+| adjacent | 0.15 | K8 | carried | 8 | 0 | 0 | 0 | 1 | 67 | 1 |
+| adjacent | 0.15 | K8 | context | 8 | 0.7526041666666666 | 0.7287548168061018 | 0.7764535165272315 | 2.042265236812872e-11 | 26 | 9.598646613020496e-10 |
+| adjacent | 0.15 | K16 | carried | 8 | 0 | 0 | 0 | 1 | 68 | 1 |
+| adjacent | 0.15 | K16 | context | 8 | 0.7506510416666667 | 0.7252148407223881 | 0.7760872426109454 | 3.262860044591717e-11 | 29 | 1.435658419620355e-09 |
+| adjacent | 0.15 | revised | carried | 8 | 0.02083333333333334 | 0.01277078153046719 | 0.02889588513619949 | 0.0004862204375522644 | 62 | 0.005348424813074909 |
+| adjacent | 0.15 | revised | context | 8 | 0.7135416666666666 | 0.682928733272042 | 0.7441546000612913 | 1.697186314051804e-10 | 35 | 6.449307993396855e-09 |
+| adjacent | 0.15 | unrevised | carried | 8 | 0 | 0 | 0 | 1 | 69 | 1 |
+| adjacent | 0.15 | unrevised | context | 8 | 0.74609375 | 0.7198904566406851 | 0.7722970433593149 | 4.190759490773008e-11 | 32 | 1.718211391216933e-09 |
+| adjacent | 0.40 | K8 | carried | 8 | 0 | 0 | 0 | 1 | 70 | 1 |
+| adjacent | 0.40 | K8 | context | 8 | 0.759765625 | 0.7350860608650127 | 0.7844451891349873 | 2.428071636550009e-11 | 28 | 1.092632236447504e-09 |
+| adjacent | 0.40 | K16 | carried | 8 | 0 | 0 | 0 | 1 | 71 | 1 |
+| adjacent | 0.40 | K16 | context | 8 | 0.7473958333333334 | 0.7326756950217209 | 0.7621159716449458 | 7.333524894143494e-13 | 11 | 4.589382406610793e-11 |
+| adjacent | 0.40 | revised | carried | 8 | 0.02213541666666666 | 0.01655436789985824 | 0.02771646543347507 | 3.26055066504065e-05 | 61 | 0.000391266079804878 |
+| adjacent | 0.40 | revised | context | 8 | 0.7194010416666667 | 0.6943944011228748 | 0.7444076822104587 | 3.899311624557808e-11 | 31 | 1.655020696431001e-09 |
+| adjacent | 0.40 | unrevised | carried | 8 | 0 | 0 | 0 | 1 | 72 | 1 |
+| adjacent | 0.40 | unrevised | context | 8 | 0.7467447916666667 | 0.7270042272603222 | 0.7664853560730113 | 5.748707224694428e-12 | 22 | 2.931840684594158e-10 |
+| nonadjacent_multibyte | 0.00 | K8 | carried | 8 | 0.748046875 | 0.732101238037639 | 0.763992511962361 | 1.275449462952308e-12 | 14 | 7.525151831418619e-11 |
+| nonadjacent_multibyte | 0.00 | K8 | context | 8 | 0.3984375 | 0.3016588874430955 | 0.4952161125569045 | 2.552833543787911e-05 | 58 | 0.0003829250315681866 |
+| nonadjacent_multibyte | 0.00 | K16 | carried | 8 | 0.744140625 | 0.7336186859917635 | 0.7546625640082365 | 7.214187716462283e-14 | 1 | 5.194215155852844e-12 |
+| nonadjacent_multibyte | 0.00 | K16 | context | 8 | 0.52734375 | 0.493635758186577 | 0.561051741813423 | 2.741699475917245e-09 | 41 | 8.773438322935184e-08 |
+| nonadjacent_multibyte | 0.00 | revised | carried | 8 | 0.7278645833333333 | 0.7114481639782548 | 0.7442810026884117 | 1.893106229558443e-12 | 17 | 1.060139488552728e-10 |
+| nonadjacent_multibyte | 0.00 | revised | context | 8 | 0.50390625 | 0.4482050637944597 | 0.5596074362055402 | 1.228933089895753e-07 | 55 | 2.212079561812356e-06 |
+| nonadjacent_multibyte | 0.00 | unrevised | carried | 8 | 0.7513020833333334 | 0.7294996253810945 | 0.7731045412855723 | 1.103703793924433e-11 | 23 | 5.518518969622164e-10 |
+| nonadjacent_multibyte | 0.00 | unrevised | context | 8 | 0.5110677083333334 | 0.4576659811122734 | 0.5644694355543933 | 8.329760433468686e-08 | 53 | 1.717420895167685e-06 |
+| nonadjacent_multibyte | 0.15 | K8 | carried | 8 | 0.7447916666666666 | 0.7320436529415897 | 0.7575396803917436 | 2.746621138541672e-13 | 5 | 1.867702374208337e-11 |
+| nonadjacent_multibyte | 0.15 | K8 | context | 8 | 0.3977864583333334 | 0.3011496331935972 | 0.4944232834730695 | 2.555673197553042e-05 | 59 | 0.0003829250315681866 |
+| nonadjacent_multibyte | 0.15 | K16 | carried | 8 | 0.744140625 | 0.7257496544981016 | 0.7625315955018984 | 3.589672860393981e-12 | 19 | 1.93842334461275e-10 |
+| nonadjacent_multibyte | 0.15 | K16 | context | 8 | 0.5279947916666666 | 0.493165446620421 | 0.5628241367129123 | 3.414357749370825e-09 | 42 | 1.058450902304956e-07 |
+| nonadjacent_multibyte | 0.15 | revised | carried | 8 | 0.7467447916666666 | 0.7342245590100999 | 0.7592650243232334 | 2.377093052276885e-13 | 4 | 1.640194206071051e-11 |
+| nonadjacent_multibyte | 0.15 | revised | context | 8 | 0.5045572916666666 | 0.4505503549662168 | 0.5585642283671165 | 9.839400129137541e-08 | 54 | 1.869486024536133e-06 |
+| nonadjacent_multibyte | 0.15 | unrevised | carried | 8 | 0.7591145833333334 | 0.7453944194321834 | 0.7728347472344833 | 4.020235849444778e-13 | 7 | 2.653355660633554e-11 |
+| nonadjacent_multibyte | 0.15 | unrevised | context | 8 | 0.517578125 | 0.4649684299588176 | 0.5701878200411824 | 6.881809934470111e-08 | 51 | 1.513998185583424e-06 |
+| nonadjacent_multibyte | 0.40 | K8 | carried | 8 | 0.7610677083333334 | 0.7497999496437571 | 0.7723354670229097 | 9.953348310435627e-14 | 2 | 7.066877300409295e-12 |
+| nonadjacent_multibyte | 0.40 | K8 | context | 8 | 0.3984375 | 0.3014073325023611 | 0.4954676674976389 | 2.596748355856958e-05 | 60 | 0.0003829250315681866 |
+| nonadjacent_multibyte | 0.40 | K16 | carried | 8 | 0.744140625 | 0.7225018339258781 | 0.7657794160741219 | 1.119583558811204e-11 | 24 | 5.518518969622164e-10 |
+| nonadjacent_multibyte | 0.40 | K16 | context | 8 | 0.5279947916666666 | 0.493165446620421 | 0.5628241367129123 | 3.414357749370825e-09 | 43 | 1.058450902304956e-07 |
+| nonadjacent_multibyte | 0.40 | revised | carried | 8 | 0.7421875 | 0.7284180714380053 | 0.7559569285619947 | 4.826964572481518e-13 | 8 | 3.137526972112986e-11 |
+| nonadjacent_multibyte | 0.40 | revised | context | 8 | 0.5078125 | 0.4548916066829412 | 0.5607333933170588 | 8.178194738893739e-08 | 52 | 1.717420895167685e-06 |
+| nonadjacent_multibyte | 0.40 | unrevised | carried | 8 | 0.75 | 0.7338748963942677 | 0.7661251036057323 | 1.354401077410382e-12 | 15 | 7.855526248980217e-11 |
+| nonadjacent_multibyte | 0.40 | unrevised | context | 8 | 0.515625 | 0.4700163195722042 | 0.5612336804277958 | 2.625813157305474e-08 | 48 | 6.780065253997735e-07 |
+| nonadjacent_lexical_overlap | 0.00 | K8 | carried | 8 | 0.7350260416666666 | 0.7169320185538802 | 0.753120064779453 | 3.491744626721583e-12 | 18 | 1.920459544696871e-10 |
+| nonadjacent_lexical_overlap | 0.00 | K8 | context | 8 | 0.40234375 | 0.3235617815372991 | 0.4811257184627009 | 6.093573359279952e-06 | 57 | 9.749717374847923e-05 |
+| nonadjacent_lexical_overlap | 0.00 | K16 | carried | 8 | 0.7578125 | 0.746410329893051 | 0.769214670106949 | 1.114391016665471e-13 | 3 | 7.800737116658297e-12 |
+| nonadjacent_lexical_overlap | 0.00 | K16 | context | 8 | 0.5325520833333334 | 0.4965892760982089 | 0.5685148905684578 | 4.019653402950835e-09 | 45 | 1.125502952826234e-07 |
+| nonadjacent_lexical_overlap | 0.00 | revised | carried | 8 | 0.75 | 0.7239782259496373 | 0.7760217740503627 | 3.848885340537212e-11 | 30 | 1.655020696431001e-09 |
+| nonadjacent_lexical_overlap | 0.00 | revised | context | 8 | 0.5052083333333334 | 0.4462817976095542 | 0.5641348690571125 | 1.780331689421425e-07 | 56 | 3.026563872016422e-06 |
+| nonadjacent_lexical_overlap | 0.00 | unrevised | carried | 8 | 0.7532552083333334 | 0.7380041398152225 | 0.7685062768514442 | 8.897211059032416e-13 | 13 | 5.33832663541945e-11 |
+| nonadjacent_lexical_overlap | 0.00 | unrevised | context | 8 | 0.494140625 | 0.4547496407686496 | 0.5335316092313505 | 1.275137011286404e-08 | 46 | 3.442869930473291e-07 |
+| nonadjacent_lexical_overlap | 0.15 | K8 | carried | 8 | 0.748046875 | 0.7329744488798863 | 0.7631193011201137 | 8.600706505853631e-13 | 12 | 5.246430968570715e-11 |
+| nonadjacent_lexical_overlap | 0.15 | K8 | context | 8 | 0.470703125 | 0.4251575862261024 | 0.5162486637738977 | 4.893108729808806e-08 | 50 | 1.125415007856025e-06 |
+| nonadjacent_lexical_overlap | 0.15 | K16 | carried | 8 | 0.7493489583333334 | 0.7308112978067318 | 0.7678866188599349 | 3.61410822656774e-12 | 20 | 1.93842334461275e-10 |
+| nonadjacent_lexical_overlap | 0.15 | K16 | context | 8 | 0.5553385416666667 | 0.5268390556482947 | 0.5838380276850388 | 5.928530410494297e-10 | 39 | 2.015700339568061e-08 |
+| nonadjacent_lexical_overlap | 0.15 | revised | carried | 8 | 0.7428385416666666 | 0.7237963628498424 | 0.7618807204834909 | 4.635372331113987e-12 | 21 | 2.410393612179273e-10 |
+| nonadjacent_lexical_overlap | 0.15 | revised | context | 8 | 0.5279947916666667 | 0.4775400547372625 | 0.578449528596071 | 4.487310871558338e-08 | 49 | 1.076954609174001e-06 |
+| nonadjacent_lexical_overlap | 0.15 | unrevised | carried | 8 | 0.7428385416666666 | 0.7262273531081465 | 0.7594497302251868 | 1.782947701031886e-12 | 16 | 1.016280189588175e-10 |
+| nonadjacent_lexical_overlap | 0.15 | unrevised | context | 8 | 0.5345052083333333 | 0.5101015563238822 | 0.5589088603427843 | 2.620830435423915e-10 | 36 | 9.697072611068485e-09 |
+| nonadjacent_lexical_overlap | 0.40 | K8 | carried | 8 | 0.7291666666666666 | 0.7148192505816237 | 0.7435140827517096 | 7.284733978747291e-13 | 10 | 4.589382406610793e-11 |
+| nonadjacent_lexical_overlap | 0.40 | K8 | context | 8 | 0.5032552083333334 | 0.469773971411926 | 0.5367364452547407 | 3.622981536028477e-09 | 44 | 1.058450902304956e-07 |
+| nonadjacent_lexical_overlap | 0.40 | K16 | carried | 8 | 0.7545572916666666 | 0.7305452422933625 | 0.7785693410399708 | 2.103232959285802e-11 | 27 | 9.674871612714691e-10 |
+| nonadjacent_lexical_overlap | 0.40 | K16 | context | 8 | 0.5670572916666667 | 0.5384156035877821 | 0.5956989797455514 | 5.305585340035021e-10 | 38 | 1.856954869012257e-08 |
+| nonadjacent_lexical_overlap | 0.40 | revised | carried | 8 | 0.74609375 | 0.7331873697838774 | 0.7590001302161226 | 2.95809093957037e-13 | 6 | 1.981920929512148e-11 |
+| nonadjacent_lexical_overlap | 0.40 | revised | context | 8 | 0.5442708333333333 | 0.4961762869931163 | 0.5923653796735502 | 2.607717405383744e-08 | 47 | 6.780065253997735e-07 |
+| nonadjacent_lexical_overlap | 0.40 | unrevised | carried | 8 | 0.7330729166666666 | 0.7065613386625607 | 0.7595844946707726 | 5.14337855754143e-11 | 33 | 2.057351423016572e-09 |
+| nonadjacent_lexical_overlap | 0.40 | unrevised | context | 8 | 0.5286458333333334 | 0.4969035351431353 | 0.5603881315235314 | 1.772842188335842e-09 | 40 | 5.850379221508279e-08 |
+
+### `unrestricted_recall`
+
+| Regime | Load | Cell | Baseline | n | Diff | 95% CI low | 95% CI high | p raw | Holm rank | p Holm |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| adjacent | 0.00 | K8 | carried | 8 | 0 | 0 | 0 | 1 | 64 | 1 |
+| adjacent | 0.00 | K8 | context | 8 | 1 | 1 | 1 | 0 | 1 | 0 |
+| adjacent | 0.00 | K16 | carried | 8 | 0 | 0 | 0 | 1 | 65 | 1 |
+| adjacent | 0.00 | K16 | context | 8 | 1 | 1 | 1 | 0 | 2 | 0 |
+| adjacent | 0.00 | revised | carried | 8 | 0.02018229166666664 | 0.008676664883029515 | 0.03168791845030378 | 0.004306694383594635 | 63 | 0.04306694383594635 |
+| adjacent | 0.00 | revised | context | 8 | 0.9739583333333334 | 0.9687539785232608 | 0.9791626881434059 | 7.946530674812565e-17 | 34 | 3.0991469631769e-15 |
+| adjacent | 0.00 | unrevised | carried | 8 | 0 | 0 | 0 | 1 | 66 | 1 |
+| adjacent | 0.00 | unrevised | context | 8 | 0.99609375 | 0.9922340971731232 | 0.9999534028268768 | 8.378205668532715e-18 | 28 | 3.770192550839722e-16 |
+| adjacent | 0.15 | K8 | carried | 8 | 0 | 0 | 0 | 1 | 67 | 1 |
+| adjacent | 0.15 | K8 | context | 8 | 1 | 1 | 1 | 0 | 3 | 0 |
+| adjacent | 0.15 | K16 | carried | 8 | 0 | 0 | 0 | 1 | 68 | 1 |
+| adjacent | 0.15 | K16 | context | 8 | 1 | 1 | 1 | 0 | 4 | 0 |
+| adjacent | 0.15 | revised | carried | 8 | 0.02083333333333334 | 0.01277078153046719 | 0.02889588513619949 | 0.0004862204375522644 | 62 | 0.005348424813074909 |
+| adjacent | 0.15 | revised | context | 8 | 0.96875 | 0.9640950835462599 | 0.9734049164537401 | 3.778351845122738e-17 | 30 | 1.624691293402777e-15 |
+| adjacent | 0.15 | unrevised | carried | 8 | 0 | 0 | 0 | 1 | 69 | 1 |
+| adjacent | 0.15 | unrevised | context | 8 | 0.9954427083333333 | 0.992652183949929 | 0.9982332327167375 | 8.691881501141272e-19 | 26 | 4.085184305536398e-17 |
+| adjacent | 0.40 | K8 | carried | 8 | 0 | 0 | 0 | 1 | 70 | 1 |
+| adjacent | 0.40 | K8 | context | 8 | 1 | 1 | 1 | 0 | 5 | 0 |
+| adjacent | 0.40 | K16 | carried | 8 | 0 | 0 | 0 | 1 | 71 | 1 |
+| adjacent | 0.40 | K16 | context | 8 | 1 | 1 | 1 | 0 | 6 | 0 |
+| adjacent | 0.40 | revised | carried | 8 | 0.02213541666666666 | 0.01655436789985824 | 0.02771646543347507 | 3.26055066504065e-05 | 61 | 0.000391266079804878 |
+| adjacent | 0.40 | revised | context | 8 | 0.9817708333333334 | 0.9760697482798589 | 0.9874719183868078 | 1.42237774584371e-16 | 35 | 5.405035434206097e-15 |
+| adjacent | 0.40 | unrevised | carried | 8 | 0 | 0 | 0 | 1 | 72 | 1 |
+| adjacent | 0.40 | unrevised | context | 8 | 0.9973958333333334 | 0.9941043103430369 | 1.00068735632363 | 2.723498915250317e-18 | 27 | 1.252809501015146e-16 |
+| nonadjacent_multibyte | 0.00 | K8 | carried | 8 | 1 | 1 | 1 | 0 | 7 | 0 |
+| nonadjacent_multibyte | 0.00 | K8 | context | 8 | 0.79296875 | 0.6596773082964287 | 0.9262601917035713 | 2.174100946546579e-06 | 60 | 3.034310325012231e-05 |
+| nonadjacent_multibyte | 0.00 | K16 | carried | 8 | 1 | 1 | 1 | 0 | 8 | 0 |
+| nonadjacent_multibyte | 0.00 | K16 | context | 8 | 0.76953125 | 0.6930166138968376 | 0.8460458861031624 | 5.908071616576379e-08 | 47 | 1.569012790772046e-06 |
+| nonadjacent_multibyte | 0.00 | revised | carried | 8 | 1 | 1 | 1 | 0 | 9 | 0 |
+| nonadjacent_multibyte | 0.00 | revised | context | 8 | 0.833984375 | 0.7484859169448838 | 0.9194828330551162 | 7.300939656211429e-08 | 50 | 1.679216120928629e-06 |
+| nonadjacent_multibyte | 0.00 | unrevised | carried | 8 | 1 | 1 | 1 | 0 | 10 | 0 |
+| nonadjacent_multibyte | 0.00 | unrevised | context | 8 | 0.8255208333333333 | 0.7336820331494593 | 0.9173596335172072 | 1.28454645169886e-07 | 54 | 2.484852912170866e-06 |
+| nonadjacent_multibyte | 0.15 | K8 | carried | 8 | 1 | 1 | 1 | 0 | 11 | 0 |
+| nonadjacent_multibyte | 0.15 | K8 | context | 8 | 0.7916666666666666 | 0.6586549234569168 | 0.9246784098764165 | 2.16736451786588e-06 | 59 | 3.034310325012231e-05 |
+| nonadjacent_multibyte | 0.15 | K16 | carried | 8 | 1 | 1 | 1 | 0 | 12 | 0 |
+| nonadjacent_multibyte | 0.15 | K16 | context | 8 | 0.7701822916666666 | 0.6943901055903233 | 0.8459744777430099 | 5.500121274948037e-08 | 46 | 1.569012790772046e-06 |
+| nonadjacent_multibyte | 0.15 | revised | carried | 8 | 1 | 1 | 1 | 0 | 13 | 0 |
+| nonadjacent_multibyte | 0.15 | revised | context | 8 | 0.8333333333333334 | 0.7514411938710666 | 0.9152254727956002 | 5.447100642110305e-08 | 45 | 1.569012790772046e-06 |
+| nonadjacent_multibyte | 0.15 | unrevised | carried | 8 | 1 | 1 | 1 | 0 | 14 | 0 |
+| nonadjacent_multibyte | 0.15 | unrevised | context | 8 | 0.822265625 | 0.7318703864326028 | 0.9126608635673972 | 1.183263291509936e-07 | 52 | 2.484852912170866e-06 |
+| nonadjacent_multibyte | 0.40 | K8 | carried | 8 | 1 | 1 | 1 | 0 | 15 | 0 |
+| nonadjacent_multibyte | 0.40 | K8 | context | 8 | 0.79296875 | 0.6611279481070694 | 0.9248095518929306 | 2.018426993708535e-06 | 58 | 3.027640490562802e-05 |
+| nonadjacent_multibyte | 0.40 | K16 | carried | 8 | 1 | 1 | 1 | 0 | 16 | 0 |
+| nonadjacent_multibyte | 0.40 | K16 | context | 8 | 0.7688802083333334 | 0.6911299517420504 | 0.8466304649246164 | 6.639773527754635e-08 | 49 | 1.593545646661112e-06 |
+| nonadjacent_multibyte | 0.40 | revised | carried | 8 | 1 | 1 | 1 | 0 | 17 | 0 |
+| nonadjacent_multibyte | 0.40 | revised | context | 8 | 0.8385416666666667 | 0.7551419823242946 | 0.9219413510090388 | 5.919527282094024e-08 | 48 | 1.569012790772046e-06 |
+| nonadjacent_multibyte | 0.40 | unrevised | carried | 8 | 1 | 1 | 1 | 0 | 18 | 0 |
+| nonadjacent_multibyte | 0.40 | unrevised | context | 8 | 0.8235677083333334 | 0.7326049504056226 | 0.9145304662610442 | 1.222104502428929e-07 | 53 | 2.484852912170866e-06 |
+| nonadjacent_lexical_overlap | 0.00 | K8 | carried | 8 | 1 | 1 | 1 | 0 | 19 | 0 |
+| nonadjacent_lexical_overlap | 0.00 | K8 | context | 8 | 0.7923177083333334 | 0.6648070326241624 | 0.9198283840425043 | 1.617492829011635e-06 | 57 | 2.587988526418617e-05 |
+| nonadjacent_lexical_overlap | 0.00 | K16 | carried | 8 | 1 | 1 | 1 | 0 | 20 | 0 |
+| nonadjacent_lexical_overlap | 0.00 | K16 | context | 8 | 0.7838541666666667 | 0.7153620100579247 | 0.8523463232754088 | 2.412262675399151e-08 | 41 | 7.719240561277283e-07 |
+| nonadjacent_lexical_overlap | 0.00 | revised | carried | 8 | 1 | 1 | 1 | 0 | 21 | 0 |
+| nonadjacent_lexical_overlap | 0.00 | revised | context | 8 | 0.8333333333333334 | 0.7467156065680365 | 0.9199510600986303 | 8.031594278924926e-08 | 51 | 1.766950741363484e-06 |
+| nonadjacent_lexical_overlap | 0.00 | unrevised | carried | 8 | 1 | 1 | 1 | 0 | 22 | 0 |
+| nonadjacent_lexical_overlap | 0.00 | unrevised | context | 8 | 0.8287760416666666 | 0.7543906260254546 | 0.9031614573078787 | 2.905595422023191e-08 | 42 | 9.007345808271893e-07 |
+| nonadjacent_lexical_overlap | 0.15 | K8 | carried | 8 | 0.9967447916666666 | 0.9944912399287513 | 0.9989983434045819 | 1.929374288198068e-19 | 25 | 9.260996583350726e-18 |
+| nonadjacent_lexical_overlap | 0.15 | K8 | context | 8 | 0.80859375 | 0.6999298624668869 | 0.9172576375331131 | 4.717474607674888e-07 | 56 | 8.019706833047309e-06 |
+| nonadjacent_lexical_overlap | 0.15 | K16 | carried | 8 | 1 | 1 | 1 | 0 | 23 | 0 |
+| nonadjacent_lexical_overlap | 0.15 | K16 | context | 8 | 0.7604166666666666 | 0.6964221456577888 | 0.8244111876755444 | 1.858446846736907e-08 | 40 | 6.132874594231794e-07 |
+| nonadjacent_lexical_overlap | 0.15 | revised | carried | 8 | 0.9986979166666666 | 0.9966822787159501 | 1.000713554617383 | 8.71529345606278e-20 | 24 | 4.270493793470762e-18 |
+| nonadjacent_lexical_overlap | 0.15 | revised | context | 8 | 0.810546875 | 0.7309717113162534 | 0.8901220386837466 | 5.410388933696709e-08 | 44 | 1.569012790772046e-06 |
+| nonadjacent_lexical_overlap | 0.15 | unrevised | carried | 8 | 0.9947916666666666 | 0.9901367502129266 | 0.9994465831204067 | 3.138061525970498e-17 | 29 | 1.380747071427019e-15 |
+| nonadjacent_lexical_overlap | 0.15 | unrevised | context | 8 | 0.7923177083333334 | 0.7322333249888403 | 0.8524020916778264 | 9.011200699682998e-09 | 37 | 3.244032251885879e-07 |
+| nonadjacent_lexical_overlap | 0.40 | K8 | carried | 8 | 0.9908854166666666 | 0.984838502814517 | 0.9969323305188162 | 2.013490786133113e-16 | 36 | 7.449915908692517e-15 |
+| nonadjacent_lexical_overlap | 0.40 | K8 | context | 8 | 0.7897135416666666 | 0.6965879416849459 | 0.8828391416483874 | 1.92005263110713e-07 | 55 | 3.456094735992835e-06 |
+| nonadjacent_lexical_overlap | 0.40 | K16 | carried | 8 | 0.9954427083333334 | 0.9905398304307288 | 1.000345586235938 | 4.492032094976516e-17 | 31 | 1.886653479890137e-15 |
+| nonadjacent_lexical_overlap | 0.40 | K16 | context | 8 | 0.7578125 | 0.6960580547699697 | 0.8195669452300303 | 1.485929425824373e-08 | 39 | 5.052160047802868e-07 |
+| nonadjacent_lexical_overlap | 0.40 | revised | carried | 8 | 0.9928385416666666 | 0.9876668163620163 | 0.998010266971317 | 6.6480163437712e-17 | 33 | 2.65920653750848e-15 |
+| nonadjacent_lexical_overlap | 0.40 | revised | context | 8 | 0.7858072916666666 | 0.7137899458043324 | 0.8578246375290008 | 3.358558160963772e-08 | 43 | 1.007567448289131e-06 |
+| nonadjacent_lexical_overlap | 0.40 | unrevised | carried | 8 | 0.9908854166666666 | 0.9858128390635472 | 0.995957994269786 | 5.886169165137356e-17 | 32 | 2.413329357706316e-15 |
+| nonadjacent_lexical_overlap | 0.40 | unrevised | context | 8 | 0.78515625 | 0.7228885859857361 | 0.8474239140142639 | 1.230234121325875e-08 | 38 | 4.305819424640561e-07 |
+
+### `acc_given_hit`
+
+| Regime | Load | Cell | Baseline | n | Diff | 95% CI low | 95% CI high | p raw | Holm rank | p Holm |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| adjacent | 0.00 | K8 | carried | 8 | 0 | 0 | 0 | 1 | 23 | 1 |
+| adjacent | 0.00 | K8 | context | 0 | — | — | — | — | — | — |
+| adjacent | 0.00 | K16 | carried | 8 | 0 | 0 | 0 | 1 | 25 | 1 |
+| adjacent | 0.00 | K16 | context | 0 | — | — | — | — | — | — |
+| adjacent | 0.00 | revised | carried | 8 | 0 | 0 | 0 | 1 | 27 | 1 |
+| adjacent | 0.00 | revised | context | 8 | 0 | 0 | 0 | 1 | 28 | 1 |
+| adjacent | 0.00 | unrevised | carried | 8 | 0 | 0 | 0 | 1 | 29 | 1 |
+| adjacent | 0.00 | unrevised | context | 0 | — | — | — | — | — | — |
+| adjacent | 0.15 | K8 | carried | 8 | 0 | 0 | 0 | 1 | 31 | 1 |
+| adjacent | 0.15 | K8 | context | 0 | — | — | — | — | — | — |
+| adjacent | 0.15 | K16 | carried | 8 | 0 | 0 | 0 | 1 | 33 | 1 |
+| adjacent | 0.15 | K16 | context | 0 | — | — | — | — | — | — |
+| adjacent | 0.15 | revised | carried | 8 | 0 | 0 | 0 | 1 | 35 | 1 |
+| adjacent | 0.15 | revised | context | 8 | 0 | 0 | 0 | 1 | 36 | 1 |
+| adjacent | 0.15 | unrevised | carried | 8 | 0 | 0 | 0 | 1 | 37 | 1 |
+| adjacent | 0.15 | unrevised | context | 0 | — | — | — | — | — | — |
+| adjacent | 0.40 | K8 | carried | 8 | 0 | 0 | 0 | 1 | 39 | 1 |
+| adjacent | 0.40 | K8 | context | 0 | — | — | — | — | — | — |
+| adjacent | 0.40 | K16 | carried | 8 | 0 | 0 | 0 | 1 | 41 | 1 |
+| adjacent | 0.40 | K16 | context | 0 | — | — | — | — | — | — |
+| adjacent | 0.40 | revised | carried | 8 | 0 | 0 | 0 | 1 | 43 | 1 |
+| adjacent | 0.40 | revised | context | 8 | 0 | 0 | 0 | 1 | 44 | 1 |
+| adjacent | 0.40 | unrevised | carried | 8 | 0 | 0 | 0 | 1 | 45 | 1 |
+| adjacent | 0.40 | unrevised | context | 0 | — | — | — | — | — | — |
+| nonadjacent_multibyte | 0.00 | K8 | carried | 0 | — | — | — | — | — | — |
+| nonadjacent_multibyte | 0.00 | K8 | context | 8 | 0.03195965475136665 | 0.01188948752942549 | 0.05202982197330782 | 0.007024899105228009 | 6 | 0.4706682400502766 |
+| nonadjacent_multibyte | 0.00 | K16 | carried | 0 | — | — | — | — | — | — |
+| nonadjacent_multibyte | 0.00 | K16 | context | 8 | 0.006495301271420673 | -0.001056215820852379 | 0.01404681836369372 | 0.08144406109190901 | 11 | 1 |
+| nonadjacent_multibyte | 0.00 | revised | carried | 0 | — | — | — | — | — | — |
+| nonadjacent_multibyte | 0.00 | revised | context | 8 | 0.02125031618139565 | 0.009161862850813027 | 0.03333876951197828 | 0.004258865274868706 | 3 | 0.2981205692408094 |
+| nonadjacent_multibyte | 0.00 | unrevised | carried | 0 | — | — | — | — | — | — |
+| nonadjacent_multibyte | 0.00 | unrevised | context | 8 | 0.002961601307189532 | -0.001712959999227444 | 0.007636162613606508 | 0.177772705779041 | 14 | 1 |
+| nonadjacent_multibyte | 0.15 | K8 | carried | 0 | — | — | — | — | — | — |
+| nonadjacent_multibyte | 0.15 | K8 | context | 8 | 0.03195965475136665 | 0.01188948752942549 | 0.05202982197330782 | 0.007024899105228009 | 7 | 0.4706682400502766 |
+| nonadjacent_multibyte | 0.15 | K16 | carried | 0 | — | — | — | — | — | — |
+| nonadjacent_multibyte | 0.15 | K16 | context | 8 | 0.006538977022643597 | -0.001068584362561849 | 0.01414653840784904 | 0.08161344919355254 | 13 | 1 |
+| nonadjacent_multibyte | 0.15 | revised | carried | 0 | — | — | — | — | — | — |
+| nonadjacent_multibyte | 0.15 | revised | context | 8 | 0.02372824306659022 | 0.00992785059050748 | 0.03752863554267295 | 0.004775028659775538 | 4 | 0.3294769775245121 |
+| nonadjacent_multibyte | 0.15 | unrevised | carried | 0 | — | — | — | — | — | — |
+| nonadjacent_multibyte | 0.15 | unrevised | context | 8 | 0.001736111111111105 | -0.002369139325681852 | 0.005841361547904062 | 0.3506166628202019 | 20 | 1 |
+| nonadjacent_multibyte | 0.40 | K8 | carried | 0 | — | — | — | — | — | — |
+| nonadjacent_multibyte | 0.40 | K8 | context | 8 | 0.03195965475136665 | 0.01188948752942549 | 0.05202982197330782 | 0.007024899105228009 | 8 | 0.4706682400502766 |
+| nonadjacent_multibyte | 0.40 | K16 | carried | 0 | — | — | — | — | — | — |
+| nonadjacent_multibyte | 0.40 | K16 | context | 8 | 0.006495301271420673 | -0.001056215820852379 | 0.01404681836369372 | 0.08144406109190901 | 12 | 1 |
+| nonadjacent_multibyte | 0.40 | revised | carried | 0 | — | — | — | — | — | — |
+| nonadjacent_multibyte | 0.40 | revised | context | 8 | 0.0210879325847431 | 0.008101371087552786 | 0.03407449408193342 | 0.006376678369109922 | 5 | 0.4336141290994747 |
+| nonadjacent_multibyte | 0.40 | unrevised | carried | 0 | — | — | — | — | — | — |
+| nonadjacent_multibyte | 0.40 | unrevised | context | 8 | 0.003813646670789525 | -0.002523214856876066 | 0.01015050819845512 | 0.197716474236204 | 17 | 1 |
+| nonadjacent_lexical_overlap | 0.00 | K8 | carried | 0 | — | — | — | — | — | — |
+| nonadjacent_lexical_overlap | 0.00 | K8 | context | 8 | 0.02488424387300789 | 0.01230749482424193 | 0.03746099292177385 | 0.002264474804986135 | 1 | 0.1630421859590017 |
+| nonadjacent_lexical_overlap | 0.00 | K16 | carried | 0 | — | — | — | — | — | — |
+| nonadjacent_lexical_overlap | 0.00 | K16 | context | 8 | 0 | 0 | 0 | 1 | 61 | 1 |
+| nonadjacent_lexical_overlap | 0.00 | revised | carried | 0 | — | — | — | — | — | — |
+| nonadjacent_lexical_overlap | 0.00 | revised | context | 8 | 0.0122558582931185 | 0.0009278294582901365 | 0.02358388712794686 | 0.03764484372885827 | 9 | 1 |
+| nonadjacent_lexical_overlap | 0.00 | unrevised | carried | 0 | — | — | — | — | — | — |
+| nonadjacent_lexical_overlap | 0.00 | unrevised | context | 8 | 0.004794034090909088 | -0.002794948482553994 | 0.01238301666437217 | 0.1788816247163082 | 15 | 1 |
+| nonadjacent_lexical_overlap | 0.15 | K8 | carried | 0 | — | — | — | — | — | — |
+| nonadjacent_lexical_overlap | 0.15 | K8 | context | 8 | 0.01940396917575118 | 0.008841306165985063 | 0.02996663218551731 | 0.003379952646591095 | 2 | 0.2399766379079677 |
+| nonadjacent_lexical_overlap | 0.15 | K16 | carried | 0 | — | — | — | — | — | — |
+| nonadjacent_lexical_overlap | 0.15 | K16 | context | 8 | 0 | 0 | 0 | 1 | 66 | 1 |
+| nonadjacent_lexical_overlap | 0.15 | revised | carried | 0 | — | — | — | — | — | — |
+| nonadjacent_lexical_overlap | 0.15 | revised | context | 8 | 0.00603496115427303 | -0.003599688005996539 | 0.0156696103145426 | 0.1821156811274575 | 16 | 1 |
+| nonadjacent_lexical_overlap | 0.15 | unrevised | carried | 0 | — | — | — | — | — | — |
+| nonadjacent_lexical_overlap | 0.15 | unrevised | context | 8 | 0.0001586659976211546 | -0.004225157273893096 | 0.004542489269135405 | 0.9341935196053209 | 22 | 1 |
+| nonadjacent_lexical_overlap | 0.40 | K8 | carried | 0 | — | — | — | — | — | — |
+| nonadjacent_lexical_overlap | 0.40 | K8 | context | 8 | 0.01738132100724515 | -0.0007230384245434443 | 0.03548568043903375 | 0.05746159035907054 | 10 | 1 |
+| nonadjacent_lexical_overlap | 0.40 | K16 | carried | 0 | — | — | — | — | — | — |
+| nonadjacent_lexical_overlap | 0.40 | K16 | context | 8 | 0.01296521683659456 | -0.01010528389717646 | 0.03603571757036558 | 0.2255668295056446 | 18 | 1 |
+| nonadjacent_lexical_overlap | 0.40 | revised | carried | 0 | — | — | — | — | — | — |
+| nonadjacent_lexical_overlap | 0.40 | revised | context | 8 | 0.0005402294464794261 | -0.0116786638554486 | 0.01275912274840746 | 0.9196683619944073 | 21 | 1 |
+| nonadjacent_lexical_overlap | 0.40 | unrevised | carried | 0 | — | — | — | — | — | — |
+| nonadjacent_lexical_overlap | 0.40 | unrevised | context | 8 | -0.00283186358024036 | -0.009417028689682985 | 0.003753301529202267 | 0.3430640677469535 | 19 | 1 |
+
+### `code_write_rate`
+
+| Regime | Load | Cell | Baseline | n | Diff | 95% CI low | 95% CI high | p raw | Holm rank | p Holm |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| adjacent | 0.15 | pooled | carried | 8 | 0 | 0 | 0 | 1 | 11 | 1 |
+| adjacent | 0.15 | pooled | context | 8 | -0.03786084087838715 | -0.03906765824775109 | -0.03665402350902321 | 2.12755976484938e-11 | 2 | 2.340315741334318e-10 |
+| adjacent | 0.40 | pooled | carried | 8 | 0 | 0 | 0 | 1 | 12 | 1 |
+| adjacent | 0.40 | pooled | context | 8 | -0.04125227909056509 | -0.04233179252967882 | -0.04017276565145136 | 5.354798340055644e-12 | 1 | 6.425758008066773e-11 |
+| nonadjacent_multibyte | 0.15 | pooled | carried | 8 | -0.002785461751294676 | -0.003329853903738803 | -0.002241069598850549 | 6.01727281134093e-06 | 9 | 2.406909124536372e-05 |
+| nonadjacent_multibyte | 0.15 | pooled | context | 8 | -0.01788837148840819 | -0.01940788297128542 | -0.01636886000553096 | 1.982536184881957e-08 | 7 | 1.189521710929175e-07 |
+| nonadjacent_multibyte | 0.40 | pooled | carried | 8 | -0.003938284231673256 | -0.004875196918686967 | -0.003001371544659546 | 2.226524417080326e-05 | 10 | 6.679573251240978e-05 |
+| nonadjacent_multibyte | 0.40 | pooled | context | 8 | -0.01724849732531226 | -0.0188762706437844 | -0.01562072400684012 | 4.114867755690215e-08 | 8 | 2.057433877845107e-07 |
+| nonadjacent_lexical_overlap | 0.15 | pooled | carried | 8 | -0.02926738041052682 | -0.0310327486973992 | -0.02750201212365443 | 1.830037228150305e-09 | 5 | 1.464029782520244e-08 |
+| nonadjacent_lexical_overlap | 0.15 | pooled | context | 8 | -0.4166380465362769 | -0.4374485053828541 | -0.3958275876896997 | 4.907787082200669e-10 | 4 | 4.417008373980602e-09 |
+| nonadjacent_lexical_overlap | 0.40 | pooled | carried | 8 | -0.02957661695409894 | -0.03094406719304089 | -0.02820916671515699 | 2.861346411804064e-10 | 3 | 2.861346411804064e-09 |
+| nonadjacent_lexical_overlap | 0.40 | pooled | context | 8 | -0.3926131215703929 | -0.4176963050831661 | -0.3675299380576196 | 2.731984514495133e-09 | 6 | 1.912389160146593e-08 |
+
+## Decision
+
+The adjacent carried targets are met: K16 retention 100.00% and code writes 0.00%. The multi-scale arm is described against the same targets on every regime.
+
+- `adjacent` load 0.40: K16 retention 100.00% (met the 80% bar), code writes 0.00% (met the 1% bar).
+- `nonadjacent_multibyte` load 0.40: K16 retention 100.00% (met the 80% bar), code writes 0.00% (met the 1% bar).
+- `nonadjacent_lexical_overlap` load 0.40: K16 retention 99.74% (met the 80% bar), code writes 0.70% (met the 1% bar).
+
+Primary contrasts at load 0.40, Holm-adjusted within the full family:
+
+| Baseline | Regime | Cell | Metric | Diff | p Holm | Improved |
+| --- | --- | --- | --- | --- | --- | --- |
+| w32b_carried | adjacent | K16 | bank_hit | 0 | 1 | False |
+| w32b_carried | adjacent | K16 | recall | 0 | 1 | False |
+| w32b_carried | adjacent | K16 | acc_given_hit | 0 | 1 | False |
+| w32b_carried | adjacent | revised | bank_hit | 0.02213541666666666 | 0.0004890825997560975 | True |
+| w32b_carried | adjacent | revised | recall | 0.02213541666666666 | 0.000391266079804878 | True |
+| w32b_carried | adjacent | revised | acc_given_hit | 0 | 1 | False |
+| w32b_carried | nonadjacent_multibyte | K16 | bank_hit | 1 | 0 | True |
+| w32b_carried | nonadjacent_multibyte | K16 | recall | 0.744140625 | 5.518518969622164e-10 | True |
+| w32b_carried | nonadjacent_multibyte | K16 | acc_given_hit | — | — | False |
+| w32b_carried | nonadjacent_multibyte | revised | bank_hit | 1 | 0 | True |
+| w32b_carried | nonadjacent_multibyte | revised | recall | 0.7421875 | 3.137526972112986e-11 | True |
+| w32b_carried | nonadjacent_multibyte | revised | acc_given_hit | — | — | False |
+| w32b_carried | nonadjacent_lexical_overlap | K16 | bank_hit | 0.9973958333333334 | 1.198339522710139e-16 | True |
+| w32b_carried | nonadjacent_lexical_overlap | K16 | recall | 0.7545572916666666 | 9.674871612714691e-10 | True |
+| w32b_carried | nonadjacent_lexical_overlap | K16 | acc_given_hit | — | — | False |
+| w32b_carried | nonadjacent_lexical_overlap | revised | bank_hit | 0.9967447916666666 | 2.587110625844016e-15 | True |
+| w32b_carried | nonadjacent_lexical_overlap | revised | recall | 0.74609375 | 1.981920929512148e-11 | True |
+| w32b_carried | nonadjacent_lexical_overlap | revised | acc_given_hit | — | — | False |
+| w33_context_kv | adjacent | K16 | bank_hit | 1 | 0 | True |
+| w33_context_kv | adjacent | K16 | recall | 0.7473958333333334 | 4.589382406610793e-11 | True |
+| w33_context_kv | adjacent | K16 | acc_given_hit | — | — | False |
+| w33_context_kv | adjacent | revised | bank_hit | 0.984375 | 5.166112113153372e-15 | True |
+| w33_context_kv | adjacent | revised | recall | 0.7194010416666667 | 1.655020696431001e-09 | True |
+| w33_context_kv | adjacent | revised | acc_given_hit | 0 | 1 | False |
+| w33_context_kv | nonadjacent_multibyte | K16 | bank_hit | 0.701171875 | 3.169955876157617e-09 | True |
+| w33_context_kv | nonadjacent_multibyte | K16 | recall | 0.5279947916666666 | 1.058450902304956e-07 | True |
+| w33_context_kv | nonadjacent_multibyte | K16 | acc_given_hit | 0.006495301271420673 | 1 | False |
+| w33_context_kv | nonadjacent_multibyte | revised | bank_hit | 0.630859375 | 1.001496952248314e-05 | True |
+| w33_context_kv | nonadjacent_multibyte | revised | recall | 0.5078125 | 1.717420895167685e-06 | True |
+| w33_context_kv | nonadjacent_multibyte | revised | acc_given_hit | 0.0210879325847431 | 0.4336141290994747 | False |
+| w33_context_kv | nonadjacent_lexical_overlap | K16 | bank_hit | 0.751953125 | 4.024415973963394e-10 | True |
+| w33_context_kv | nonadjacent_lexical_overlap | K16 | recall | 0.5670572916666667 | 1.856954869012257e-08 | True |
+| w33_context_kv | nonadjacent_lexical_overlap | K16 | acc_given_hit | 0.01296521683659456 | 1 | False |
+| w33_context_kv | nonadjacent_lexical_overlap | revised | bank_hit | 0.7005208333333334 | 1.211594570392085e-08 | True |
+| w33_context_kv | nonadjacent_lexical_overlap | revised | recall | 0.5442708333333333 | 6.780065253997735e-07 | True |
+| w33_context_kv | nonadjacent_lexical_overlap | revised | acc_given_hit | 0.0005402294464794261 | 1 | False |
+
+## Development teacher diagnostic
+
+The diagnostic used seeds 11, 22, and 33 only, with the frozen training streams, the witness-gated writer, and the multi-scale representation fit. It did not run a held-out seed and did not use the base-model updates. The reference for the bag teacher is the newest live slot with positive witness-gated overlap. The reference for the identity teacher is the newest live slot with a matching predecessor, otherwise that bag reference. Each seed contributes 768 probes per regime and load (four cells, three spans, 64 probes). Pooled across the three seeds, every cell below is 2,304 probes. Both teachers matched the newest reference on every probe. The older-choice count is 0 in every row.
+
+| Regime | Load | Probes | Bag chose older | Identity chose older |
+| --- | --- | --- | --- | --- |
+| adjacent | 0.00 | 2304 | 0 (0.00%) | 0 (0.00%) |
+| adjacent | 0.15 | 2304 | 0 (0.00%) | 0 (0.00%) |
+| adjacent | 0.40 | 2304 | 0 (0.00%) | 0 (0.00%) |
+| nonadjacent_multibyte | 0.00 | 2304 | 0 (0.00%) | 0 (0.00%) |
+| nonadjacent_multibyte | 0.15 | 2304 | 0 (0.00%) | 0 (0.00%) |
+| nonadjacent_multibyte | 0.40 | 2304 | 0 (0.00%) | 0 (0.00%) |
+| nonadjacent_lexical_overlap | 0.00 | 2304 | 0 (0.00%) | 0 (0.00%) |
+| nonadjacent_lexical_overlap | 0.15 | 2304 | 0 (0.00%) | 0 (0.00%) |
+| nonadjacent_lexical_overlap | 0.40 | 2304 | 0 (0.00%) | 0 (0.00%) |
+
+## Limitations
+
+Conditional accuracy against the carried arm is undefined on a broken layout when that arm retains no probes. Those rows remain in the Holm family and are published as unavailable. The witness rule still scores a value byte when a training witness sits in the four bytes before it, including a distractor that reuses a key byte in that window. That is the residual lexical-overlap code-write mass. The dev-seed score-1 fractions were below 1% before the lock, and the held-out pooled rate is the figure above, not a second calibration. Newest-match attention can follow a later witness-overlapping slot when one is admitted after the queried value. The reader has no parameters beyond the matched query, key, value, and decoder tables. Nothing in the frozen sources was edited after the held-out lock.
+
+## Artifacts
+
+| File | SHA-256 | Bytes |
+| --- | --- | --- |
+| `held_out_w35_d52_multiscale_fix.lock` | `190b8f2b0d79e9efe23afdfac3d22eed8878639eeb655eac3677acf54494ee68` | 1002 |
+| `held_out.rows.jsonl` | `30cc4b96c7ce1bd42959151712a7c83ba86cdf7e3495c713575544001cb902ce` | 1001065 |
+| `held_out.json` | `ab6d953adfb96eb65738e4865edb186cd1b708ee072613ae3a8c85d5cd9cfcd4` | 2557853 |
+
+Frozen commit `2129449ef39b0b1e1f6b56904abe36b37723ab4c`, parent `87e984bcb43b5740117ff0507807babd89656ea6`. LF SHA-256 of the five frozen files:
+
+| File | SHA-256 |
+| --- | --- |
+| `src/tmt/model/w35_multiscale_kv.py` | `efdea17ddbe0aa0a50abb18b6695bb529e4a4cb7054171a6a3e64768503e3db2` |
+| `src/tmt/runtime/w35_multiscale_layout.py` | `cc5dd6d7fd3a2bbe7e960c172fa3aedb94ba5e0558f4bb1d5e79c0b031361381` |
+| `scripts/run_w35_d52_multiscale_fix.py` | `6638b20df1071ba97e18a9f6add7456638253dc106311ed837a81d26ba2f7553` |
+| `test/runtime/test_w35_multiscale_layout.py` | `da91f6b5c4fda81a00fdfc6856c635641a76397745da0e04b7d9c6b844a755e2` |
+| `docs/w35-d52-multiscale-teacher-overlap-fix-prereg.md` | `ab5037e38b6706afd436c9de1a6afcb64a72f144ff7853178b6d6a657a5299d9` |
