@@ -143,6 +143,9 @@ def test_o_excl_lock_forbids_second_held_out_run(tmp_path):
     assert payload['freeze_commit'] == freeze and payload['seeds'] == list(HELD_OUT_SEEDS)
     with pytest.raises(FileExistsError):
         runner.acquire_held_out_lock(lock, freeze, workers=3)
+    with pytest.raises(RuntimeError, match='started.json'):
+        runner.verify_resume_lock(lock, out, freeze)
+    (out / 'started.json').write_text('{}', encoding='utf-8')
     runner.verify_resume_lock(lock, out, freeze)
     with pytest.raises(ValueError, match='lock metadata'):
         runner.verify_resume_lock(lock, out, 'c' * 40)
@@ -386,6 +389,7 @@ def runner_main(argv):
 def test_concurrent_resume_lock_rejects_overlap_and_cleans_up(tmp_path, monkeypatch):
     out, lock = tmp_path / 'held', tmp_path / 'w29.lock'
     out.mkdir()
+    (out / 'started.json').write_text('{}', encoding='utf-8')
     freeze = 'd' * 40
     runner.acquire_held_out_lock(lock, freeze, workers=1)
     monkeypatch.setattr(runner, 'verify_freeze', lambda *a, **k: None)
@@ -434,6 +438,7 @@ def test_resume_blocked_while_fresh_run_active(tmp_path, monkeypatch):
 def test_second_resume_cannot_enter_run_matrix_concurrently_or_after_completion(tmp_path, monkeypatch):
     out, lock = tmp_path / 'held', tmp_path / 'w29.lock'
     out.mkdir()
+    (out / 'started.json').write_text('{}', encoding='utf-8')
     freeze = 'f' * 40
     runner.acquire_held_out_lock(lock, freeze, workers=1)
     monkeypatch.setattr(runner, 'verify_freeze', lambda *a, **k: None)
@@ -454,6 +459,69 @@ def test_second_resume_cannot_enter_run_matrix_concurrently_or_after_completion(
     with pytest.raises(FileNotFoundError, match='output directory'):
         runner.run_held_out_once(freeze, 1, resume_incomplete=True, lock_path=lock, output_dir=tmp_path / 'missing')
     assert not (tmp_path / 'missing').exists()
+
+
+def test_resume_cannot_race_fresh_startup_window(tmp_path, monkeypatch):
+    """Adversarial interleaving: a concurrent --resume-incomplete fires at every point of fresh startup
+    (before the directory is published, right after publication, and against a bare uninitialized directory)
+    and must never reach run_matrix; the fresh run must execute run_matrix exactly once."""
+    out, lock = tmp_path / 'held', tmp_path / 'w29.lock'
+    freeze = 'a' * 40
+    monkeypatch.setattr(runner, 'verify_freeze', lambda *a, **k: None)
+    monkeypatch.setattr(runner, '_assemble', lambda *a, **k: None)
+    entered, outcomes = [], {}
+
+    def attempt_resume(label, error):
+        with pytest.raises(error):
+            runner.run_held_out_once(freeze, 1, resume_incomplete=True, lock_path=lock, output_dir=out)
+        outcomes[label] = True
+
+    real_publish, real_write = runner._publish_staging, runner.write_json
+
+    def paused_write(path, result):
+        if path.name == 'started.json':  # fresh run is mid-startup: output_dir does not exist yet
+            assert not out.exists()
+            attempt_resume('before_publish', FileNotFoundError)
+        real_write(path, result)
+
+    def paused_publish(staging, output_dir):
+        real_publish(staging, output_dir)  # output_dir now exists: the old mkdir->lock window
+        assert (out / '.resume.lock').exists() and (out / 'started.json').exists()
+        attempt_resume('after_publish', FileExistsError)
+
+    monkeypatch.setattr(runner, 'write_json', paused_write)
+    monkeypatch.setattr(runner, '_publish_staging', paused_publish)
+    monkeypatch.setattr(runner, 'run_matrix', lambda *a: entered.append(1))
+    runner.run_held_out_once(freeze, 1, lock_path=lock, output_dir=out)
+    assert outcomes == {'before_publish': True, 'after_publish': True}
+    assert entered == [1] and (out / 'complete.json').exists()
+    assert not (out / '.resume.lock').exists() and not list(tmp_path.glob('.held.staging-*'))
+
+    # A bare (uninitialized) directory: resume takes the lock, rejects it (no started.json) and cleans up.
+    bare = tmp_path / 'bare'
+    bare.mkdir()
+    with pytest.raises(RuntimeError, match='started.json'):
+        runner.run_held_out_once(freeze, 1, resume_incomplete=True, lock_path=lock, output_dir=bare)
+    assert entered == [1] and not (bare / '.resume.lock').exists()
+
+    # Fresh run refuses any pre-existing output directory and leaves no staging directory behind.
+    monkeypatch.undo()
+    monkeypatch.setattr(runner, 'verify_freeze', lambda *a, **k: None)
+    with pytest.raises(FileExistsError):
+        runner._initialize_fresh_output(bare, freeze, 1)
+    assert not list(tmp_path.glob('.bare.staging-*'))
+
+
+def test_failed_fresh_startup_cleans_up_staging_and_lock(tmp_path, monkeypatch):
+    out = tmp_path / 'held'
+
+    def bad_fsync(fd):
+        raise OSError('fsync failed')
+
+    monkeypatch.setattr(runner.os, 'fsync', bad_fsync)
+    with pytest.raises(OSError, match='fsync failed'):
+        runner._initialize_fresh_output(out, 'b' * 40, 1)
+    assert not out.exists() and not list(tmp_path.glob('.held.staging-*'))
 
 
 def test_failed_fsync_cleans_up_resume_lock(tmp_path, monkeypatch):

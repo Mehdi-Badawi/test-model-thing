@@ -10,6 +10,7 @@ from multiprocessing import get_context
 import os
 from pathlib import Path
 import pickle
+import shutil
 import sys
 
 import mlx.core as mx
@@ -79,6 +80,8 @@ def acquire_held_out_lock(lock_path: Path, freeze: str, workers: int) -> None:
 def verify_resume_lock(lock_path: Path, output_dir: Path, freeze: str) -> None:
     if not lock_path.is_file():
         raise FileNotFoundError('cannot resume: held-out O_EXCL lock file does not exist')
+    if not (output_dir / 'started.json').is_file():
+        raise RuntimeError('cannot resume: no started.json (output directory was not initialized by a fresh run)')
     if (output_dir / 'complete.json').exists():
         raise RuntimeError('cannot resume: held-out run already completed')
     payload = json.loads(lock_path.read_text(encoding='utf-8'))
@@ -219,6 +222,34 @@ def acquire_resume_lock(output_dir: Path) -> Path:
     return path
 
 
+def _publish_staging(staging: Path, output_dir: Path) -> None:
+    """Atomically move the fully initialized staging directory (lock + started.json) to `output_dir`."""
+    if output_dir.exists():
+        raise FileExistsError(f'held-out output directory already exists: {output_dir}')
+    os.rename(str(staging), str(output_dir))
+
+
+def _initialize_fresh_output(output_dir: Path, freeze: str, workers: int) -> Path:
+    """Create the output directory ATOMICALLY already holding `.resume.lock` and `started.json`.
+
+    The directory is built in a private sibling staging directory and renamed into place, so `output_dir`
+    never exists without the active-execution lock (no mkdir -> lock window a concurrent --resume-incomplete
+    could slip through). Staging is removed on any failure before publication."""
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    if output_dir.exists():
+        raise FileExistsError(f'held-out output directory already exists: {output_dir}')
+    staging = output_dir.with_name(f'.{output_dir.name}.staging-{os.getpid()}')
+    staging.mkdir(parents=False, exist_ok=False)
+    try:
+        acquire_resume_lock(staging)
+        write_json(staging / 'started.json', {'freeze_commit': freeze, 'seeds': list(HELD_OUT_SEEDS), 'workers': workers})
+        _publish_staging(staging, output_dir)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    return output_dir / '.resume.lock'
+
+
 def run_held_out_once(freeze: str, workers: int, *, resume_incomplete: bool = False,
                       lock_path: Path = HELD_OUT_LOCK, output_dir: Path = HELD_OUT_DIR) -> None:
     verify_freeze(freeze, REPOSITORY)
@@ -231,15 +262,15 @@ def run_held_out_once(freeze: str, workers: int, *, resume_incomplete: bool = Fa
         acquire_held_out_lock(lock_path, freeze, workers)  # atomic: a second held-out run is impossible
     cases = held_out_cases()
     try:
-        if not resume_incomplete:
-            output_dir.mkdir(parents=True, exist_ok=False)
-        # Active-execution lock first (raises FileExistsError if any other run is active); a resume only
-        # validates AFTER holding it, so a concurrent or already-completed resume cannot reach run_matrix.
-        resume_lock = acquire_resume_lock(output_dir)
         if resume_incomplete:
+            # Active-execution lock first (raises FileExistsError if any other run is active); validate only
+            # AFTER holding it (started.json present, complete.json absent), so a concurrent, uninitialized
+            # or already-completed directory can never reach run_matrix.
+            resume_lock = acquire_resume_lock(output_dir)
             verify_resume_lock(lock_path, output_dir, freeze)
         else:
-            write_json(output_dir / 'started.json', {'freeze_commit': freeze, 'seeds': list(HELD_OUT_SEEDS), 'workers': workers})
+            # Fresh run: output_dir appears atomically with the lock and started.json already inside it.
+            resume_lock = _initialize_fresh_output(output_dir, freeze, workers)
         try:
             run_matrix('held-out', HELD_OUT_SEEDS, cases, progress, workers)
             for seed in HELD_OUT_SEEDS:
