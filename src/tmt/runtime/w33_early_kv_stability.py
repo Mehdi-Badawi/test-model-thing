@@ -46,6 +46,7 @@ import json
 import math
 import multiprocessing
 import os
+import stat
 import time
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass, fields
@@ -286,24 +287,73 @@ def acquire_heldout_lock(
 def resolve_pinned_lock(lock: Path | str) -> Path:
     """Return the canonical held-out lock path, or raise `ValidationError` if `lock` is not it.
 
-    The comparison is made on *filesystem-resolved* paths only (`Path.resolve`, which follows each
-    symlink before applying a following `..`). A lexical `normpath` comparison is deliberately NOT
-    used: `<canonical-dir>/link/../<name>` normalizes lexically to the canonical path although it
-    really names `<link-target>/../<name>` elsewhere. Cyclic symlinks (`RuntimeError` on Python <= 3.12,
-    `OSError` on 3.13+) and embedded NULs (`ValueError`) are "not the canonical path", never a raw
-    traceback. Touches nothing on disk.
+    Fail-closed, before any lock or dispatch work, and touching nothing on disk but `lstat`:
+
+    * any `..` component of the raw path is rejected outright (no lexical or resolved reinterpretation);
+    * every prefix of the raw path is `lstat`-ed: a symlink at any component, or any `OSError` other than
+      "does not exist" (e.g. `ELOOP` from a symlink cycle), is rejected, so a cycle such as
+      `a -> b -> a` can never be silently skipped by `Path.resolve()`;
+    * the filesystem-resolved path must equal the resolved canonical path.
+
+    Cyclic symlinks, embedded NULs and non-path inputs are "not the canonical path", never a raw traceback.
     """
 
     canonical = Path(DEFAULT_HELDOUT_LOCK)
     try:
-        same = Path(lock).resolve() == canonical.resolve()
-    except (RuntimeError, OSError, ValueError):
+        raw = Path(os.fspath(lock))
+        if '\x00' in str(raw):
+            raise ValueError('embedded NUL in lock path')
+        if '..' in raw.parts:
+            raise validation.ValidationError(
+                f"held-out lock must be the canonical path (no '..' components allowed), got {lock}"
+            )
+        prefixes = [*reversed(raw.parents), raw]
+        for prefix in prefixes:
+            try:
+                st = os.lstat(str(prefix))
+            except FileNotFoundError:
+                break
+            if stat.S_ISLNK(st.st_mode) or os.path.islink(str(prefix)):
+                raise validation.ValidationError(
+                    f'held-out lock must be the canonical path (no symlink components allowed; {prefix}), got {lock}'
+                )
+        same = raw.resolve() == canonical.resolve()
+    except validation.ValidationError:
+        raise
+    except (RuntimeError, OSError, ValueError, TypeError):
         same = False
     validation.require(
         same,
         f'held-out lock must be the canonical path {canonical}, got {lock}',
     )
     return canonical
+
+
+def reject_out_path_overlapping_lock(out_path: Any, lock_path: Path | str) -> None:
+    """Raise `ValidationError` if `out_path` equals, is inside, or contains `lock_path`.
+
+    Compared both lexically (`abspath`) and filesystem-resolved (`realpath`), so neither
+    `out == lock`, `out == lock/out.json`, nor a `lock` inside `out` can ever let the lock be taken
+    first. Touches nothing on disk. `None` (no output file) is accepted.
+    """
+
+    if out_path is None:
+        return
+    try:
+        out_raw = os.fspath(out_path)
+        lock_raw = os.fspath(lock_path)
+        views = (
+            (Path(os.path.abspath(out_raw)), Path(os.path.abspath(lock_raw))),
+            (Path(os.path.realpath(out_raw)), Path(os.path.realpath(lock_raw))),
+        )
+    except (OSError, ValueError, TypeError, RuntimeError) as exc:
+        raise validation.ValidationError(f'cannot compare output path {out_path!r} with the lock path') from exc
+    for out_p, lock_p in views:
+        overlap = out_p == lock_p or lock_p in out_p.parents or out_p in lock_p.parents
+        validation.require(
+            not overlap,
+            f'held-out output path {out_path} must not equal, sit inside, or contain the lock path {lock_path}',
+        )
 
 
 def write_json_excl(out_path: Path, payload: dict[str, Any]) -> Path:
@@ -1219,10 +1269,16 @@ def _guard_heldout_call(
     workers: Any,
     lock_path: Any,
     out_path: Any,
-) -> Path:
-    """Direct-Python held-out guards (mirrors the CLI); returns the canonical lock path. Touches no disk."""
+) -> tuple[Path, tuple[int, ...], tuple[tuple[str, str], ...]]:
+    """Direct-Python held-out guards (mirrors the CLI). Touches no disk.
+
+    Returns `(canonical_lock, seeds, cell_pairs)` where `seeds` / `cell_pairs` are immutable `tuple`
+    snapshots materialized exactly once here; callers must use these, never the original arguments, so a
+    stateful container can never change after validation.
+    """
 
     canonical_lock = resolve_pinned_lock(lock_path)
+    reject_out_path_overlapping_lock(out_path, canonical_lock)
 
     if hp is not None:
         default = W33Hyperparams()
@@ -1235,19 +1291,32 @@ def _guard_heldout_call(
         ]
         validation.require(not bad, f'held-out mode requires the frozen hyperparameters; mismatched: {bad}')
 
-    if seeds is not None:
+    if seeds is None:
+        seeds_snap: tuple[int, ...] = HELDOUT_SEEDS
+    else:
         validation.require(
-            isinstance(seeds, (tuple, list))
-            and all(type(x) is int for x in seeds)
-            and tuple(seeds) == HELDOUT_SEEDS,
+            type(seeds) in (tuple, list),
+            f'held-out mode requires seeds to be exactly a tuple or list, got {type(seeds).__name__}',
+        )
+        seeds_snap = tuple(seeds)
+        validation.require(
+            all(type(x) is int for x in seeds_snap) and seeds_snap == HELDOUT_SEEDS,
             f'held-out mode requires the exact frozen int seed cohort {HELDOUT_SEEDS}',
         )
 
-    pairs_ok = isinstance(cell_pairs, (tuple, list)) and all(
-        isinstance(p, (tuple, list)) and len(p) == 2 and all(type(x) is str for x in p) for p in cell_pairs
-    )
     validation.require(
-        pairs_ok and tuple(tuple(p) for p in cell_pairs) == FOCUSED_CELL_PAIRS,
+        type(cell_pairs) in (tuple, list),
+        f'held-out mode requires cell_pairs to be exactly a tuple or list, got {type(cell_pairs).__name__}',
+    )
+    outer = tuple(cell_pairs)
+    validation.require(
+        all(type(p) in (tuple, list) for p in outer),
+        'held-out mode requires every cell pair to be exactly a tuple or list',
+    )
+    pairs_snap = tuple(tuple(p) for p in outer)
+    validation.require(
+        all(len(p) == 2 and all(type(x) is str for x in p) for p in pairs_snap)
+        and pairs_snap == FOCUSED_CELL_PAIRS,
         'held-out mode requires the exact frozen cell_pairs (FOCUSED_CELL_PAIRS)',
     )
 
@@ -1260,7 +1329,7 @@ def _guard_heldout_call(
         raise validation.ValidationError(
             f'refusing to run held_out: output file already exists at {out_path}'
         )
-    return canonical_lock
+    return canonical_lock, seeds_snap, pairs_snap
 
 
 def run_benchmark(
@@ -1278,7 +1347,9 @@ def run_benchmark(
     if mode == 'held_out':
         # Every held-out guard runs BEFORE the lock is touched, so a rejected call can never burn the
         # single attempt (no lock file is created when any guard fails).
-        lock_path = _guard_heldout_call(hp, seeds, cell_pairs, workers, lock_path, out_path)
+        lock_path, seeds, cell_pairs = _guard_heldout_call(
+            hp, seeds, cell_pairs, workers, lock_path, out_path
+        )
     hp = hp if hp is not None else W33Hyperparams()
     if seeds is None:
         seeds = DEV_SEEDS if mode == 'dev' else HELDOUT_SEEDS
@@ -1369,6 +1440,7 @@ __all__ = [
     'holm_adjust',
     'json_safe',
     'max_abs_upstream_gradient',
+    'reject_out_path_overlapping_lock',
     'resolve_pinned_lock',
     'run_benchmark',
     'run_cell',

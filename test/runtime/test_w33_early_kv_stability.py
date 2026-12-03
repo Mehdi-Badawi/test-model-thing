@@ -661,10 +661,11 @@ def test_resolve_pinned_lock_rejects_symlink_dotdot_escape_and_cycles(tmp_path: 
         with pytest.raises(validation.ValidationError):
             w33.resolve_pinned_lock(bad)
 
-    # The canonical path and a plain `..` round-trip through a real directory are still accepted.
+    # The canonical path is accepted; ANY `..` component (even a benign round-trip) is now rejected.
     assert w33.resolve_pinned_lock(canon) == canon
     (canon.parent / 'real_sub').mkdir()
-    assert w33.resolve_pinned_lock(canon.parent / 'real_sub' / '..' / canon.name) == canon
+    with pytest.raises(validation.ValidationError):
+        w33.resolve_pinned_lock(canon.parent / 'real_sub' / '..' / canon.name)
 
     # CLI: exits 2 (no traceback) for the symlink/.. escape.
     mod = _load_script()

@@ -1,0 +1,326 @@
+"""Wave 33 post-audit (H2 / M1) closures: lock/out-path overlap, exact-container snapshots, `..` / symlink locks.
+
+Never runs the held-out benchmark: every test either rejects before the lock or stubs lock + dispatch.
+"""
+
+from __future__ import annotations
+
+import errno
+import importlib.util
+import os
+from pathlib import Path
+
+import pytest
+
+import tmt.runtime.w33_early_kv_stability as w33
+import tmt.util.validation as validation
+
+
+def _load_script():
+    spec = importlib.util.spec_from_file_location(
+        'run_w33_early_kv_stability_bimodal',
+        Path(__file__).resolve().parents[2] / 'scripts' / 'run_w33_early_kv_stability.py',
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class _Reached(Exception):
+    pass
+
+
+def _canonical_in(tmp_path: Path, monkeypatch) -> Path:
+    canon_dir = tmp_path / 'canon'
+    canon_dir.mkdir(exist_ok = True)
+    canon = canon_dir / f'held_out_{w33.HELDOUT_COHORT_SHA}.lock'
+    monkeypatch.setattr(w33, 'DEFAULT_HELDOUT_LOCK', canon)
+    return canon
+
+
+def _kwargs(canon: Path, **overrides):
+    kwargs = dict(
+        mode = 'held_out',
+        seeds = w33.HELDOUT_SEEDS,
+        hp = w33.W33Hyperparams(),
+        cell_pairs = w33.FOCUSED_CELL_PAIRS,
+        workers = 1,
+        lock_path = canon,
+        out_path = canon.parent.parent / 'held_out.json',
+        verbose = False,
+    )
+    kwargs.update(overrides)
+    return kwargs
+
+
+def _forbid_lock(monkeypatch) -> None:
+    def _must_not_lock(*a, **k):  # pragma: no cover
+        raise AssertionError('lock acquisition reached despite a failing guard')
+
+    monkeypatch.setattr(w33, 'acquire_heldout_lock', _must_not_lock)
+
+
+def _tree(root: Path) -> list[str]:
+    return sorted(str(p.relative_to(root)) for p in root.rglob('*'))
+
+
+# ---------------------------------------------------------------------------
+# H2(a): out_path must not equal / sit inside / contain the lock path
+# ---------------------------------------------------------------------------
+
+
+def _overlap_outs(canon: Path, tmp_path: Path) -> dict[str, Path]:
+    link = tmp_path / 'link_to_canon_dir'
+    os.symlink(str(canon.parent), str(link))
+    return {
+        'out_equals_lock': canon,
+        'out_inside_lock': canon / 'out.json',
+        'lock_inside_out_parent_dir': canon.parent,
+        'lock_inside_out_grandparent': canon.parent.parent,
+        'out_dotdot_to_lock': canon.parent / 'sub' / '..' / canon.name,
+        'out_symlinked_parent_equals_lock': link / canon.name,
+        'out_relative_equals_lock': Path(os.path.relpath(canon)),
+    }
+
+
+@pytest.mark.parametrize(
+    'name',
+    [
+        'out_equals_lock', 'out_inside_lock', 'lock_inside_out_parent_dir', 'lock_inside_out_grandparent',
+        'out_dotdot_to_lock', 'out_symlinked_parent_equals_lock', 'out_relative_equals_lock',
+    ],
+)
+def test_out_path_overlapping_lock_rejected_before_lock_acquisition(tmp_path: Path, monkeypatch, name: str):
+    canon = _canonical_in(tmp_path, monkeypatch)
+    out = _overlap_outs(canon, tmp_path)[name]
+    before = _tree(tmp_path)
+    _forbid_lock(monkeypatch)
+
+    with pytest.raises(validation.ValidationError):
+        w33.reject_out_path_overlapping_lock(out, canon)
+    with pytest.raises(validation.ValidationError):
+        w33.run_benchmark(**_kwargs(canon, out_path = out))
+    assert not canon.exists()
+    assert _tree(tmp_path) == before  # no lock, no temp file, nothing created
+
+
+def test_non_overlapping_out_path_is_accepted_by_overlap_check(tmp_path: Path, monkeypatch):
+    canon = _canonical_in(tmp_path, monkeypatch)
+    w33.reject_out_path_overlapping_lock(None, canon)
+    w33.reject_out_path_overlapping_lock(tmp_path / 'held_out.json', canon)
+    w33.reject_out_path_overlapping_lock(canon.parent / 'sibling.json', canon)
+    w33.reject_out_path_overlapping_lock(tmp_path / f'{canon.name}.json', canon)  # shares a name prefix only
+
+
+@pytest.mark.parametrize(
+    'name', ['out_equals_lock', 'out_inside_lock', 'lock_inside_out_parent_dir', 'out_dotdot_to_lock'],
+)
+def test_cli_out_path_overlapping_lock_exits_2_before_lock(tmp_path: Path, monkeypatch, capsys, name: str):
+    canon = _canonical_in(tmp_path, monkeypatch)
+    out = _overlap_outs(canon, tmp_path)[name]
+    mod = _load_script()
+    monkeypatch.setattr(mod, 'resolve_pinned_lock', w33.resolve_pinned_lock)
+    monkeypatch.setattr(mod, 'reject_out_path_overlapping_lock', w33.reject_out_path_overlapping_lock)
+    monkeypatch.setattr(mod, 'run_benchmark', lambda **k: pytest.fail('benchmark must not run'))
+    before = _tree(tmp_path)
+
+    rc = mod.main(['held_out', str(out), '--lock', str(canon)])
+    assert rc == 2
+    captured = capsys.readouterr()
+    assert 'Traceback' not in captured.err and 'output path' in captured.err
+    assert _tree(tmp_path) == before and not canon.exists()
+
+
+# ---------------------------------------------------------------------------
+# H2(b): exact tuple/list only; immutable tuple snapshots are what flows downstream
+# ---------------------------------------------------------------------------
+
+
+class _TupleSub(tuple):
+    pass
+
+
+class _ListSub(list):
+    pass
+
+
+class _DropAfterFirstIter(list):
+    """Stateful list: iterates fully once, then silently drops its last item (a TOCTOU attempt)."""
+
+    _used = False
+
+    def __iter__(self):
+        items = list.__iter__(self)
+        if self._used:
+            return iter(list(items)[:-1])
+        self._used = True
+        return items
+
+
+@pytest.mark.parametrize(
+    'name',
+    [
+        'seeds_tuple_sub', 'seeds_list_sub', 'seeds_stateful', 'pairs_tuple_sub', 'pairs_list_sub',
+        'pairs_stateful', 'pair_tuple_sub', 'pair_list_sub',
+    ],
+)
+def test_container_subclasses_rejected_before_lock(tmp_path: Path, monkeypatch, name: str):
+    canon = _canonical_in(tmp_path, monkeypatch)
+    pairs = w33.FOCUSED_CELL_PAIRS
+    overrides = {
+        'seeds_tuple_sub': {'seeds': _TupleSub(w33.HELDOUT_SEEDS)},
+        'seeds_list_sub': {'seeds': _ListSub(w33.HELDOUT_SEEDS)},
+        'seeds_stateful': {'seeds': _DropAfterFirstIter(w33.HELDOUT_SEEDS)},
+        'pairs_tuple_sub': {'cell_pairs': _TupleSub(pairs)},
+        'pairs_list_sub': {'cell_pairs': _ListSub(pairs)},
+        'pairs_stateful': {'cell_pairs': _DropAfterFirstIter(pairs)},
+        'pair_tuple_sub': {'cell_pairs': (_TupleSub(pairs[0]),) + tuple(pairs[1:])},
+        'pair_list_sub': {'cell_pairs': (_ListSub(pairs[0]),) + tuple(pairs[1:])},
+    }[name]
+    _forbid_lock(monkeypatch)
+    before = _tree(tmp_path)
+    with pytest.raises(validation.ValidationError):
+        w33.run_benchmark(**_kwargs(canon, **overrides))
+    assert _tree(tmp_path) == before and not canon.exists()
+
+
+def test_guard_returns_immutable_tuple_snapshots(tmp_path: Path, monkeypatch):
+    canon = _canonical_in(tmp_path, monkeypatch)
+    seeds_in = list(w33.HELDOUT_SEEDS)
+    pairs_in = [list(p) for p in w33.FOCUSED_CELL_PAIRS]
+    lock, seeds_out, pairs_out = w33._guard_heldout_call(
+        w33.W33Hyperparams(), seeds_in, pairs_in, 1, canon, tmp_path / 'o.json'
+    )
+    assert lock == canon
+    assert type(seeds_out) is tuple and seeds_out == w33.HELDOUT_SEEDS
+    assert type(pairs_out) is tuple and pairs_out == w33.FOCUSED_CELL_PAIRS
+    assert all(type(p) is tuple for p in pairs_out)
+
+    seeds_in.clear()
+    pairs_in[0][0] = 'mutated'
+    pairs_in.pop()
+    assert seeds_out == w33.HELDOUT_SEEDS and pairs_out == w33.FOCUSED_CELL_PAIRS
+
+    # `seeds=None` is materialized to the frozen tuple.
+    _, s_none, _ = w33._guard_heldout_call(None, None, w33.FOCUSED_CELL_PAIRS, 1, canon, None)
+    assert s_none is w33.HELDOUT_SEEDS
+
+
+def test_run_benchmark_dispatches_materialized_tuples_even_if_caller_mutates_inputs(
+    tmp_path: Path, monkeypatch,
+):
+    canon = _canonical_in(tmp_path, monkeypatch)
+    seeds_in = list(w33.HELDOUT_SEEDS)
+    pairs_in = [list(p) for p in w33.FOCUSED_CELL_PAIRS]
+    seen: dict[str, object] = {}
+
+    def _fake_acquire(lock_path, *, seeds):
+        seen['lock_seeds'] = seeds
+        # Caller-side mutation AFTER validation, at the last moment before dispatch.
+        seeds_in.clear()
+        pairs_in.clear()
+        return Path(lock_path)
+
+    def _fake_worker(job):
+        return {'job': job}
+
+    def _fake_summarize(runs, checked_seeds, backbones, regimes, hp):
+        seen.update(runs = runs, checked_seeds = checked_seeds, backbones = backbones, regimes = regimes)
+        raise _Reached
+
+    monkeypatch.setattr(w33, 'acquire_heldout_lock', _fake_acquire)
+    monkeypatch.setattr(w33, '_cell_worker', _fake_worker)
+    monkeypatch.setattr(w33, 'summarize_results', _fake_summarize)
+    with pytest.raises(_Reached):
+        w33.run_benchmark(**_kwargs(canon, seeds = seeds_in, cell_pairs = pairs_in))
+
+    assert type(seen['lock_seeds']) is tuple and seen['lock_seeds'] == w33.HELDOUT_SEEDS
+    assert type(seen['checked_seeds']) is tuple and seen['checked_seeds'] == w33.HELDOUT_SEEDS
+    runs = seen['runs']
+    assert len(runs) == len(w33.HELDOUT_SEEDS) * len(w33.FOCUSED_CELL_PAIRS)
+    dispatched = [(r['job'][0], r['job'][1], r['job'][2]) for r in runs]
+    assert dispatched == [(s, b, r) for s in w33.HELDOUT_SEEDS for b, r in w33.FOCUSED_CELL_PAIRS]
+
+
+# ---------------------------------------------------------------------------
+# M1: `..` components and symlink cycles are always rejected before lock/dispatch
+# ---------------------------------------------------------------------------
+
+
+def _bad_lock_paths(canon: Path, tmp_path: Path) -> dict[str, Path]:
+    a, b = canon.parent / 'a', canon.parent / 'b'
+    os.symlink(str(b), str(a))  # a -> b -> a cycle, inside the canonical lock dir
+    os.symlink(str(a), str(b))
+    (canon.parent / 'real_sub').mkdir()
+    real_link = tmp_path / 'real_link'
+    os.symlink(str(canon.parent), str(real_link))  # benign (non-cyclic) symlinked parent
+    return {
+        'cycle_dotdot': a / '..' / canon.name,
+        'cycle_bare': a,
+        'cycle_through': a / canon.name,
+        'plain_dotdot': canon.parent / 'real_sub' / '..' / canon.name,
+        'dotdot_noop_leading': canon.parent / '..' / canon.parent.name / canon.name,
+        'relative_dotdot': Path('..') / canon.parent.name / canon.name,
+        'symlinked_parent': real_link / canon.name,
+    }
+
+
+@pytest.mark.parametrize(
+    'name',
+    [
+        'cycle_dotdot', 'cycle_bare', 'cycle_through', 'plain_dotdot', 'dotdot_noop_leading',
+        'relative_dotdot', 'symlinked_parent',
+    ],
+)
+def test_dotdot_and_symlink_locks_rejected_before_lock_and_dispatch(tmp_path: Path, monkeypatch, name: str):
+    canon = _canonical_in(tmp_path, monkeypatch)
+    bad = _bad_lock_paths(canon, tmp_path)[name]
+    _forbid_lock(monkeypatch)
+    monkeypatch.setattr(w33, '_cell_worker', lambda job: pytest.fail('dispatch reached'))
+    before = _tree(tmp_path)
+
+    with pytest.raises(validation.ValidationError):
+        w33.resolve_pinned_lock(bad)
+    with pytest.raises(validation.ValidationError):
+        w33.resolve_pinned_lock(str(bad))
+    with pytest.raises(validation.ValidationError):
+        w33.run_benchmark(**_kwargs(canon, lock_path = bad))
+    assert not canon.exists() and _tree(tmp_path) == before
+
+    mod = _load_script()
+    monkeypatch.setattr(mod, 'resolve_pinned_lock', w33.resolve_pinned_lock)
+    monkeypatch.setattr(mod, 'run_benchmark', lambda **k: pytest.fail('benchmark must not run'))
+    out = tmp_path / 'held_out.json'
+    assert mod.main(['held_out', str(out), '--lock', str(bad)]) == 2
+    assert not out.exists() and not canon.exists() and _tree(tmp_path) == before
+
+
+def test_symlinked_canonical_lock_file_itself_is_rejected(tmp_path: Path, monkeypatch):
+    canon = _canonical_in(tmp_path, monkeypatch)
+    target = tmp_path / 'elsewhere.lock'
+    os.symlink(str(target), str(canon))  # dangling symlink AT the canonical name
+    with pytest.raises(validation.ValidationError):
+        w33.resolve_pinned_lock(canon)
+
+
+def test_lstat_eloop_is_a_clean_rejection_not_a_resolve_fallthrough(tmp_path: Path, monkeypatch):
+    canon = _canonical_in(tmp_path, monkeypatch)
+    real_lstat = os.lstat
+    target = str(canon)
+
+    def _eloop(path, *a, **k):
+        if str(path) == target:
+            raise OSError(errno.ELOOP, 'Too many levels of symbolic links')
+        return real_lstat(path, *a, **k)
+
+    monkeypatch.setattr(os, 'lstat', _eloop)
+    with pytest.raises(validation.ValidationError):
+        w33.resolve_pinned_lock(canon)
+
+
+def test_canonical_lock_without_dotdot_or_symlink_still_accepted(tmp_path: Path, monkeypatch):
+    canon = _canonical_in(tmp_path, monkeypatch)
+    assert w33.resolve_pinned_lock(canon) == canon  # not yet created
+    canon.write_text('x', encoding = 'utf-8')
+    assert w33.resolve_pinned_lock(str(canon)) == canon  # existing regular file

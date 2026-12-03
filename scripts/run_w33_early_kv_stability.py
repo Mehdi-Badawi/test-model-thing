@@ -20,6 +20,7 @@ from tmt.runtime.w33_early_kv_stability import (
     HELDOUT_SEEDS,
     W33Hyperparams,
     cell_key,
+    reject_out_path_overlapping_lock,
     resolve_pinned_lock,
     run_benchmark,
 )
@@ -338,6 +339,12 @@ def main(argv: list[str] | None = None) -> int:
         # any benchmark work and before touching the lock or output paths.
         lock_path = _pin_lock_or_exit(args.lock)
         if lock_path is None:
+            return 2
+        try:
+            # Output path must not equal / sit inside / contain the lock path (checked before any lock).
+            reject_out_path_overlapping_lock(args.out, lock_path)
+        except (ValidationError, RuntimeError, OSError, ValueError) as exc:
+            print(f'error: {exc}', file = sys.stderr)
             return 2
         payload = run_benchmark(
             mode = 'held_out',
