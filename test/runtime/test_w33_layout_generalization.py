@@ -1,8 +1,10 @@
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 from hashlib import sha256
+import json
 import math
 import random
+from types import SimpleNamespace
 
 import mlx.core as mx
 import pytest
@@ -235,6 +237,88 @@ def test_lock_is_canonical_exclusive_and_publication_recomputes(tmp_path, monkey
     with pytest.raises(FileExistsError):
         bench.w31.publish_output(out, {'second': True})
     assert out.read_bytes() == b'{\n  "first": true\n}\n'
+
+
+def test_out_of_order_journal_is_published_and_rebuilds_without_workers(tmp_path, monkeypatch):
+    def fake_job(seed, *_args):
+        cells = {}
+        for regime in bench.REGIMES:
+            cells[regime] = {}
+            for ratio in bench.w31.RATIOS:
+                cells[regime][str(ratio)] = {}
+                for cell in bench.w31.CELLS:
+                    arms = {}
+                    for arm in bench.ARMS:
+                        correct = 3 if arm == bench.ARMS[1] else bench.DEV_SEEDS.index(seed) + 1
+                        arms[arm] = dict(
+                            bank=dict(hits=4, bank_hit=1.0, code_offers=int(ratio > 0), code_writes=0),
+                            reader=dict(n=4, correct=correct, hit_correct=correct,
+                                        recall=correct / 4, unrestricted_recall=correct / 4),
+                        )
+                    cells[regime][str(ratio)][cell] = {str(span): arms for span in bench.w31.SPANS}
+        return dict(seed=seed, params={'base': 1}, seconds=1.0, cells=cells)
+
+    class FinishedPool:
+        def __init__(self, **_kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            pass
+
+        def submit(self, job, *args):
+            future = Future()
+            future.set_result(job(*args))
+            return future
+
+    monkeypatch.setattr(bench, 'RUN_ROOT', tmp_path.resolve())
+    monkeypatch.setattr(bench.os, 'nice', lambda _: 10, raising=False)
+    monkeypatch.setattr(
+        bench.os, 'uname', lambda: SimpleNamespace(nodename='DESKTOP-RQ4U46R', release='test-Microsoft'),
+        raising=False,
+    )
+    monkeypatch.setenv('WSL_DISTRO_NAME', 'Ubuntu')
+    monkeypatch.setattr(bench.concurrent.futures, 'ProcessPoolExecutor', FinishedPool)
+    monkeypatch.setattr(bench.concurrent.futures, 'as_completed', reversed)
+    monkeypatch.setattr(bench, 'run_job', fake_job)
+    bench.run_benchmark('dev', 2)
+
+    journal = tmp_path / 'dev.rows.jsonl'
+    journal_bytes = journal.read_bytes()
+    completion_order = [json.loads(line)['seed'] for line in journal_bytes.splitlines()]
+    assert completion_order == list(reversed(bench.DEV_SEEDS))
+    original = json.loads((tmp_path / 'dev.json').read_bytes())
+    assert [row['seed'] for row in original['rows']] == list(bench.DEV_SEEDS)
+
+    def forbidden(*_args, **_kwargs):
+        pytest.fail('journal publication started the benchmark')
+
+    monkeypatch.setattr(bench, 'run_benchmark', forbidden)
+    monkeypatch.setattr(bench, 'run_job', forbidden)
+    main = _main()
+    rebuilt = tmp_path / 'rebuilt.json'
+    command = ['--publish-from-journal', str(journal), '--out']
+    main([*command, str(rebuilt)])
+    result = json.loads(rebuilt.read_bytes())
+    assert result.pop('journal_completion_order') == completion_order
+    assert result == {key: original[key] for key in result}
+    assert result['contrasts']['recall'][0]['per_seed_diffs'] == [0.5, 0.25, 0.0]
+
+    second = tmp_path / 'second.json'
+    main([*command, str(second)])
+    assert second.read_bytes() == rebuilt.read_bytes()
+    with pytest.raises(FileExistsError):
+        main([*command, str(tmp_path / 'dev.json')])
+    assert journal.read_bytes() == journal_bytes
+
+    incomplete = tmp_path / 'incomplete.jsonl'
+    incomplete.write_bytes(journal_bytes.splitlines(keepends=True)[0])
+    missing_output = tmp_path / 'missing.json'
+    with pytest.raises(ValueError, match='exactly one row per seed'):
+        main(['--publish-from-journal', str(incomplete), '--out', str(missing_output)])
+    assert not missing_output.exists()
 
 
 def test_unowned_worker_cannot_start_a_held_out_fit(tmp_path, monkeypatch):

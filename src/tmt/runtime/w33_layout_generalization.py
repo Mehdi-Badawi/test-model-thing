@@ -559,6 +559,8 @@ def frozen_identity(commit):
 
 
 def acquire_lock(identity):
+    # The lock records the single held-out attempt, including a failed attempt.
+    # Journal publication can be retried independently without removing it.
     with w31.exclusive_file(HELDOUT_LOCK) as handle:
         w31.write_json(handle, dict(
             lock=CANONICAL_LOCK, freeze=identity, seeds=HELDOUT_SEEDS, pid=os.getpid(),
@@ -568,6 +570,34 @@ def acquire_lock(identity):
 
 def _reload_journal(path):
     return [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines() if line]
+
+
+def _summarize_rows(rows):
+    if any(row['params'] != rows[0]['params'] for row in rows):
+        raise ValueError('parameter counts differ between seeds')
+    contrasts = paired_results(rows)
+    disclosure = pooled_disclosure(rows)
+    return dict(
+        status='complete', seeds=[row['seed'] for row in rows], arms=ARMS, regimes=REGIMES, metrics=METRICS,
+        rows=rows, contrasts=contrasts, disclosure=disclosure, decisions=decision_summary(contrasts, disclosure),
+        statistic='Holm uses paired within-seed rates. disclosure.pooled_* is the count ratio and is not the test statistic.',
+    )
+
+
+def journal_payload(journal):
+    """Rebuild the statistical report for a complete journal without running any seed."""
+    completion_order = _reload_journal(journal)
+    rows = sorted(completion_order, key=lambda row: row['seed'])
+    seeds = tuple(row['seed'] for row in rows)
+    if seeds == HELDOUT_SEEDS:
+        mode = 'held_out'
+    elif seeds == DEV_SEEDS:
+        mode = 'dev'
+    else:
+        raise ValueError('journal must contain exactly one row per seed of a registered grid')
+    return dict(
+        _summarize_rows(rows), mode=mode, journal_completion_order=[row['seed'] for row in completion_order],
+    )
 
 
 def run_benchmark(mode, workers, *, hp=HP, bank=BANK, freeze=None, dev_name='dev'):
@@ -615,21 +645,18 @@ def run_benchmark(mode, workers, *, hp=HP, bank=BANK, freeze=None, dev_name='dev
             print(f"{row['seed']} {row['seconds']:.1f}s | B K16 retention carried {carried:.3f}"
                   f" context {retained:.3f}", flush=True)
     rows.sort(key=lambda row: row['seed'])
-    disk = _reload_journal(journal)
+    disk = sorted(_reload_journal(journal), key=lambda row: row['seed'])
     if [row['seed'] for row in disk] != [row['seed'] for row in rows]:
-        raise ValueError('journal rows disagree with the completed seed order')
-    if [row['seed'] for row in rows] != list(seeds) or any(row['params'] != rows[0]['params'] for row in rows):
-        raise ValueError('seed identities or parameter counts differ')
-    contrasts = paired_results(disk)
-    if contrasts != paired_results(rows):
+        raise ValueError('journal seed identities disagree with the completed seeds')
+    if [row['seed'] for row in rows] != list(seeds):
+        raise ValueError('completed seed identities differ from the registered grid')
+    payload = _summarize_rows(disk)
+    if payload['contrasts'] != paired_results(rows):
         raise ValueError('journal recomputation disagrees with the in-memory contrasts')
-    disclosure = pooled_disclosure(disk)
-    payload = dict(
-        status='complete', mode=mode, seeds=list(seeds), arms=ARMS, regimes=REGIMES, metrics=METRICS,
+    payload.update(
+        mode=mode,
         hp=asdict(hp), carried_bank=asdict(bank), workers=workers, niceness=os.nice(0), freeze=identity,
-        rows=disk, wall_sec=time.monotonic() - start, contrasts=contrasts, disclosure=disclosure,
-        decisions=decision_summary(contrasts, disclosure),
-        statistic='Holm uses paired within-seed rates. disclosure.pooled_* is the count ratio and is not the test statistic.',
+        wall_sec=time.monotonic() - start,
     )
     w31.publish_output(out, payload)
     return payload
