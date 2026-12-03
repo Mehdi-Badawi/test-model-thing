@@ -36,6 +36,8 @@ from tmt.model.w39_bpe_long_horizon import (
 ARTIFACT_ROOT = '/var/tmp/tmt-w39-d41-bpe-long-horizon-tying'
 RATIO_TOLERANCE = 1e-9
 TEMP_PREFIX = '.w39.'
+_TEMP_RANDOM_BYTES = 8
+_PATH_MAX = 4095
 ROW_FIELDS: tuple[str, ...] = (
     'seed', 'arm', 'checkpoint', 'bpb', 'distinct1', 'distinct2', 'distinct3',
     'rep4', 'balance', 'syntax', 'train_tok_s', 'eval_tok_s', 'param_count',
@@ -67,24 +69,31 @@ def plain_path(value: object) -> Path:
     raise validation.ValidationError('path must be a plain str or Path')
 
 
+def _check_path_length(text: str) -> None:
+    try:
+        size = len(text.encode('utf-8', errors = 'strict'))
+    except UnicodeEncodeError as exc:
+        raise validation.ValidationError('surrogate in path') from exc
+    validation.require(size <= _PATH_MAX, f'ENAMETOOLONG: path exceeds {_PATH_MAX} bytes')
+
+
 def _components(text: str) -> tuple[bool, tuple[str, ...]]:
-    """Split a raw path. Structural faults are reported by the lstat walk."""
+    """Split a raw POSIX path without normalizing away any components."""
 
     if '\x00' in text:
         raise validation.ValidationError('NUL in path')
-    slash = text.replace('\\', '/')
-    if slash.startswith('//'):
+    if '\\' in text:
+        raise validation.ValidationError('backslash in path')
+    if text.startswith('//'):
         raise validation.ValidationError('empty path component')
-    absolute = slash.startswith('/')
-    raw = slash.split('/')
-    parts: list[str] = []
-    for index, part in enumerate(raw):
-        if part == '' and index == 0 and absolute:
-            continue
-        parts.append(part)
-    if not parts:
-        raise validation.ValidationError('empty basename')
-    return absolute, tuple(parts)
+    _check_path_length(text)
+    absolute = text.startswith('/')
+    if not absolute:
+        _check_path_length(os.path.join(os.getcwd(), text))
+    parts = tuple(text[1 if absolute else 0:].split('/'))
+    validation.require(parts[-1] not in ('', '.'), 'empty basename')
+    validation.require(all(len(part.encode('utf-8')) <= 255 for part in parts), 'component exceeds 255 bytes')
+    return absolute, parts
 
 
 def _prefix_text(absolute: bool, parts: Sequence[str]) -> str:
@@ -99,20 +108,22 @@ def _errno_name(err: int) -> str:
         return f'OSError:{err}'
 
 
-def walk_path(value: object) -> tuple[bool, tuple[str, ...]]:
+def walk_path(value: object, *, sibling_temp: bool = False) -> tuple[bool, tuple[str, ...]]:
     """lstat every prefix through the leaf. ENOENT does not stop the walk."""
 
     original = value if type(value) is str else str(plain_path(value))
     plain_path(value)
     absolute, parts = _components(original)
+    if sibling_temp:
+        temp_name = TEMP_PREFIX + '0' * (2 * _TEMP_RANDOM_BYTES)
+        temp_path = _prefix_text(absolute, (*parts[:-1], temp_name))
+        _check_path_length(os.path.join(os.getcwd(), temp_path) if not absolute else temp_path)
     problems: list[str] = []
     for index, part in enumerate(parts, start = 1):
         if part == '':
-            problems.append('empty basename' if index == len(parts) else 'empty path component')
+            problems.append('empty path component')
         elif part == '..':
             problems.append("'..' component")
-        elif len(part.encode('utf-8')) > 255:
-            problems.append('component exceeds 255 bytes')
         prefix = _prefix_text(absolute, parts[:index])
         try:
             info = os.lstat(prefix)
@@ -141,7 +152,7 @@ def _under_root(parts: tuple[str, ...]) -> None:
 
 
 def reject_unsafe_out_path(value: object) -> tuple[str, ...]:
-    absolute, parts = walk_path(value)
+    absolute, parts = walk_path(value, sibling_temp = True)
     validation.require(absolute, 'output path must be absolute')
     _under_root(parts)
     return parts
@@ -164,6 +175,7 @@ def assert_lock_disjoint(out: object, lock: object) -> None:
 def _artifact_dir() -> Path:
     absolute, parts = _components(ARTIFACT_ROOT if type(ARTIFACT_ROOT) is str else str(plain_path(ARTIFACT_ROOT)))
     validation.require(absolute, 'artifact root must be absolute')
+    validation.require(all(part not in ('', '.', '..') for part in parts), 'invalid artifact root component')
     # Walk the root itself. A missing leaf directory is creatable; anything else is not.
     problems: list[str] = []
     existed = True
@@ -181,14 +193,17 @@ def _artifact_dir() -> Path:
             problems.append('path exists')
         if stat.S_ISLNK(info.st_mode):
             problems.append('symlink component')
-        elif index != len(parts) and not stat.S_ISDIR(info.st_mode):
+        elif not stat.S_ISDIR(info.st_mode):
             problems.append('ENOTDIR')
-        elif index == len(parts) and not stat.S_ISDIR(info.st_mode):
-            problems.append('ENOTDIR')
+        elif index == len(parts):
+            if info.st_uid != os.geteuid():
+                problems.append('artifact root must be owned by the effective user')
+            if info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+                problems.append('artifact root must not be group- or world-writable')
     if problems:
         raise validation.ValidationError('; '.join(dict.fromkeys(problems)))
     if not existed:
-        os.mkdir(prefix)
+        os.mkdir(prefix, mode = 0o700)
     return Path(prefix)
 
 
@@ -210,25 +225,42 @@ def publish_exclusive(dest: object, document: dict[str, Any]) -> None:
     reject_unsafe_out_path(dest)
     path = plain_path(dest)
     try:
-        payload = json.dumps(document, allow_nan = False, indent = 2, sort_keys = True) + '\n'
+        payload = (json.dumps(document, allow_nan = False, indent = 2, sort_keys = True) + '\n').encode('utf-8')
     except ValueError as exc:
         raise validation.ValidationError('non-finite JSON value') from exc
-    name = TEMP_PREFIX + os.urandom(8).hex()
-    validation.require(len(name) == len(TEMP_PREFIX) + 16, 'temp name length drifted')
+    name = TEMP_PREFIX + os.urandom(_TEMP_RANDOM_BYTES).hex()
     temp = path.parent / name
-    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
-    fd = os.open(temp, flags, 0o644)
+    fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+    created_temp = True
     try:
-        os.write(fd, payload.encode('utf-8'))
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    try:
-        os.link(temp, path)
-    except OSError as exc:
+        try:
+            remaining = memoryview(payload)
+            while remaining:
+                written = os.write(fd, remaining)
+                if written == 0:
+                    raise OSError(errno.EIO, 'zero-byte write to publication temp file')
+                remaining = remaining[written:]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        try:
+            os.link(temp, path)
+        except OSError as exc:
+            raise validation.ValidationError(f'exclusive publication failed ({_errno_name(exc.errno or -1)})') from exc
         os.unlink(temp)
-        raise validation.ValidationError(f'exclusive publication failed ({_errno_name(exc.errno or -1)})') from exc
-    os.unlink(temp)
+        created_temp = False
+    finally:
+        if created_temp:
+            os.unlink(temp)
+
+    dir_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(dir_fd)
+    except OSError as exc:
+        if exc.errno not in (errno.EINVAL, errno.ENOTSUP, errno.EROFS, errno.EBADF):
+            raise
+    finally:
+        os.close(dir_fd)
 
 
 def distinct_n(tokens: Sequence[int], n: int) -> float:
@@ -626,7 +658,7 @@ def measure_arm(spec_arm: str, seed: int, merges: Sequence[tuple[int, int]], ste
         train_elapsed = max(time.perf_counter() - started, 1e-9)
         snapshot = model.snapshot()
         try:
-            bpb, scored_bytes, eval_elapsed = score_bpb(model, docs)
+            bpb, scored_tokens, eval_elapsed = score_bpb(model, docs)
             pieces = []
             for prompt in PROMPTS:
                 generated, text = greedy_rollout(model, prompt)
@@ -649,7 +681,7 @@ def measure_arm(spec_arm: str, seed: int, merges: Sequence[tuple[int, int]], ste
             'checkpoint': update if steps is None else update,
             'bpb': bpb,
             'train_tok_s': tokens / train_elapsed,
-            'eval_tok_s': scored_bytes / max(eval_elapsed, 1e-9),
+            'eval_tok_s': scored_tokens / max(eval_elapsed, 1e-9),
             'param_count': counted,
             'embed_params': embed,
             'head_params': head,
@@ -741,10 +773,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.publish_from_journal is not None:
             if args.out is None:
                 raise validation.ValidationError('publish requires --out')
+            reject_unsafe_out_path(args.out)
+            _components(args.publish_from_journal)
             source = plain_path(args.publish_from_journal)
             document = json.loads(source.read_text(encoding = 'utf-8'))
             validate_journal(document)
-            reject_unsafe_out_path(args.out)
             _artifact_dir()
             publish_exclusive(args.out, document)
             return 0
