@@ -43,13 +43,23 @@ _While I personally don't use LLM agents (due to $$$ requirements), LLM contribu
 
 ## Community Research & Continual Learning Showcase (`mehdi/research-showcase`)
 
-This branch is a single, runnable integration of a body of experiments I have been running on top of Jack's TMT codebase, written up so that anyone in the community can check, reproduce, cherry-pick or argue with it. It combines 21 audited topic branches, each available as a standalone `feat/*` branch on the fork. See the [branch directory](docs/RESEARCH_OVERVIEW.md#standalone-branch-directory).
+This branch is a single, runnable integration of a body of experiments I have been running on top of Jack's TMT codebase, written up so that anyone in the community can check, reproduce, cherry-pick or argue with it. It combines 26 audited topics, including five Wave 29–30 additions from PRs #117–#121. See the [branch directory](docs/RESEARCH_OVERVIEW.md#standalone-branch-directory).
 
-The full compiled MLX CPU suite passed all **713 tests** on WSL1 `Ubuntu` in `804.63 s`, with zero failures and zero skips.
+The full compiled MLX CPU suite passed all **796 tests** on Host R WSL1 `Ubuntu` in `760.64 s`, with zero failures and zero skips. [Test suite details](docs/RESEARCH_OVERVIEW.md#full-test-suite)
 
 What is in it: batched `(B, T)` training, a parallel sweep runtime, new recurrent blocks (`tmt1`, `gdn`, `cms`, `swa`, `complex_rot`, a 2x2 structured-RTRL block), a causal sliding-window-attention hybrid, memory-capped continual-learning benchmarks, DiffusionBlocks/DiLoCo comparisons, and a BPE-prose unlearning suite with a preservation-aware sleep variant, opt-in input/output weight tying (off by default), and unequal-block-size experiments for decoupled H-Net training.
 
 How the experiments are run, in short: parameter-matched stacks, development seeds kept separate from a single frozen held-out run, paired Student-t tests with Holm-Bonferroni correction, matched `FormatControl` baselines, and an exact `0.0` future-token causality check. Negative and null results are reported next to the positive ones. The full standards, per-topic numbers and caveats are in **[`docs/RESEARCH_OVERVIEW.md`](docs/RESEARCH_OVERVIEW.md)**.
+
+### Latest Wave 29 and 30 results
+
+| Topic | Held-out result |
+| --- | --- |
+| #117 · Partial hybrid tying | Higher-rank and gradient-decoupled heads both missed the joint BPE recall and byte BPB target. The gradient-decoupled arm gained `11.25 pp` of BPE hybrid live recall versus plain tying (`p_holm = 1.000`). [Report](docs/w29-d41-partial-hybrid-tying.md) |
+| #118 · Compiled SalienceKV | Fixed buffers streamed `87.2%` faster than Wave 29 eager salience on average (`p_holm = 0.084`). At `B = 32`, fixed-buffer steps ran `3.65–3.76×` as fast as dense SWA. Beyond-window recall matched eager at `84.74%`. [Report](docs/w30-d51-d52-compiled-salience-kv-backend.md) |
+| #119 · Asynchronous `local_ce` | Prose BPB was lower than diffusion in `8/9` cells (`0/9` Holm-significant). The analytic peak stage hidden-memory estimate fell `37.5%` for two partitions. Decoupled `tmt0x7+swa` lost `7.7–10.6 pp` live recall versus end-to-end training. [Report](docs/w29-d51-local-ce-async-pipeline-scaling.md) |
+| #120 · R12 KV eviction | Trust-gated eviction removed `39` obsolete slots with `0` wrong or stale pooled writes. At width 48, the primary revised-recall contrast was flat at `25.0%` for both KV arms. [Report](docs/w30-r12-salience-kv-active-unlearning.md) |
+| #121 · Partial-vocabulary tying | An independent output prefix gained `39.53 pp` of BPE hybrid live recall versus plain tying (`p_holm = 0.01714`), while byte prose BPB rose on both panels. Scaling the tied-tail gradient to `0.25` met the byte BPB gate, with `p_holm = 0.49643` for the recall gain. [Report](docs/w30-d41-partial-vocab-split-tying.md) |
 
 ### Results at a Glance
 
@@ -79,7 +89,7 @@ All numbers are held-out means over five fresh seeds unless noted, on small mode
 | Operator dispatch (D#51) | `BackendOps` with `compiled_chunked` gives `1.14×–1.46×` forward speedups in 8 of 12 cells and `25.7%–43.7%` lower MLX peak memory in the cited `tmt0` runs | Maximum differences are `1.19e-6` forward and `5.96e-8` for gradients. There are zero Holm-significant BPB or recall differences versus `generic_mlx`. | [Wave 28 dispatch](docs/w28-d51-ops-backend-dispatch.md) |
 | Heavy-rear depth scaling (D#51) | At `K = 4`, `[1,1,2,4]` lowers `tmt0` BPB by `2.678` versus `[2,2,2,2]`. All 9 `tmt0` partition and end-to-end contrasts are Holm-significant. | `0/12` staleness contrasts show significant degradation. `local_ce` has lower BPB point estimates in `6/6` cells and uses `43%` less analytic peak stage memory at `tau = 0`. | [Wave 29 depth scaling](docs/w29-d51-heavy-rear-k4-batch-scaling.md) |
 | Unequal `K = 3` partitions and H-Net (D#51) | At `n = 10`, `[1,2,3]` beats `[2,2,2]` on all seeds for `tmt0` and `gdn`. The H-Net envelope adapter lowers byte BPB by `0.702` versus the latent bridge (`p_holm = 0.00002`). | The `tmt0x5+swa` partition result is inconclusive after Holm correction. `hnet_bottleneck_env_k3` leaves the latent-bridge gap open. | [Wave 28 partitions and H-Net](docs/w28-d51-high-power-unequal-123.md) |
-| Decoupled tied heads (D#41) | `rmsnorm_scale` and rank-4 `lowrank_proj` add less than `2%` of untied parameters and preserve roughly `42%–45%` parameter savings on BPE. | Neither head closes both the byte BPB and BPE SWA recall gaps. The Wave 29 follow-up is active. | [Wave 28 tied heads](docs/w28-d41-decoupled-tied-head.md) |
+| Decoupled tied heads (D#41) | `rmsnorm_scale` and rank-4 `lowrank_proj` add less than `2%` of untied parameters and preserve roughly `42%–45%` parameter savings on BPE. | Both heads miss the joint byte BPB and BPE SWA recall target. | [Wave 28 tied heads](docs/w28-d41-decoupled-tied-head.md) |
 | Dilated causal SWA (I#48 × I#10) | Fixed geometric taps give `52.97%` beyond-window recall versus `52.92%` for dense SWA on the multiscale trunk. | The narrow `tmt0x3+dilated_swa` arm loses `41.72 pp` at lag `16` versus narrow dense SWA, motivating Wave 29's KV bank. | [Wave 28 dilated SWA](docs/w28-i48-beyond-window-landmark-swa.md) |
 
 ### Quick start
