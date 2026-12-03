@@ -887,3 +887,32 @@ Targeted W35 tests: 94 passed, run as `test/runtime/test_w35_multiscale_layout.p
 | this report, lines 1-823 (byte-identical prefix of `89824732`) | `94f56063de27a07936ebb57a273474c056ab323f8e7f3adc9134542f517f36cd` |
 
 The digest of this report after this note cannot sit inside it; the remediation commit message records it.
+
+## Post-Audit Remediation Note 6
+
+Closes `VPS-REAUDIT5-CODEX-W35` (`0/0/1/1`). The held-out benchmark was not rerun; the prereg and the model are unchanged.
+
+### M1. `unrestricted_recall` implied count bounded by the four-choice `correct`
+
+Both metrics score the same logits and the four choices include the correct token, so the number of unrestricted hits can never exceed the number of four-choice hits. After `_is_count_rate(reader['unrestricted_recall'], n)` passes (for `n > 0`), `_check_scores` now computes `k_unres = round(unrestricted_recall * n)` and raises `W35ValidationError('unrestricted_recall exceeds four-choice correct count at <location>')` when `k_unres > correct`. Equality passes. Before this note a journal with `unrestricted_recall = 1.0` and `correct = 0` at `n = 64` rebuilt cleanly.
+
+Regressions: `test_unrestricted_recall_count_above_correct_is_rejected` (`n` in `12, 64`: `correct = 0` with `1.0`, and `correct = 3` with `4/n`), `test_unrestricted_recall_count_at_or_below_correct_passes` (`n` in `12, 64`, every `correct`, `k_unres` in `0`, `correct - 1`, `correct`, both as exact `k/n` and as native float32 `mx.mean` output, so the `round` and exact-rational boundaries are covered), `test_unrestricted_recall_above_correct_is_rejected_by_rebuild` (synthetic journal, `1.0` against `correct = 0` at `n = 64`, `rebuild_from_journal`), and `test_cli_exits_two_when_unrestricted_recall_exceeds_correct` (`--publish-from-journal`, exit `2`, no `Traceback`, diagnostic on stderr).
+
+### L1. Full-line leafless assertion, and a correction to Note 5
+
+Note 5 said the leafless CLI diagnostic is asserted "as a whole stderr line". That overstated the old assertion: `assert f'{full}\n' in err` only checks a line suffix, so any prefix would have passed. The test now splits stderr with `err.splitlines()` and requires a line that fully matches `[^:]+: error: <full message>` (`re.fullmatch`, message escaped), for both `/` and `.`. A bare `full in err.splitlines()` cannot hold, because argparse always prints `<prog>: error: ` before the message (`python -m pytest: error: output must name a file, not a root or current directory`). The assertion therefore pins that single expected argparse prefix and rejects any other prefix or trailing text on the line.
+
+### Verification and digests
+
+Targeted W35 tests: 100 passed under `umask 0077` and 100 passed under `umask 0022` (94 before this note plus 6 new test cases), run as `test/runtime/test_w35_multiscale_layout.py` only, on Host R WSL1 (`Ubuntu`, `/root/tmt-venv-cpu/bin/python`, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH="$PWD/src"`, `nice -n 10`). Full-suite verification is deferred to the Linux VPS cross-family re-audit. Lines 1-823 of this report remain byte-identical to `89824732` (LF SHA-256 `94f56063de27a07936ebb57a273474c056ab323f8e7f3adc9134542f517f36cd`), and Notes 1-5 are intact. LF-normalized SHA-256 (`tr -d '\r' < FILE | sha256sum`):
+
+| File | SHA-256 |
+| --- | --- |
+| `src/tmt/model/w35_multiscale_kv.py` (unchanged) | `66a50f0b7c01155374b473f66a849b43e9c41fbe752790f196692f9e00217d81` |
+| `src/tmt/runtime/w35_multiscale_layout.py` | `790efaebd05de63fb39de19f855351d492febda7d01f1d9f4ec56ca996703a0a` |
+| `scripts/run_w35_d52_multiscale_fix.py` (unchanged) | `fcbe7ade9866cabcff5ebc07534a1386e04c369991c159015f340e2d79d1a7fb` |
+| `test/runtime/test_w35_multiscale_layout.py` | `638ab297f29d004f0aff2dd74fe476ec960cab790b9b31ce4cec66d7f1d7c4c9` |
+| `docs/w35-d52-multiscale-teacher-overlap-fix-prereg.md` (unchanged) | `ab5037e38b6706afd436c9de1a6afcb64a72f144ff7853178b6d6a657a5299d9` |
+| this report, lines 1-823 (byte-identical prefix of `89824732`) | `94f56063de27a07936ebb57a273474c056ab323f8e7f3adc9134542f517f36cd` |
+
+The digest of this report after this note cannot sit inside it; the remediation commit message records it.

@@ -1028,6 +1028,10 @@ def _check_scores(bank, reader, location):
         raise W35ValidationError(f'unrestricted_recall is not a rate at {location}')
     if n and not _is_count_rate(reader['unrestricted_recall'], n):
         raise W35ValidationError(f'unrestricted_recall is not k/n for an integer k at {location}')
+    if n and round(reader['unrestricted_recall'] * n) > reader['correct']:
+        # Both metrics score the same logits and the four choices include the correct token, so the
+        # unrestricted hits can never outnumber the four-choice hits.
+        raise W35ValidationError(f'unrestricted_recall exceeds four-choice correct count at {location}')
     for key in OPTIONAL_BANK_KEYS & bank.keys():
         if not _is_number(bank[key]) or not 0.0 <= bank[key] <= 1.0:
             raise W35ValidationError(f'{key} is not a rate at {location}')

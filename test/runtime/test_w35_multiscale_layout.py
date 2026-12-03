@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 import math
 import random
+import re
 
 import mlx.core as mx
 import pytest
@@ -989,6 +990,49 @@ def test_every_float32_mx_mean_unrestricted_recall_is_accepted(n):
         bench._check_scores(bank, reader, 'test')
 
 
+@pytest.mark.parametrize('n', [12, 64])
+def test_unrestricted_recall_count_above_correct_is_rejected(n):
+    bank, reader = _scores_for(n, 0, 1.0)
+    with pytest.raises(bench.W35ValidationError, match='unrestricted_recall exceeds four-choice correct count'):
+        bench._check_scores(bank, reader, 'test')
+    bank, reader = _scores_for(n, 3, 4 / n)
+    with pytest.raises(bench.W35ValidationError, match='unrestricted_recall exceeds four-choice correct count'):
+        bench._check_scores(bank, reader, 'test')
+
+
+@pytest.mark.parametrize('n', [12, 64])
+def test_unrestricted_recall_count_at_or_below_correct_passes(n):
+    for correct in range(n + 1):
+        for k_unres in {0, max(correct - 1, 0), correct}:
+            for value in (k_unres / n, mx.mean(mx.array([True] * k_unres + [False] * (n - k_unres))).item()):
+                bank, reader = _scores_for(n, correct, value)
+                bench._check_scores(bank, reader, 'test')
+
+
+def _set_correct_zero(rows):
+    reader = _leaf(rows, 'reader')
+    reader.update(correct=0, hit_correct=0, miss_correct=0, recall=0.0, acc_given_hit=0.0, unrestricted_recall=1.0)
+
+
+def test_unrestricted_recall_above_correct_is_rejected_by_rebuild(tmp_path):
+    rows = json.loads(json.dumps(_journal_rows(bench.HELDOUT_SEEDS)))
+    _set_correct_zero(rows)
+    with pytest.raises(bench.W35ValidationError, match='unrestricted_recall exceeds four-choice correct count'):
+        bench.rebuild_from_journal(_write_rows(tmp_path, rows))
+
+
+def test_cli_exits_two_when_unrestricted_recall_exceeds_correct(tmp_path, capsys):
+    rows = json.loads(json.dumps(_journal_rows(bench.HELDOUT_SEEDS)))
+    _set_correct_zero(rows)
+    journal = _write_rows(tmp_path, rows)
+    with pytest.raises(SystemExit) as rejected:
+        _main()(['--publish-from-journal', str(journal), '--out', str(tmp_path / 'out.json')])
+    assert rejected.value.code == 2
+    err = capsys.readouterr().err
+    assert 'Traceback' not in err
+    assert 'unrestricted_recall exceeds four-choice correct count' in err
+
+
 @pytest.mark.parametrize('n,value', [(12, 1 / 12 + 1e-6), (12, 1.0 - 1e-6), (12, 0.5 + 1e-3), (64, 0.5 / 3),
                                      (64, 0.5000000596046448), (12, 0.9166670441627502)])
 def test_off_grid_unrestricted_recall_is_still_rejected_for_float32_support(n, value):
@@ -1056,7 +1100,8 @@ def test_leafless_destinations_are_rejected_before_any_sibling_is_built(tmp_path
     assert rejected.value.code == 2
     err = capsys.readouterr().err
     assert 'Traceback' not in err
-    assert f'{full}\n' in err
+    # argparse prints "<prog>: error: <message>"; the whole line must be exactly that, with nothing after it.
+    assert any(re.fullmatch(rf'[^:]+: error: {re.escape(full)}', line) for line in err.splitlines())
     assert 'collides with the held-out lock' not in err
 
 
