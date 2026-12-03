@@ -324,3 +324,138 @@ def test_canonical_lock_without_dotdot_or_symlink_still_accepted(tmp_path: Path,
     assert w33.resolve_pinned_lock(canon) == canon  # not yet created
     canon.write_text('x', encoding = 'utf-8')
     assert w33.resolve_pinned_lock(str(canon)) == canon  # existing regular file
+
+
+# ---------------------------------------------------------------------------
+# H2 (re-audit 2): raw out_path validated before the lock (`..`, existing/dangling entries, ENOTDIR/ELOOP)
+# ---------------------------------------------------------------------------
+
+
+def _wire_cli(mod, monkeypatch) -> None:
+    monkeypatch.setattr(mod, 'resolve_pinned_lock', w33.resolve_pinned_lock)
+    monkeypatch.setattr(mod, 'reject_out_path_overlapping_lock', w33.reject_out_path_overlapping_lock)
+    monkeypatch.setattr(mod, 'run_benchmark', lambda **k: pytest.fail('benchmark must not run'))
+
+
+def test_out_dotdot_after_lock_rejected_api_and_cli(tmp_path: Path, monkeypatch, capsys):
+    canon = _canonical_in(tmp_path, monkeypatch)
+    # abspath/realpath reduce this to a sibling of the lock, but the raw path would ENOTDIR once the lock exists.
+    out = canon / '..' / 'output.json'
+    _forbid_lock(monkeypatch)
+    before = _tree(tmp_path)
+    with pytest.raises(validation.ValidationError):
+        w33.reject_out_path_overlapping_lock(out, canon)
+    with pytest.raises(validation.ValidationError):
+        w33.run_benchmark(**_kwargs(canon, out_path = out))
+    mod = _load_script()
+    _wire_cli(mod, monkeypatch)
+    assert mod.main(['held_out', str(out), '--lock', str(canon)]) == 2
+    err = capsys.readouterr().err
+    assert 'Traceback' not in err and 'error:' in err
+    assert _tree(tmp_path) == before and not canon.exists()
+
+
+def test_out_existing_dangling_symlink_rejected_api_and_cli(tmp_path: Path, monkeypatch, capsys):
+    canon = _canonical_in(tmp_path, monkeypatch)
+    out = tmp_path / 'output.json'
+    os.symlink(str(tmp_path / 'elsewhere.json'), str(out))  # dangling: exists() is False, lexists() is True
+    assert not out.exists() and os.path.lexists(out)
+    _forbid_lock(monkeypatch)
+    with pytest.raises(validation.ValidationError):
+        w33.reject_out_path_overlapping_lock(out, canon)
+    with pytest.raises(validation.ValidationError):
+        w33.run_benchmark(**_kwargs(canon, out_path = out))
+    mod = _load_script()
+    _wire_cli(mod, monkeypatch)
+    assert mod.main(['held_out', str(out), '--lock', str(canon)]) == 2
+    assert 'Traceback' not in capsys.readouterr().err
+    assert os.path.islink(out) and not (tmp_path / 'elsewhere.json').exists() and not canon.exists()
+
+
+def test_out_existing_regular_file_and_symlink_component_rejected(tmp_path: Path, monkeypatch):
+    canon = _canonical_in(tmp_path, monkeypatch)
+    existing = tmp_path / 'already.json'
+    existing.write_text('{}')
+    with pytest.raises(validation.ValidationError):
+        w33.reject_out_path_overlapping_lock(existing, canon)
+    real = tmp_path / 'real_dir'
+    real.mkdir()
+    link = tmp_path / 'link_dir'
+    os.symlink(str(real), str(link))
+    with pytest.raises(validation.ValidationError):
+        w33.reject_out_path_overlapping_lock(link / 'new.json', canon)
+    assert w33.reject_out_path_overlapping_lock(real / 'new.json', canon) == real / 'new.json'
+
+
+def test_out_enotdir_ancestor_rejected_api_and_cli(tmp_path: Path, monkeypatch, capsys):
+    canon = _canonical_in(tmp_path, monkeypatch)
+    blocker = tmp_path / 'not_a_dir'
+    blocker.write_text('x')
+    out = blocker / 'sub' / 'output.json'
+    _forbid_lock(monkeypatch)
+    with pytest.raises(validation.ValidationError):
+        w33.reject_out_path_overlapping_lock(out, canon)
+    with pytest.raises(validation.ValidationError):
+        w33.run_benchmark(**_kwargs(canon, out_path = out))
+    mod = _load_script()
+    _wire_cli(mod, monkeypatch)
+    assert mod.main(['held_out', str(out), '--lock', str(canon)]) == 2
+    assert 'Traceback' not in capsys.readouterr().err
+    assert not canon.exists()
+
+
+def test_out_eloop_rejected(tmp_path: Path, monkeypatch):
+    canon = _canonical_in(tmp_path, monkeypatch)
+    a, b = tmp_path / 'a', tmp_path / 'b'
+    os.symlink(str(b), str(a))
+    os.symlink(str(a), str(b))
+    with pytest.raises(validation.ValidationError):
+        w33.reject_out_path_overlapping_lock(a / 'out.json', canon)
+
+
+def test_out_non_enoent_lstat_error_rejected(tmp_path: Path, monkeypatch):
+    canon = _canonical_in(tmp_path, monkeypatch)
+    real_lstat = os.lstat
+
+    def _boom(path, *a, **k):
+        if str(path).endswith('boom_out.json'):
+            raise OSError(errno.EACCES, 'denied')
+        return real_lstat(path, *a, **k)
+
+    monkeypatch.setattr(os, 'lstat', _boom)
+    with pytest.raises(validation.ValidationError):
+        w33.reject_out_path_overlapping_lock(tmp_path / 'boom_out.json', canon)
+
+
+def test_resolve_pinned_lock_enotdir_ancestor_rejected_api_and_cli(tmp_path: Path, monkeypatch, capsys):
+    blocker = tmp_path / 'not_a_dir'
+    blocker.write_text('x')
+    bad = blocker / f'held_out_{w33.HELDOUT_COHORT_SHA}.lock'
+    monkeypatch.setattr(w33, 'DEFAULT_HELDOUT_LOCK', bad)  # canonical path itself sits under a non-directory
+    with pytest.raises(validation.ValidationError):
+        w33.resolve_pinned_lock(bad)
+    mod = _load_script()
+    monkeypatch.setattr(mod, 'resolve_pinned_lock', w33.resolve_pinned_lock)
+    monkeypatch.setattr(mod, 'run_benchmark', lambda **k: pytest.fail('benchmark must not run'))
+    assert mod.main(['held_out', str(tmp_path / 'o.json'), '--lock', str(bad)]) == 2
+    assert 'Traceback' not in capsys.readouterr().err
+
+
+def test_nested_cell_pairs_element_types_validated_on_snapshots(tmp_path: Path, monkeypatch):
+    canon = _canonical_in(tmp_path, monkeypatch)
+    good = [list(p) for p in w33.FOCUSED_CELL_PAIRS]
+    cases = {
+        'int_element': [[good[0][0], 1], *good[1:]],
+        'bool_in_str_slot': [[True, good[0][1]], *good[1:]],
+        'len_three': [[*good[0], 'x'], *good[1:]],
+        'len_one': [[good[0][0]], *good[1:]],
+        'str_pair': ['ab', *good[1:]],
+    }
+    _forbid_lock(monkeypatch)
+    for name, pairs in cases.items():
+        with pytest.raises(validation.ValidationError):
+            w33._guard_heldout_call(w33.W33Hyperparams(), None, pairs, 1, canon, None)
+    # Nested lists are accepted only as exact lists/tuples of two exact strs, and are copied FIRST:
+    lock, _, pairs_out = w33._guard_heldout_call(w33.W33Hyperparams(), None, good, 1, canon, None)
+    good[0][0] = 'mutated'
+    assert pairs_out == w33.FOCUSED_CELL_PAIRS and all(type(p) is tuple for p in pairs_out)

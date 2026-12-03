@@ -42,6 +42,7 @@ Builds strictly additively on frozen Wave 26-32 modules (`0` edits to any of the
 
 from __future__ import annotations
 
+import errno
 import json
 import math
 import multiprocessing
@@ -311,8 +312,10 @@ def resolve_pinned_lock(lock: Path | str) -> Path:
         for prefix in prefixes:
             try:
                 st = os.lstat(str(prefix))
-            except FileNotFoundError:
-                break
+            except OSError as exc:
+                if exc.errno == errno.ENOENT:
+                    break  # ONLY ENOENT is a missing prefix; ENOTDIR / ELOOP / ... fall to the handler below
+                raise
             if stat.S_ISLNK(st.st_mode) or os.path.islink(str(prefix)):
                 raise validation.ValidationError(
                     f'held-out lock must be the canonical path (no symlink components allowed; {prefix}), got {lock}'
@@ -329,19 +332,57 @@ def resolve_pinned_lock(lock: Path | str) -> Path:
     return canonical
 
 
-def reject_out_path_overlapping_lock(out_path: Any, lock_path: Path | str) -> None:
-    """Raise `ValidationError` if `out_path` equals, is inside, or contains `lock_path`.
+def reject_out_path_overlapping_lock(out_path: Any, lock_path: Path | str) -> Path | None:
+    """Validate the held-out output path against the lock path, before any lock is created.
 
-    Compared both lexically (`abspath`) and filesystem-resolved (`realpath`), so neither
-    `out == lock`, `out == lock/out.json`, nor a `lock` inside `out` can ever let the lock be taken
-    first. Touches nothing on disk. `None` (no output file) is accepted.
+    Fail-closed (`ValidationError`), touching nothing on disk but `lstat`:
+
+    * any `..` component of the RAW `out_path` is rejected (so `<lock>/../x.json` can never be
+      reinterpreted as a sibling of the lock by `abspath` / `realpath` while the writer opens the raw path);
+    * every prefix of the raw path is `lstat`-ed: an existing entry at `out_path` (including a dangling
+      symlink), a symlink at any component, or any `OSError` other than `ENOENT` (`ENOTDIR` non-directory
+      ancestor, `ELOOP`, ...) is rejected;
+    * `out_path` must not equal, sit inside, or contain `lock_path`, compared lexically (`abspath`) and
+      filesystem-resolved (`realpath`).
+
+    Returns the normalized validated `Path` (what the JSON writer must open), or `None` when `out_path`
+    is `None` (no output file).
     """
 
     if out_path is None:
-        return
+        return None
     try:
         out_raw = os.fspath(out_path)
         lock_raw = os.fspath(lock_path)
+        if '\x00' in str(out_raw) or '\x00' in str(lock_raw):
+            raise ValueError('embedded NUL in path')
+        raw = Path(out_raw)
+    except (OSError, ValueError, TypeError, RuntimeError) as exc:
+        raise validation.ValidationError(f'cannot compare output path {out_path!r} with the lock path') from exc
+    validation.require(
+        '..' not in raw.parts,
+        f"held-out output path must not contain '..' components, got {out_path}",
+    )
+    for prefix in [*reversed(raw.parents), raw]:
+        try:
+            st = os.lstat(str(prefix))
+        except OSError as exc:
+            if exc.errno == errno.ENOENT:
+                break
+            raise validation.ValidationError(
+                f'held-out output path {out_path} is not usable ({prefix}: {exc.strerror or exc})'
+            ) from exc
+        except ValueError as exc:
+            raise validation.ValidationError(f'held-out output path {out_path!r} is not usable') from exc
+        if stat.S_ISLNK(st.st_mode) or os.path.islink(str(prefix)):
+            raise validation.ValidationError(
+                f'held-out output path must not contain symlink components ({prefix}), got {out_path}'
+            )
+        validation.require(
+            prefix != raw,
+            f'refusing to run held_out: output path already exists at {out_path}',
+        )
+    try:
         views = (
             (Path(os.path.abspath(out_raw)), Path(os.path.abspath(lock_raw))),
             (Path(os.path.realpath(out_raw)), Path(os.path.realpath(lock_raw))),
@@ -354,6 +395,7 @@ def reject_out_path_overlapping_lock(out_path: Any, lock_path: Path | str) -> No
             not overlap,
             f'held-out output path {out_path} must not equal, sit inside, or contain the lock path {lock_path}',
         )
+    return raw
 
 
 def write_json_excl(out_path: Path, payload: dict[str, Any]) -> Path:
@@ -1278,7 +1320,7 @@ def _guard_heldout_call(
     """
 
     canonical_lock = resolve_pinned_lock(lock_path)
-    reject_out_path_overlapping_lock(out_path, canonical_lock)
+    out_checked = reject_out_path_overlapping_lock(out_path, canonical_lock)
 
     if hp is not None:
         default = W33Hyperparams()
@@ -1291,6 +1333,8 @@ def _guard_heldout_call(
         ]
         validation.require(not bad, f'held-out mode requires the frozen hyperparameters; mismatched: {bad}')
 
+    # Container types first, then immutable snapshots, and only THEN element types / lengths on the
+    # snapshots, so a mutable caller list can never change between validation and use.
     if seeds is None:
         seeds_snap: tuple[int, ...] = HELDOUT_SEEDS
     else:
@@ -1325,7 +1369,7 @@ def _guard_heldout_call(
         f'held-out mode requires an int workers >= 1, got {workers!r}',
     )
 
-    if out_path is not None and os.path.lexists(str(out_path)):
+    if out_checked is not None and os.path.lexists(str(out_checked)):
         raise validation.ValidationError(
             f'refusing to run held_out: output file already exists at {out_path}'
         )
@@ -1395,7 +1439,7 @@ def run_benchmark(
     })
     if out_path is not None:
         if mode == 'held_out':
-            write_json_excl(Path(out_path), payload)
+            write_json_excl(reject_out_path_overlapping_lock(out_path, lock_path) or Path(out_path), payload)
         else:
             p = Path(out_path)
             p.parent.mkdir(parents = True, exist_ok = True)

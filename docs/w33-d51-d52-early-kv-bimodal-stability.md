@@ -265,3 +265,28 @@ LF-normalized SHA-256 (`tr -d '\r' < <path> | sha256sum`):
 | `test/runtime/test_w33_early_kv_bimodal_stability.py` | `f1a89f91e0dc17d9df8da401e7d54ecf3f830d5aa1f5d920304e5d0eca90a6ef` |
 
 Verification (Host R WSL1): new test file `32 passed`; both W33 test files `103 passed`; full suite `857 passed` (`0` failed, `0` skipped). Prereg diff versus `5106d76` = `0` bytes.
+
+## Post-Audit Remediation Note 3 (`VPS-REAUDIT2-CODEX-W33-D51-D52-BIMODAL-STABILITY`, `mcp:eaa37dab-8b87-4511-a599-75043308eaa5`)
+
+Closes the second re-audit's sole remaining `1` High (`H2`) finding on `48ee9c343d1983dbeaf2c3f055305a4898d19a66`. The held-out benchmark was **not** rerun; no result, table row or pre-registration text changed.
+
+| Finding | Closure |
+| --- | --- |
+| **H2** (High) | `reject_out_path_overlapping_lock` previously compared only `abspath` / `realpath` views, so `<lock>/../output.json` collapsed to a sibling of the lock and passed, while the JSON writer opened the raw path and failed with `ENOTDIR` after the single-attempt lock had been taken. It now runs (before any lock, in `_guard_heldout_call` and in the CLI): (a) rejects any `..` in `Path(out_path).parts`; (b) `lstat`s every prefix of the raw path and rejects an existing entry at `out_path` (including a dangling symlink pointing elsewhere), any symlink component, and any `OSError` other than `ENOENT` (`ENOTDIR` non-directory ancestor, `ELOOP`, ...); (c) keeps the lexical + `realpath` equal / inside / contains checks against the canonical lock; (d) returns the validated `Path`, which `run_benchmark` hands to `write_json_excl`. Every rejection is a `ValidationError` / CLI exit `2` with no lock, temp or output file created. |
+| Defensive: snapshot order | `_guard_heldout_call` checks the exact container types (`type(x) in (tuple, list)`) of `seeds`, `cell_pairs` and each pair, copies them into immutable `tuple` snapshots first, and only then checks pair length `== 2` and exact `str` / `int` element types, on the snapshots (never on the mutable caller lists). |
+| Defensive: lock resolver | `resolve_pinned_lock` treats only `errno.ENOENT` as a missing prefix component; `ENOTDIR` (and `ELOOP`, ...) raise `ValidationError` / CLI exit `2`. |
+
+Tests (additive, `test/runtime/test_w33_early_kv_bimodal_stability.py`): `<lock>/../output.json` (API and CLI exit `2`), existing dangling output symlink (API and CLI), existing regular file and symlinked-directory component, `ENOTDIR` ancestor on both `out_path` and the lock path (API and CLI), `ELOOP`, a non-`ENOENT` `lstat` error, and snapshot-first element-type validation on nested `cell_pairs`. One expected message changed wording (`output file` -> `output path already exists`); no assertion was weakened.
+
+LF-normalized SHA-256 (`tr -d '\r' < <path> | sha256sum`):
+
+| Item | SHA-256 |
+| --- | --- |
+| Parent report at `48ee9c34` (`git show 48ee9c34:docs/w33-d51-d52-early-kv-bimodal-stability.md`) | `07909ab25be549996727d91f4fe02cf30bc6184cbdbaf55a9dedb470ea889ddc` |
+| Report prefix before this note (first `267` lines, `head -n 267 docs/w33-d51-d52-early-kv-bimodal-stability.md`; identical to the parent) | `07909ab25be549996727d91f4fe02cf30bc6184cbdbaf55a9dedb470ea889ddc` |
+| `src/tmt/runtime/w33_early_kv_stability.py` | `47a707618628850b9f6876c73cdec3914b6c7497554fb17d41fe197c01fde033` |
+| `scripts/run_w33_early_kv_stability.py` (unchanged) | `a848136ce5746d4aa58fd15dfe29175f2ca506a90bc2009ae137e96971e7ec21` |
+| `test/runtime/test_w33_early_kv_stability.py` (unchanged) | `7c220379dd0c1a578ad3a74fa0b53fa2ce4baf5d456e9ca4d191a7fa58fdce24` |
+| `test/runtime/test_w33_early_kv_bimodal_stability.py` | `c38b6fa1ba6ae6f4b2660e83c00a2eefdd2710f12fefa57d2f3d25d71405fda3` |
+
+Verification (Host R WSL1): new tests `8` added in the bimodal file (both W33 test files `111 passed`); full suite `865 passed` (`0` failed, `0` skipped), `573.37 s`. Prereg diff versus `5106d76` = `0` bytes.
