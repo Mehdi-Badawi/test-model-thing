@@ -77,3 +77,23 @@ Each cell is the difference in percentage points followed by the Holm-adjusted p
 | `held_out_w42.lock` | `6ec2afa811bb1a3b87e98a229af3792e02a1072c5e906347d6060a6d8a52bfb8` |
 | `held_out.rows.jsonl` | `e03c865c94e69e20f9b8953d1d5aceee580a1de0be011b8724b31ab4dc456a1e` |
 | `held_out.json` | `c4f167ace373aea6e5a3f2e24e5f4e16e230bd01b3f9eb477a989b921750c04f` |
+
+## Post-Audit Remediation Note 1
+
+**M1. Prose BPB is a degenerate transfer probe.** The headline low of 7.4936 BPB and the 7.49–9.51 BPB range above are scores on this fixed probe. Four of six arms exceed the 257-symbol uniform baseline of 8.0056 BPB (8.0 over 256 symbols), and `tmt0_swa` sits just 0.04 BPB below the 257-symbol baseline. All six arms are about 2.9–4.9 bits per byte worse than the add-1 smoothed train+dev byte unigram (4.61 BPB). The add-0.1 train+dev byte unigram reaches 4.54 BPB, a gap of 2.95–4.97 bits per byte. On the same 4,212 scored bytes, the held-out unigram references are 4.39 BPB with add-1 smoothing and 4.32 BPB for the oracle. Likely overfitting to 33-byte training excerpts limited transfer to scored paragraphs of 69–970 bytes. We retract the interpretation of Wave 42's Holm prose p-values as evidence of prose modeling. Wave 43 tests the joint sub-unigram prose regime.
+
+**M2. Recall ceiling and supervision.** `W/X/Y/Z` occur only as target values, with zero value distractors. There is zero bank capacity pressure, with four bindings in 16 slots. The 100% ceiling verifies beyond-window retrieval plumbing under those conditions. The setup leaves selective memory under overload untested. Supervision is unequal across arms. `pure_gdn` receives neither the auxiliary address labels nor the auxiliary salience labels that bank-equipped arms receive.
+
+**L3. Artifact custody and verification.** The raw `/var/tmp/tmt-w42*` artifacts live off-repo on Host R. Their digests were verified and are recorded in lines 66–79 above. The pre-remediation Linux VPS full suite was verified in `VPS-AUDIT-CLAUDE-W42-D41-I48-WHY-SWA-NONDEGEN` (1,505 passed, 0 failed, 0 skipped in 652.25s). After remediation, Host R Ubuntu WSL1 ran only `test/runtime/test_w42_swa_nondegen.py` (55 passed, 0 failed, 0 skipped). Post-remediation full-suite verification is deferred to the Linux VPS re-audit. The held-out benchmark was not rerun.
+
+**L6. Throughput and state accounting.** Four-worker WSL1 pooled tok/s is descriptive only. The previous-embedding state (96 B) is counted in both recurrent and attention state per the preregistration. The linear-attention 32-key window cache exists only to feed bank offers and is included in the arm's 4,568 B attention/KV accounting.
+
+### Remediation LF SHA-256
+
+| Item | Digest |
+| --- | --- |
+| `src/tmt/runtime/w42_swa_nondegen.py` | `8ebadb60f8866d63c30d808f5885d6658e3ba2016e731882e820ba8e655534f3` |
+| `test/runtime/test_w42_swa_nondegen.py` | `dd057454b657b4742a93148f3640eed461eb4395d1e2b3655957fdf220a67c31` |
+| `docs/w42-d41-i48-why-swa-nondegen-recall.md` (see digest convention below) | `beeae5c20f57b4d0656bb06ae8e33488198bc72ec78f27a1e85702fe30002340` |
+
+For the report entry, normalize line endings to LF and replace the report digest value in this table with 64 ASCII zeros before hashing the whole report. This makes the report entry reproducible without hashing its own digest. The original report in lines 1–79 retains LF SHA-256 `332162f9e58aa269333f66b9052bfc71dd07fad3e596def1f9a377f7ada560e3`.

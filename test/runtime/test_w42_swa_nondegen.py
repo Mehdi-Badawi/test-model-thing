@@ -1,4 +1,6 @@
+from concurrent.futures import Future
 import errno
+import hashlib
 import importlib.util
 import json
 import os
@@ -8,6 +10,7 @@ import stat
 import struct
 import subprocess
 import sys
+from unittest.mock import MagicMock, Mock
 
 import mlx.core as mx
 import pytest
@@ -249,12 +252,172 @@ def test_exclusive_lock_and_unlocked_prose(monkeypatch, forbid_call, tmp_path):
         wave._heldout_prose(lock, 'second')
 
 
+def test_verify_freeze_checks_git_head_additions_and_cleanliness(tmp_path, monkeypatch):
+    monkeypatch.setattr(wave, 'REPO', tmp_path)
+    wave._git('init', '--quiet')
+    wave._git('config', 'user.name', 'Wave 42 test')
+    wave._git('config', 'user.email', 'wave42@example.com')
+    wave._git('config', 'commit.gpgSign', 'false')
+    wave._git('commit', '--quiet', '--allow-empty', '-m', 'Synthetic base')
+    base = wave._git('rev-parse', 'HEAD')
+    monkeypatch.setattr(wave, 'BASE', base)
+    for name in wave.FREEZE_FILES:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('synthetic\n', encoding='utf-8')
+    wave._git('add', '--', *wave.FREEZE_FILES)
+    wave._git('commit', '--quiet', '-m', 'Synthetic freeze')
+    freeze = wave._git('rev-parse', 'HEAD')
+    wave.verify_freeze(freeze)
+
+    with pytest.raises(ValidationError, match='supplied direct child'):
+        wave.verify_freeze(base)
+
+    extra = tmp_path / 'extra.txt'
+    extra.write_text('untracked\n', encoding='utf-8')
+    with pytest.raises(ValidationError, match='freeze checkout must be clean'):
+        wave.verify_freeze(freeze)
+
+    wave._git('add', '--', extra.name)
+    wave._git('commit', '--quiet', '--amend', '--no-edit')
+    with pytest.raises(ValidationError, match='exactly the five registered additions'):
+        wave.verify_freeze(wave._git('rev-parse', 'HEAD'))
+
+
+def test_pinned_heldout_prose_is_disjoint(tmp_path, monkeypatch):
+    lock = tmp_path / 'held_out_w42.lock'
+    monkeypatch.setattr(wave, 'LOCK', lock)
+    freeze = 'a' * 40
+    wave.acquire_lock(lock, freeze)
+    corpus = wave._heldout_prose(lock, freeze)
+    assert sum(len(paragraph.encode('utf-8')) for paragraph in corpus) == 4212
+
+    monkeypatch.setitem(wave.PROSE, 'dev', (corpus[0],))
+    with pytest.raises(ValidationError, match='must be disjoint from training and development'):
+        wave._heldout_prose(lock, freeze)
+
+
 def test_dev_cannot_open_heldout_prose(monkeypatch, forbid_call, tmp_path):
     monkeypatch.setattr(wave, 'ROOT', tmp_path)
     monkeypatch.setattr(wave, 'OUTPUT', tmp_path / 'held_out.json')
     monkeypatch.setattr(wave, '_heldout_prose', forbid_call)
     with pytest.raises(ValidationError, match='reserved for the held-out run'):
         wave.run('dev', 4, str(wave.OUTPUT))
+
+
+@pytest.mark.parametrize('seed,rate_80,wall_seconds,trained,budget', [
+    (11, 0.75, 75, True, True),
+    (11, 0.74, 74, False, False),
+    (22, 0.75, 150, False, True),
+    (11, 0.75, 151, True, False),
+], ids=['lower-bound', 'below-gates', 'wrong-seed-upper-bound', 'over-budget'])
+def test_dev_gates(seed, rate_80, wall_seconds, trained, budget):
+    rows = [
+        {'arm': arm, 'seed': seed, 'wall_seconds': wall_seconds,
+         'counts': {'48': {'rate': 0.75}, '80': {'rate': rate_80}}}
+        for arm in ARMS
+    ]
+    assert wave.dev_gates(rows) == {
+        'trained_recall_pass': trained, 'predicted_held_out_seconds': 12 * wall_seconds, 'budget_pass': budget,
+    }
+
+
+def test_stream_counts_bytes_and_persistent_state(monkeypatch):
+    ticks = iter((1.0, 3.0))
+    monkeypatch.setattr(wave, 'time', Mock(perf_counter=lambda: next(ticks)))
+    model = ByteModel('tmt0_linear_attn_salience_kv')
+    assert wave._stream(model, ('é' * 128,)) == {
+        'tokens': 256, 'seconds': 2.0, 'attention_peak_bytes': 4568, 'recurrent_peak_bytes': 288,
+    }
+
+
+def test_stream_rejects_short_corpus_before_initializing_model(forbid_call):
+    with pytest.raises(ValidationError, match='corpus is too short'):
+        wave._stream(Mock(initial_state=forbid_call), ('x' * 254,))
+
+
+@pytest.mark.parametrize('correct', [9, 10], ids=['at-threshold', 'above-threshold'])
+def test_dev_untrained_control_rejects_before_training(correct, monkeypatch, forbid_call):
+    model = object()
+    monkeypatch.setattr(wave, 'ByteModel', lambda arm: model)
+    recall = Mock(return_value={'80': {'correct': correct, 'total': 20, 'rate': correct / 20}})
+    monkeypatch.setattr(wave, '_recall', recall)
+    monkeypatch.setattr(wave.optim, 'Adam', forbid_call)
+    settings = wave.Settings(updates=1, per_lag=20)
+    with pytest.raises(ValidationError, match='untrained recall control reached 45% for seed 11, arm pure_gdn'):
+        wave._run_arm((11, 'pure_gdn', 'dev', settings, ('Synthetic prose.',)))
+    recall.assert_called_once_with(model, 11, 20)
+
+
+@pytest.mark.parametrize('mode', ['dev', 'held_out'])
+def test_run_publishes_synthetic_results(mode, tmp_path, monkeypatch, forbid_call):
+    root = tmp_path / 'reserved'
+    lock = root / 'held_out_w42.lock'
+    journal = root / 'held_out.rows.jsonl'
+    heldout_output = root / 'held_out.json'
+    for name, path in (('ROOT', root), ('LOCK', lock), ('JOURNAL', journal), ('OUTPUT', heldout_output)):
+        monkeypatch.setattr(wave, name, path)
+    corpus = ('Synthetic prose.',)
+    monkeypatch.setitem(wave.PROSE, 'dev', corpus)
+    monkeypatch.setattr(wave, '_run_arm', forbid_call)
+
+    def scoring_prose(path, freeze):
+        assert path == lock
+        assert json.loads(lock.read_bytes())['freeze'] == freeze
+        assert not journal.exists()
+        return corpus
+
+    def submit(worker, job):
+        seed, arm, job_mode, settings, job_corpus = job
+        assert worker is forbid_call
+        assert (job_mode, job_corpus) == (mode, corpus)
+        total = settings.per_lag
+        row = {
+            'seed': seed, 'arm': arm, 'params': 100, 'backbone_params': 50, 'wall_seconds': 100,
+            'counts': {str(lag): {'correct': total, 'total': total, 'rate': 1.0} for lag in wave.LAGS},
+            'prose': {'bytes': 16, 'nll_nats': 80.0},
+            'stream': {'tokens': 256, 'seconds': 1.0, 'attention_peak_bytes': 0, 'recurrent_peak_bytes': 12},
+        }
+        if mode == 'dev':
+            row['untrained'] = {str(lag): {'correct': total // 4, 'total': total, 'rate': 0.25}
+                                for lag in wave.LAGS}
+        future = Future()
+        future.set_result(row)
+        return future
+
+    executor = MagicMock()
+    executor.return_value.__enter__.return_value.submit.side_effect = submit
+    monkeypatch.setattr(wave, 'ProcessPoolExecutor', executor)
+
+    if mode == 'held_out':
+        verify = Mock()
+        monkeypatch.setattr(wave, 'verify_freeze', verify)
+        monkeypatch.setattr(wave, '_heldout_prose', scoring_prose)
+        freeze = 'f' * 40
+        output = heldout_output
+        seeds = wave.HELDOUT_SEEDS
+        result = wave.run(mode, 4, str(output), lock=str(lock), freeze=freeze)
+        verify.assert_called_once_with(freeze)
+        raw_journal = journal.read_bytes()
+        assert result['journal_sha256'] == hashlib.sha256(raw_journal).hexdigest()
+        journal_rows = [json.loads(line) for line in raw_journal.splitlines()]
+        assert sorted(journal_rows, key=lambda row: (row['seed'], ARMS.index(row['arm']))) == result['rows']
+    else:
+        monkeypatch.setattr(wave, 'verify_freeze', forbid_call)
+        monkeypatch.setattr(wave, '_heldout_prose', forbid_call)
+        output = tmp_path / 'dev.json'
+        seeds = (11,)
+        result = wave.run(mode, 1, str(output), settings=wave.Settings(updates=1, per_lag=4))
+        assert result['journal_sha256'] is None
+        assert not root.exists()
+        assert result['dev_gates'] == {
+            'trained_recall_pass': True, 'predicted_held_out_seconds': 1200, 'budget_pass': True,
+        }
+
+    assert json.loads(output.read_bytes()) == json.loads(json.dumps(result))
+    assert [(row['seed'], row['arm']) for row in result['rows']] == [(seed, arm) for seed in seeds for arm in ARMS]
+    assert result['summary']['arms']['pure_gdn']['recall@80'] == 1.0
+    assert not list(output.parent.glob('.w42tmp.*'))
 
 
 def test_integer_counts_and_float32_compatible_rates():
