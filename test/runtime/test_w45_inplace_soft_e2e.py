@@ -1,0 +1,495 @@
+"""Protocol and model regression tests for Wave 45."""
+
+from concurrent.futures import Future
+from copy import deepcopy
+import errno
+import hashlib
+import json
+import math
+import random
+import runpy
+
+import mlx.core as mx
+import mlx.nn as nn
+import pytest
+
+from tmt.model.w45_inplace_soft_e2e import (
+    ARMS, BANK_ARMS, SLOTS, SUPERVISED, ByteModel, enforce_spread, parameter_count, training_loss,
+)
+from tmt.runtime import w45_inplace_soft_e2e as bench
+from tmt.util.validation import ValidationError
+
+
+FREEZE = 'a' * 40
+
+
+@pytest.mark.parametrize('arm', ARMS)
+def test_future_causality_and_streaming_parity(arm):
+    mx.random.seed(11)
+    model = ByteModel(arm)
+    seq, *_ = bench.episode(random.Random(89), 128, 2, True)
+    tokens = mx.array(seq)
+    expected = model(tokens[None, :])[0]
+    for pivot in (1, 31, 32, 63, 128, len(seq) - 1):
+        changed = mx.concatenate([tokens[:pivot], (tokens[pivot:] + 71) % 256])
+        actual = model(changed[None, :])[0]
+        assert mx.max(mx.abs(actual[:pivot] - expected[:pivot])).item() == 0.0
+
+    state = model.initial_state()
+    logits = []
+    for token in tokens:
+        output, state = model.step(token, state)
+        mx.eval(output, state)
+        logits.append(output)
+    assert mx.max(mx.abs(mx.stack(logits) - expected)).item() < 1e-5
+
+
+def test_backbone_and_total_parameter_parity():
+    models = list(map(ByteModel, ARMS))
+    for backbone_only in (False, True):
+        counts = [parameter_count(model, backbone_only=backbone_only) for model in models]
+        assert enforce_spread(counts) <= 0.02
+        assert len(set(counts[2:])) == 1
+    with pytest.raises(ValidationError, match='spread'):
+        enforce_spread([100] * 5 + [103])
+
+
+@pytest.mark.parametrize('arm', ARMS)
+def test_supervision_is_restricted_to_registered_arms(arm):
+    mx.random.seed(44)
+    model = ByteModel(arm)
+    recall, supports, address, latest, _ = bench.episode(random.Random(17), 48, 1, True)
+    recall, labels, choices = mx.array([recall]), mx.array([1]), mx.array(list(bench.VALUES))
+    prose = mx.array([list(b'a short test')])
+    e2e = nn.losses.cross_entropy(model(recall)[:, -1, choices], labels, reduction='mean')
+    e2e += 2.5 * nn.losses.cross_entropy(model(prose[:, :-1]), prose[:, 1:], reduction='mean')
+    if arm in SUPERVISED:
+        loss = training_loss(model, recall, labels, prose, choices, mx.array([supports]),
+                             mx.array([address]), mx.array([latest]))
+        assert loss.item() > e2e.item()
+    else:
+        assert training_loss(model, recall, labels, prose, choices, None, None, None).item() == e2e.item()
+
+
+@pytest.mark.parametrize('lag', (12, 16, 20, 40, 48, 56, 72, 80, 88, 120, 128, 136))
+@pytest.mark.parametrize('overwrite', (False, True))
+def test_episode_overload_and_revision_semantics(lag, overwrite):
+    rng = random.Random(lag)
+    for answer in range(4):
+        tokens, supports, address, latest, stale = bench.episode(rng, lag, answer, overwrite)
+        query = tokens[-1]
+        assert tokens[-2] == bench.QUERY_MARKER and query in bench.KEYS
+        assert len(supports) == 18 and len(set(supports)) == 18
+        assert len(latest) == 4 and set(latest) <= set(supports)
+        assert {tokens[pos - 1] for pos in latest} == set(bench.KEYS)
+        assert {tokens[pos - 1] for pos in supports} == set(bench.KEYS + bench.DECOYS)
+        assert sum(byte in bench.VALUES for byte in tokens) == 30 > SLOTS
+        assert all(tokens[pos] in bench.VALUES for pos in supports)
+        assert supports[address] == len(tokens) - 1 - lag
+        assert tokens[supports[address]] == bench.VALUES[answer]
+        earlier = [pos for pos in set(supports) - set(latest) if tokens[pos - 1] in bench.KEYS]
+        assert len(earlier) == 2
+        for pos in earlier:
+            current = next(i for i in latest if tokens[i - 1] == tokens[pos - 1])
+            assert current > pos and tokens[current] != tokens[pos]
+        query_stale = [bench.VALUES.index(tokens[pos]) for pos in earlier if tokens[pos - 1] == query]
+        assert query_stale == ([stale] if overwrite else []) and (stale >= 0) == overwrite
+
+
+def test_eval_balances_answers_and_revisions():
+    for _, tokens, labels, stale in bench._evaluation_batches(11, 128):
+        assert len(tokens) == 128
+        assert all(mx.sum((labels == value) & ((stale >= 0) == revised)).item() == 16
+                   for value in range(4) for revised in (False, True))
+
+
+@pytest.mark.parametrize('arm', ARMS)
+def test_stream_counts_persistent_state(arm):
+    mx.random.seed(11)
+    stream = bench._stream(ByteModel(arm), ('One predictable passage. ' * 17,))
+    assert (stream['attention_peak_bytes'], stream['recurrent_peak_bytes']) == bench._state_budget(arm)
+    assert stream['tokens'] == 256 and stream['seconds'] > 0
+    assert stream['bank_slots_used'] == (SLOTS if arm in BANK_ARMS else 0)
+
+
+def test_stream_rejects_short_corpus():
+    with pytest.raises(ValidationError, match='too short'):
+        bench._stream(None, ('short',))
+
+
+def test_real_corpus_is_document_and_paragraph_disjoint():
+    train, dev = (bench._read_prose(split) for split in ('train', 'dev'))
+    bench._check_disjoint(dev, train)
+    assert all(records for records in (*train.values(), *dev.values()))
+    assert len(bench.PROSE_SOURCES['held_out']) >= 2
+    assert set(bench.PROSE_SOURCES['held_out']).isdisjoint(train.keys() | dev.keys())
+    baseline = bench._baseline_prose(bench._paragraphs(train), bench._paragraphs(dev))
+    assert 0 < baseline['bigram_nll_nats'] < baseline['unigram_nll_nats']
+    assert baseline['bytes'] == sum(len(p.encode()) for p in bench._paragraphs(dev))
+
+
+@pytest.mark.parametrize('records, message', [
+    ({'docs/a.md': ('Unrelated content.',)}, 'source document'),
+    ({'docs/b.md': ('Identical first. Different second.',)}, 'paragraph or sentence'),
+    ({'docs/b.md': ('Prefix. IDENTICAL FIRST. Unique second.',)}, 'paragraph or sentence'),
+    ({'docs/b.md': ('Opening with identical first. original second. and a suffix.',)}, 'paragraph or sentence'),
+])
+def test_disjointness_rejects_document_and_byte_collisions(records, message):
+    with pytest.raises(ValidationError, match=message):
+        bench._check_disjoint(records, {'docs/a.md': ('Identical first. Original second.',)})
+
+
+def test_heldout_prose_guard_precedes_git(monkeypatch):
+    monkeypatch.setattr(bench, 'recover_freeze', lambda: {'freeze': FREEZE, 'pid': bench.os.getpid() + 1})
+    monkeypatch.setattr(bench, '_git', lambda *args: pytest.fail('read before lock'))
+    with pytest.raises(ValidationError, match='requires the acquired'):
+        bench._read_prose('held_out', freeze=FREEZE)
+
+
+@pytest.mark.parametrize('defect, message', [
+    (None, None), ('format', 'full SHA'), ('parent', 'direct child'),
+    ('extra', 'five registered additions'), ('dirty', 'checkout must be clean'),
+])
+def test_verify_freeze(monkeypatch, defect, message):
+    answers = {
+        'rev-list': f'{FREEZE} {bench.BASE}',
+        'diff': '\n'.join(f'A\t{path}' for path in bench.FREEZE_FILES),
+        'status': '',
+    }
+    if defect == 'parent':
+        answers['rev-list'] += ' unexpected-parent'
+    if defect == 'extra':
+        answers['diff'] += '\nM\tREADME.md'
+    if defect == 'dirty':
+        answers['status'] = '?? unregistered'
+    monkeypatch.setattr(bench, '_git', lambda command, *args: answers[command])
+    if message is None:
+        bench.verify_freeze(FREEZE)
+    else:
+        with pytest.raises(ValidationError, match=message):
+            bench.verify_freeze('a' if defect == 'format' else FREEZE)
+
+
+def test_git_discovery_uses_path(monkeypatch):
+    monkeypatch.setattr(bench.shutil, 'which', lambda name: None)
+    with pytest.raises(ValidationError, match='git executable unavailable'):
+        bench._git('status')
+
+
+@pytest.mark.parametrize('bad', ('/raw/../test', '/a//b', 'relative', '/bad\ud800', '/' + 'é' * 2100))
+def test_raw_path_validation_before_path_construction(monkeypatch, bad):
+    if bad == '/raw/../test' or bad == '/a//b' or bad == 'relative':
+        with pytest.raises(ValidationError):
+            bench._raw_path(bad)
+        return
+    monkeypatch.setattr(bench, 'Path', lambda *args: pytest.fail('constructed a Path from invalid raw input'))
+    with pytest.raises(ValidationError):
+        bench._raw_path(bad)
+
+
+def test_artifact_root_security(monkeypatch, tmp_path):
+    root = tmp_path / 'artifact'
+    root.mkdir()
+    root.chmod(0o755)
+    with pytest.raises(ValidationError, match='mode 0700'):
+        bench.ensure_root(root)
+    tmp_path.chmod(0o775)
+    with pytest.raises(ValidationError, match='mode 0700'):
+        bench.ensure_root(tmp_path, create=True)
+    tmp_path.chmod(0o700)
+    monkeypatch.setattr(bench.os, 'geteuid', lambda: tmp_path.stat().st_uid + 1)
+    with pytest.raises(ValidationError, match='effective user'):
+        bench.ensure_root(tmp_path)
+
+
+def test_journal_checks_root_at_publication(monkeypatch, tmp_path):
+    tmp_path.chmod(0o770)
+    monkeypatch.setattr(bench, 'ROOT', tmp_path)
+    monkeypatch.setattr(bench, 'JOURNAL', tmp_path / 'held_out.rows.jsonl')
+    with pytest.raises(ValidationError, match='mode 0700'):
+        bench._open_journal()
+    assert not bench.JOURNAL.exists()
+
+
+def test_exclusive_stage_keeps_existing_file(tmp_path):
+    stage, output = tmp_path / '.stage', tmp_path / 'published.json'
+    stage.write_bytes(b'existing')
+    with pytest.raises(FileExistsError):
+        bench.publish(output, stage, b'new')
+    assert stage.read_bytes() == b'existing' and not output.exists()
+
+
+def test_preflight_rejects_symlink_components(tmp_path):
+    target = tmp_path / 'real'
+    target.mkdir()
+    alias = tmp_path / 'alias'
+    alias.symlink_to(target, target_is_directory=True)
+    with pytest.raises(ValidationError, match='symlink'):
+        bench.preflight_output(str(alias / 'out.json'))
+
+
+@pytest.mark.parametrize('directory', (False, True))
+def test_fsync_eio_propagates(monkeypatch, tmp_path, directory):
+    stage, output = tmp_path / '.stage', tmp_path / 'published.json'
+    original_fsync = bench.os.fsync
+
+    def fail_sync(fd):
+        if bench.stat.S_ISDIR(bench.os.fstat(fd).st_mode) == directory:
+            raise OSError(errno.EIO, 'injected sync failure')
+        original_fsync(fd)
+
+    monkeypatch.setattr(bench.os, 'fsync', fail_sync)
+    with pytest.raises(OSError) as error:
+        bench.publish(output, stage, b'new')
+    assert error.value.errno == errno.EIO
+    assert not stage.exists() and output.exists() == directory
+
+
+def test_lock_sync_failure_propagates_and_consumes_lock(monkeypatch, tmp_path):
+    lock = tmp_path / 'held_out_w45.lock'
+
+    def fail_sync(fd):
+        raise OSError(errno.EIO, 'injected lock sync failure')
+
+    monkeypatch.setattr(bench.os, 'fsync', fail_sync)
+    with pytest.raises(OSError) as error:
+        bench.acquire_lock(lock, FREEZE, 'a' * 64, 'b' * 64)
+    assert error.value.errno == errno.EIO and lock.is_file()
+    with pytest.raises(FileExistsError):
+        bench.acquire_lock(lock, FREEZE, 'a' * 64, 'b' * 64)
+
+
+def _mock_counts(right):
+    width = bench.SETTINGS.per_lag
+    counts = {str(lag): bench._count(right, width) for lag in bench.LAGS}
+    counts.update({name: bench._count(hit, 2 * width) for name, hit in
+                   zip(bench.OVERWRITE_METRICS, (2 * right, width // 2, max(width, 2 * right)), strict=True)})
+    return counts
+
+
+def test_untrained_rejects_a_single_bad_lag(monkeypatch):
+    counts = _mock_counts(32)
+    counts['128'] = bench._count(58, 128)
+    monkeypatch.setattr(bench, '_recall', lambda *args: counts)
+    with pytest.raises(ValidationError, match='45%'):
+        bench._control(None, 22, ARMS[0], 128)
+    with pytest.raises(ValidationError, match='untrained control'):
+        bench._validate_counts(counts, 128, control=True)
+
+
+def _controls():
+    rows = [{'mode': mode, 'seed': seed, 'arm': arm, 'untrained': _mock_counts(32)}
+            for mode, seeds in (('dev', bench.DEV_SEEDS), ('held_out', bench.HELDOUT_SEEDS))
+            for seed in seeds for arm in ARMS]
+    return {'rows': rows, 'max_rate': 0.25}
+
+
+@pytest.mark.parametrize('defect', ('missing', 'duplicate', 'threshold'))
+def test_control_evidence_requires_every_cell(defect):
+    payload = _controls()
+    if defect == 'missing':
+        payload['rows'].pop()
+    elif defect == 'duplicate':
+        payload['rows'].append(payload['rows'][0])
+    else:
+        payload['rows'][-1]['untrained']['16'] = bench._count(58, 128)
+    with pytest.raises(ValidationError, match='66|duplicate|untrained'):
+        bench._control_cells(payload)
+
+
+def test_dev_gates_use_mean_and_require_strict_bigram_gain():
+    rows = [{'arm': arm, 'seed': 11, 'counts': _mock_counts(32), 'wall_seconds': 110} for arm in ARMS]
+    for lag, hits in zip(bench.GATE_LAGS, (64, 83, 85), strict=True):
+        rows[0]['counts'][str(lag)] = bench._count(hits, 128)
+    base = {'bytes': 1, 'unigram_nll_nats': 5 * math.log(2), 'bigram_nll_nats': 4 * math.log(2)}
+    summary = {'arms': {arm: {'prose_bpb': 3.99} for arm in ARMS}}
+    gates = bench.dev_gates(rows, summary, base)
+    assert gates['trained_recall_pass'] and gates['prose_pass'] and gates['budget_pass']
+    summary['arms'][ARMS[-1]]['prose_bpb'] = 4.0
+    assert not bench.dev_gates(rows, summary, base)['prose_pass']
+    rows[0]['seed'] = 22
+    with pytest.raises(ValidationError, match='seed 11'):
+        bench.dev_gates(rows, summary, base)
+
+
+def test_mock_run_publishes_complete_lock_bound_journal(monkeypatch, tmp_path):
+    root = tmp_path / 'held'
+    paths = {'ROOT': root, 'LOCK': root / 'held_out_w45.lock',
+             'OUTPUT': root / 'held_out.json', 'JOURNAL': root / 'held_out.rows.jsonl'}
+    for name, path in paths.items():
+        monkeypatch.setattr(bench, name, path)
+    controls = tmp_path / 'controls.json'
+    controls.write_bytes(bench._json(_controls()))
+    control_sha = hashlib.sha256(controls.read_bytes()).hexdigest()
+    documents = {split: {f'docs/{split}-{i}.md': (f'{split} token{i} ' * 40 + '.',)
+                         for i in range(2)} for split in ('train', 'dev', 'held_out')}
+
+    def read_prose(split, *, freeze=None):
+        if split == 'held_out':
+            assert bench.recover_freeze()['freeze'] == freeze == FREEZE
+        else:
+            assert not bench.LOCK.exists()
+        return documents[split]
+
+    def mock_cell(job):
+        seed, arm, settings, _, corpus, control = job
+        model = ByteModel(arm)
+        attn, recurrent = bench._state_budget(arm)
+        capacity = SLOTS if arm in BANK_ARMS else 0
+        size = sum(len(record.encode()) for record in corpus)
+        return {'seed': seed, 'arm': arm, 'params': parameter_count(model),
+                'backbone_params': parameter_count(model, backbone_only=True),
+                'counts': _mock_counts(86 if seed == 11 else 64 + seed % 7), 'untrained': control,
+                'prose': {'nll_nats': 2.0 * size, 'bytes': size},
+                'stream': {'tokens': 256, 'seconds': 1.0, 'attention_peak_bytes': attn,
+                           'recurrent_peak_bytes': recurrent},
+                'bank': {'capacity': capacity, 'used': capacity}, 'reader': {'kind': bench.READER_KINDS[arm]},
+                'last_loss': 1.0, 'train_seconds': 90.0, 'wall_seconds': 110.0}
+
+    class InlinePool:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def submit(self, function, job):
+            future = Future()
+            future.set_result(function(job))
+            return future
+
+    monkeypatch.setattr(bench, '_read_prose', read_prose)
+    monkeypatch.setattr(bench, '_run_arm', mock_cell)
+    monkeypatch.setattr(bench, 'ProcessPoolExecutor', InlinePool)
+    monkeypatch.setattr(bench, 'verify_freeze', lambda freeze: None)
+    monkeypatch.setattr(bench.os, 'nice', lambda delta: 10)
+    dev = tmp_path / 'dev.json'
+    result = bench.run('dev', 4, str(dev), controls=str(controls))
+    assert result['dev_gates']['trained_recall_pass'] and result['dev_gates']['prose_pass']
+    dev_sha = hashlib.sha256(dev.read_bytes()).hexdigest()
+    monkeypatch.setattr(bench, '_git', lambda *args: f'Controls LF SHA-256 `{control_sha}`\nDev LF SHA-256 `{dev_sha}`')
+    kwargs = dict(controls=str(controls), dev_artifact=str(dev), lock=str(bench.LOCK), freeze=FREEZE)
+    root.mkdir(mode=0o770)
+    root.chmod(0o770)
+    with pytest.raises(ValidationError, match='mode 0700'):
+        bench.run('held_out', 4, str(bench.OUTPUT), **kwargs)
+    assert not bench.LOCK.exists()
+    root.chmod(0o700)
+    with pytest.raises(ValidationError, match='freeze pins'):
+        bench.run('held_out', 4, str(bench.OUTPUT), **{**kwargs, 'dev_artifact': str(controls)})
+    assert not bench.LOCK.exists()
+    result = bench.run('held_out', 4, str(bench.OUTPUT), **kwargs)
+    journal = bench.read_journal(bench.JOURNAL.read_bytes())
+    assert len(journal) == 48 and result['summary'] == bench.audit_journal()
+    assert len(result['summary']['families']['recall']) == 72
+    assert len(result['summary']['families']['prose']) == 9
+    assert json.loads(bench.OUTPUT.read_bytes())['summary'] == result['summary']
+    ordered, published = bench.audit_journal(evidence=True)
+    launcher = runpy.run_path(str(bench.REPO / 'scripts/run_w45_inplace_soft_e2e.py'))
+    assert bench._json(launcher['independent_summary'](ordered)) == bench._json(published['summary'])
+    changed_output = deepcopy(published)
+    changed_output['summary']['arms'][ARMS[0]]['prose_bpb'] += 1
+    bench.OUTPUT.write_bytes(bench._json(changed_output))
+    with pytest.raises(ValidationError, match='payload differs'):
+        bench.audit_journal(evidence=True)
+    bench.OUTPUT.write_bytes(bench._json(published))
+    with pytest.raises(FileExistsError):
+        bench.run('held_out', 4, str(bench.OUTPUT), **kwargs)
+    with pytest.raises(FileExistsError):
+        bench.acquire_lock(bench.LOCK, FREEZE, control_sha, dev_sha)
+    forged = deepcopy(journal)
+    forged[0]['freeze'] = 'b' * 40
+    bench.JOURNAL.write_bytes(b''.join(bench._json(row) for row in forged))
+    with pytest.raises(ValidationError, match='freeze'):
+        bench.audit_journal()
+    forged = deepcopy(journal)
+    forged[0]['stream']['attention_peak_bytes'] += 1
+    bench.JOURNAL.write_bytes(b''.join(bench._json(row) for row in forged))
+    with pytest.raises(ValidationError, match='state byte counts'):
+        bench.audit_journal()
+    for offset, message in ((0.0, 'invalid journal parameter'), (1, 'inconsistent parameter counts')):
+        forged = deepcopy(journal)
+        for field in ('params', 'backbone_params'):
+            forged[0][field] += offset
+        bench.JOURNAL.write_bytes(b''.join(bench._json(row) for row in forged))
+        with pytest.raises(ValidationError, match=message):
+            bench.audit_journal()
+    bench.JOURNAL.write_bytes(b''.join(bench._json(row) for row in journal[:-1]))
+    with pytest.raises(ValidationError, match='missing or duplicating'):
+        bench.audit_journal()
+
+
+@pytest.mark.parametrize('raw', (b'{"x": 1, "x": 2}\n', b'{"x":NaN}\n', b'{}', b'\xff\n', b'[]\n'))
+def test_malformed_journal_is_rejected(raw):
+    with pytest.raises(bench.JournalError, match='journal'):
+        bench.read_journal(raw)
+
+
+def test_inplace_replaces_matching_admitted_key_and_retains_unrelated_keys():
+    from tmt.model.w45_inplace_soft_e2e import KEY_DIM, _inplace_admit, _inplace_sequence
+
+    # Eight unrelated existing keys, then a higher-ranked A revision.
+    # A is the highest-ranked original, so append would preserve stale A.
+    keys = [*[list(row) for row in mx.eye(KEY_DIM).tolist()[:8]], [1.0] + [0.0] * 9,
+            [0.0] * 9 + [1.0], [0.0] * 10]
+    k = mx.array([keys])
+    v = mx.broadcast_to(mx.arange(len(keys))[None, :, None], k.shape)
+    ranks = mx.array([[8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0, 2.0, 0.0, 0.0]])
+    _, values, _, positions = _inplace_sequence(k, v, ranks)
+    assert positions[0, 8].tolist() == list(range(8))
+    assert positions[0, 9].tolist() == list(range(1, 9))
+    assert positions[0, 10].tolist() == list(range(1, 9))
+    assert values[0, 9, -1, 0].item() == 8
+    assert _inplace_admit(list(range(8)), 8, keys, ranks[0].tolist(), range(len(keys))) == [8, *range(1, 8)]
+
+
+def test_soft_loss_backpropagates_into_write_and_address_projections_without_teachers():
+    mx.random.seed(11)
+    model = ByteModel(bench.SOFT)
+    recall, *_ = bench.episode(random.Random(21), 128, 2, True)
+    loss, gradients = nn.value_and_grad(model, training_loss)(
+        model, mx.array([recall]), mx.array([2]), mx.array([list(b'a short byte stream')]),
+        mx.array(list(bench.VALUES)), None, None, None,
+    )
+    assert math.isfinite(loss.item())
+    for field in ('q', 'k', 'k_prev', 'v', 'sal_cur', 'sal_prev'):
+        gradient = gradients['attention'][field]['weight']
+        assert mx.all(mx.isfinite(gradient)).item()
+        assert mx.max(mx.abs(gradient)).item() > 0
+
+
+@pytest.mark.parametrize('field,width', [('freeze', 40), ('controls_sha256', 64), ('dev_sha256', 64)])
+def test_recover_freeze_rejects_uppercase_hex(monkeypatch, tmp_path, field, width):
+    monkeypatch.setattr(bench, 'ROOT', tmp_path)
+    monkeypatch.setattr(bench, 'LOCK', tmp_path / 'held_out_w45.lock')
+    bench.acquire_lock(bench.LOCK, FREEZE, 'a' * 64, 'b' * 64)
+    assert bench.recover_freeze()['freeze'] == FREEZE
+    pin = bench.recover_freeze()
+    pin[field] = 'A' * width
+    bench.LOCK.write_bytes(bench._json(pin))
+    with pytest.raises(bench.JournalError, match='invalid execution lock'):
+        bench.recover_freeze()
+
+
+@pytest.mark.parametrize('freeze,controls,dev', [('A' * 40, 'a' * 64, 'b' * 64),
+                                                  (FREEZE, 'A' * 64, 'b' * 64),
+                                                  (FREEZE, 'a' * 64, 'B' * 64)])
+def test_build_payload_rejects_noncanonical_hashes(freeze, controls, dev):
+    with pytest.raises(ValidationError, match='payload (freeze|SHA-256)'):
+        bench._build_payload('held_out', freeze, 4, bench.HELDOUT_SEEDS, bench.SETTINGS,
+                             1.0, [], {}, {}, b'{}\n', {}, {}, (), 0, controls, dev)
+
+
+def test_unreadable_journal_raises_journal_error(monkeypatch, tmp_path):
+    monkeypatch.setattr(bench, 'JOURNAL', tmp_path / 'missing.jsonl')
+    with pytest.raises(bench.JournalError, match='cannot read the held-out journal'):
+        bench._read_journal_file()
+
+
+@pytest.mark.parametrize('bad', [float('nan'), float('inf'), float('-inf'), 20])
+def test_prose_baseline_rejects_invalid_unigram_bit_total(bad):
+    with pytest.raises(ValidationError, match='prose baselines'):
+        bench._validate_baseline({'bytes': 7, 'unigram_nll_nats': 12, 'bigram_nll_nats': 11, 'ubits': bad})

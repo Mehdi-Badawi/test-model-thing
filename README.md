@@ -43,13 +43,23 @@ _While I personally don't use LLM agents (due to $$$ requirements), LLM contribu
 
 ## Community Research & Continual Learning Showcase (`mehdi/research-showcase`)
 
-This branch is a single, runnable integration of a body of experiments I have been running on top of Jack's TMT codebase, written up so that anyone in the community can check, reproduce, cherry-pick or argue with it. It combines 49 audited topics across #1–#144, including W40, W41, W42 and W44 as #141–#144. See the [branch directory](docs/RESEARCH_OVERVIEW.md#standalone-branch-directory).
+This branch is a single, runnable integration of a body of experiments I have been running on top of Jack's TMT codebase, written up so that anyone in the community can check, reproduce, cherry-pick or argue with it. It combines 52 audited topics across #1–#147, including W43, W45 and W35 as #145–#147. [Branch directory](docs/RESEARCH_OVERVIEW.md#standalone-branch-directory)
 
-The 45-topic VPS baseline recorded **1,848 passed**. The four new integration test files ran on Host R Ubuntu WSL1 with **228 passed, 0 failed, 0 skipped** under each of `umask 0077` and `umask 0022`. Full-suite verification for the 49-topic branch is scheduled for the next Linux VPS showcase audit. [Test suite details](docs/RESEARCH_OVERVIEW.md#full-test-suite)
+The 49-topic VPS baseline recorded **2,076 passed, 0 failed, 0 skipped in 689.13s (0:11:29)**. `VPS-AUDIT-CLAUDE-SHOWCASE-W44-49TOPICS` rated it **APPROVED 9.5/10**. This refresh adds **271 targeted tests** (78 W43, 93 W45 and 100 W35), for an expected full-suite total of **2,347**. Full-suite VPS verification of the 52-topic branch is pending the next VPS audit. [Test suite details](docs/RESEARCH_OVERVIEW.md#full-test-suite)
 
 What is in it: batched `(B, T)` training, a parallel sweep runtime, new recurrent blocks (`tmt1`, `gdn`, `cms`, `swa`, `complex_rot`, a 2x2 structured-RTRL block), a causal sliding-window-attention hybrid, memory-capped continual-learning benchmarks, DiffusionBlocks/DiLoCo comparisons, and a BPE-prose unlearning suite with a preservation-aware sleep variant, opt-in input/output weight tying (off by default), and unequal-block-size experiments for decoupled H-Net training.
 
 How the experiments are run, in short: parameter-matched stacks, development seeds kept separate from a single frozen held-out run, paired Student-t tests with Holm-Bonferroni correction, matched `FormatControl` baselines, and an exact `0.0` future-token causality check. Negative and null results are reported next to the positive ones. The full standards, per-topic numbers and caveats are in **[`docs/RESEARCH_OVERVIEW.md`](docs/RESEARCH_OVERVIEW.md)**.
+
+### Results from #145–#147
+
+| Topic | Held-out result and branch audit |
+| --- | --- |
+| #145 · GDN vs SWA with supervised SalienceKV | In the W42 supervised setup, both banks reached `100%` recall across all four lags. GDN scored `3.437877` prose BPB versus SWA's `3.501113` and used `1,524 B` versus `4,128 B` of logical attention/KV state, a `63.1%` reduction. VPS audit APPROVED `10/10`. [Report](docs/w43-d41-i48-gdn-kv-vs-swa-prose.md) |
+| #146 · In-place overwrite and soft end-to-end KV | Supervised in-place writes cut stale picks from `28.27%` to `0.15%` (`3/2,048`, `p_holm = 1.15534e-5`), missing the literal-zero criterion. Label-free soft KV reached `67.06%` beyond-window recall with `768 B` and `3.442128` prose BPB. Its recall contrast against hard end-to-end KV narrowly missed `0.05` (`p_holm = 0.0505166`). VPS audit PASS WITH FINDINGS `8.5/10`. [Report](docs/w45-d41-i48-d52-inplace-overwrite-soft-e2e.md) |
+| #147 · Multi-scale teacher overlap fix | At load `0.40`, K16 retention was `100.00%`, `100.00%` and `99.74%` on adjacent, nonadjacent multi-byte and nonadjacent lexical-overlap layouts, respectively. Code-write rates were `0.00%`, `0.00%` and `0.70%`. Carried-arm `acc_given_hit` rows were unavailable on the broken layouts because the arm retained zero probes. VPS audit PASS WITH FINDINGS `9/10`. [Report](docs/w35-d52-multiscale-teacher-overlap-fix.md) |
+
+[Results and audit details for #145–#147](docs/RESEARCH_OVERVIEW.md#results-from-145147)
 
 ### Results from #141–#144
 
@@ -58,7 +68,7 @@ How the experiments are run, in short: parameter-matched stacks, development see
 | #141 · PPR OOD gate preservation | All three PPR arms improved recall over base GDN after Holm correction. The best prose result was still `+0.138` BPB with a paired 95% CI upper bound of `+0.301`, above the `+0.10` preservation gate. VPS audit PASS WITH FINDINGS `9/10`. [Report](docs/w40-i15-ppr-ood-gate-preservation.md) |
 | #142 · Why SWA vs alternatives | SWA reduced peak logical attention state by `87.1%` versus global attention at 256 streamed bytes. SWA recall stayed at chance and all 20 registered recall contrasts had `p_holm = 1.00`. VPS audit APPROVED `9/10`. [Report](docs/w41-d41-i48-swa-vs-alternatives.md) |
 | #143 · SWA in a non-degenerate recall task | At lag 16, SWA reached `100%` versus `28.32%` for pure GDN. GDN with supervised SalienceKV reached `100%` across all tested lags. The prose modeling interpretation was retracted. VPS audit APPROVED `9/10`. [Report](docs/w42-d41-i48-why-swa-nondegen-recall.md) |
-| #144 · Eight-slot overload and two-document prose | The supervised GDN bank reached `85.71%` beyond-window recall at `888 B` of logical attention/KV state. It picked the latest value on `71.53%` of four-choice revision probes. All six arms beat the held-out byte bigram on the two-document prose sample. VPS audit PASS WITH FINDINGS `9.0/10`. [Report](docs/w44-d41-i48-d52-overload-selectivity-prose.md) |
+| #144 · Eight-slot overload and two-document prose | The supervised GDN bank reached `85.71%` beyond-window recall at `888 B` of logical attention/KV state. It picked the latest value on `71.53%` of four-choice revision probes. Target keys `A–D` and decoy keys `E–P` gave the model a lexical cue for assignment class. All six arms beat the held-out byte bigram on the two-document prose sample. VPS audit PASS WITH FINDINGS `9.0/10`. [Report](docs/w44-d41-i48-d52-overload-selectivity-prose.md) |
 
 [Results and audit details for #141–#144](docs/RESEARCH_OVERVIEW.md#results-from-141144)
 
