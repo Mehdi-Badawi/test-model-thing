@@ -260,3 +260,24 @@ LF SHA-256 (CRLF stripped, `tr -d '\r' < FILE | sha256sum`):
 | `src/tmt/runtime/w32_early_kv_bpb_scaling.py` (after) | `b36e44e848c6c442c8f4f01db484d4aaa5cb37453bf1efe6e3fc7e9563825345` |
 | `scripts/run_w32_early_kv_bpb_scaling.py` (after) | `991cc8dcda88f5591994c5661f5c89687eceac67a2a09bfc9f350469b7c0ed03` |
 | `test/runtime/test_w32_early_kv_bpb_scaling.py` (after) | `4e2cc6715a7b22bcf8c90c0314127c7a0e4beca6349df9c06d4a7ca2320d7636` |
+
+## Post-Audit Remediation Note 5 (`VPS-REAUDIT4-CODEX-W32-D51-D52-EARLY-KV-BPB`, `1e4f0dec`)
+
+Closes `2 Medium / 1 Low` findings **without re-running any held-out experiment** (`0` held-out reruns; `docs/w32-d51-d52-early-kv-bpb-scaling-prereg.md` is `0B` diff vs `fdbeb56d`; `0` changes to model/training/optimizer/eval/stats code or `scripts/`). All `114` original table rows and Notes 1-4 are byte-identical.
+
+- **M1:** `run_benchmark` now materializes the immutable `cell_pairs_snap` FIRST (exact `type(cell_pairs) in (tuple, list)`, exact `type(p) in (tuple, list)` while copying) and only THEN validates pair length `== 2` and exact `type(x) is str` on the snapshot. No element type is inspected on a mutable caller container before the copy, so an interleaved equal `str` subclass is caught. Seeds were already validated on the `tuple(seeds)` snapshot (exact `int`).
+- **M2:** before `acquire_heldout_lock`, new `_reject_unsafe_out_path` (called from `_reject_out_path_lock_collision` after the lexical/`realpath` non-overlap checks, which are unchanged) rejects any `..` part, any symlink prefix component, any non-`ENOENT` `OSError` (`ENOTDIR`, `ELOOP`) and ANY existing entry at `out_path` via `os.lstat` (a dangling symlink pointing elsewhere included; `Path.exists()` is no longer relied on). `<lock>/../output.json` and non-directory output ancestors exit `2` before any lock exists.
+- **L1:** `resolve_pinned_lock` (via `_reject_symlink_components`) treats ONLY `ENOENT` as a missing component; `ENOTDIR` (non-directory ancestor) and any other `OSError` raise `ValidationError` (CLI exit `2`).
+- **Tests:** +4 regression tests (snapshot-first interleaving incl. post-snapshot mutation and wrong-length/`str`-subclass pairs; dangling/existing/`..`/symlink-prefix/`ENOTDIR` `out_path` rejection before lock; CLI exit `2` for unsafe `out_path`; `ENOTDIR` lock ancestor via API and CLI).
+
+Full suite on Host R WSL1 `Ubuntu`: `794 passed` (`0` failed, `0` skipped) in `591.05 s`; `test/runtime/test_w32_early_kv_bpb_scaling.py`: `60 passed`.
+
+LF SHA-256 (CRLF stripped, `tr -d '\r' < FILE | sha256sum`):
+
+| File | SHA-256 |
+| --- | --- |
+| parent doc (`1e4f0dec`) | `12e0a337cec953fc5b206dcee5d2fdce4e84773c493f8de06dd8d169647aab20` |
+| this doc before this note (literal prefix, incl. blank separator line) | `6505801a68f98b9410ed9d36899b79b76f9685afe219b0b541f105d40257083c` |
+| `src/tmt/runtime/w32_early_kv_bpb_scaling.py` (after) | `8188d40cf40ca1a6dde34c0786049a894a0b92c5984d748fb297b5d45072103f` |
+| `scripts/run_w32_early_kv_bpb_scaling.py` (unchanged) | `991cc8dcda88f5591994c5661f5c89687eceac67a2a09bfc9f350469b7c0ed03` |
+| `test/runtime/test_w32_early_kv_bpb_scaling.py` (after) | `7e90447b913214010763570dea57825b2e6651ddb3f855332aa9e40ddd3d2936` |

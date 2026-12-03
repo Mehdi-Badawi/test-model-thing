@@ -800,3 +800,152 @@ def test_verify_seed_split_snapshots_before_validating_and_rejects_subclasses():
     assert got == (11, 22)  # an immutable snapshot, independent of later caller mutation
     held = list(w32.HELDOUT_SEEDS)
     assert w32.verify_seed_split(held, 'held_out') == w32.HELDOUT_SEEDS
+
+
+# ---------------------------------------------------------------------------
+# Re-audit 4 regressions (Note 5): snapshot-first validation, out_path preflight, ENOTDIR lock
+# ---------------------------------------------------------------------------
+
+
+class _StrSub(str):
+    pass
+
+
+def test_cell_pairs_elements_are_validated_on_the_snapshot_not_caller_lists(tmp_path: Path, monkeypatch):
+    canon = _canon_patch(tmp_path, monkeypatch)
+    calls = _count_acquire(monkeypatch)
+    real_require = validation.require
+
+    # (a) A caller list is mutated (equal str subclass swapped in) while the pre-snapshot type guard
+    # runs: the snapshot taken afterwards holds the subclass, so exact-str validation on it rejects.
+    pairs = [list(p) for p in w32.FOCUSED_CELL_PAIRS]
+
+    def _swap_before_snapshot(cond, msg):
+        if 'exact tuple/list pairs' in msg:
+            for p in pairs:
+                p[0] = _StrSub(p[0])
+        return real_require(cond, msg)
+
+    monkeypatch.setattr(w32.validation, 'require', _swap_before_snapshot)
+    with pytest.raises(validation.ValidationError, match = r'\(str, str\)'):
+        w32.run_benchmark(mode = 'held_out', cell_pairs = pairs, lock_path = canon, verbose = False)
+    assert calls == []
+    assert not canon.exists() and not canon.parent.exists()
+
+    # (b) Mutation AFTER the snapshot is taken cannot affect the validated, frozen pairs.
+    pairs2 = [list(p) for p in w32.FOCUSED_CELL_PAIRS]
+    seen: list[Path] = []
+
+    def _swap_after_snapshot(cond, msg):
+        if 'exact frozen seeds' in msg:
+            for p in pairs2:
+                p[0] = 'tampered'
+        return real_require(cond, msg)
+
+    def _spy(lock, **kwargs):
+        seen.append(lock)
+        raise _Stop
+
+    monkeypatch.setattr(w32.validation, 'require', _swap_after_snapshot)
+    monkeypatch.setattr(w32, 'acquire_heldout_lock', _spy)
+    with pytest.raises(_Stop):
+        w32.run_benchmark(mode = 'held_out', cell_pairs = pairs2, lock_path = canon, verbose = False)
+    assert seen == [canon]
+
+    # (c) Wrong-length / str-subclass / non-sequence inner pairs are rejected outright.
+    monkeypatch.setattr(w32.validation, 'require', real_require)
+    for bad in (
+        [list(p) + ['x'] for p in w32.FOCUSED_CELL_PAIRS],
+        [[_StrSub(p[0]), p[1]] for p in w32.FOCUSED_CELL_PAIRS],
+        ['ab' for _ in w32.FOCUSED_CELL_PAIRS],
+    ):
+        with pytest.raises(validation.ValidationError):
+            w32.run_benchmark(mode = 'held_out', cell_pairs = bad, lock_path = canon, verbose = False)
+
+
+def test_out_path_existing_entry_dotdot_symlink_and_enotdir_rejected_before_lock(
+    tmp_path: Path, monkeypatch
+):
+    canon = _canon_patch(tmp_path, monkeypatch)
+    calls = _count_acquire(monkeypatch)
+    (tmp_path / 'unrelated.txt').write_text('x')
+    (tmp_path / 'afile').write_text('x')
+    real_dir = tmp_path / 'realdir'
+    real_dir.mkdir()
+    try:
+        (tmp_path / 'dangling_out').symlink_to(tmp_path / 'nowhere' / 'target.json')
+        (tmp_path / 'to_file').symlink_to(tmp_path / 'unrelated.txt')
+        (tmp_path / 'linkdir').symlink_to(real_dir)
+    except (OSError, NotImplementedError):
+        pytest.skip('symlinks unavailable')
+    bad_outs = {
+        'dangling symlink to unrelated target': tmp_path / 'dangling_out',
+        'symlink to existing file': tmp_path / 'to_file',
+        'existing regular file': tmp_path / 'unrelated.txt',
+        '<lock>/../output.json': canon / '..' / 'output.json',
+        'dotdot elsewhere': tmp_path / 'realdir' / '..' / 'o.json',
+        'symlink prefix dir': tmp_path / 'linkdir' / 'o.json',
+        'ENOTDIR ancestor': tmp_path / 'afile' / 'sub' / 'o.json',
+        'ENOTDIR direct child': tmp_path / 'afile' / 'o.json',
+    }
+    assert not (tmp_path / 'dangling_out').exists()  # Path.exists() alone would let this through
+    for label, out in bad_outs.items():
+        with pytest.raises(validation.ValidationError):
+            w32.run_benchmark(mode = 'held_out', lock_path = canon, out_path = out, verbose = False)
+        assert calls == [], label
+    assert not canon.exists() and not canon.parent.exists()
+    assert not list(real_dir.iterdir()) and not list(tmp_path.glob('.*.tmp'))
+    assert not (tmp_path / 'nowhere').exists()
+    # Unrelated fresh path stays acceptable to the preflight.
+    w32._reject_unsafe_out_path(tmp_path / 'fresh' / 'held_out.json')
+    w32._reject_out_path_lock_collision(tmp_path / 'fresh' / 'held_out.json', canon)
+
+
+def test_cli_exits_2_for_unsafe_out_paths_without_creating_lock(tmp_path: Path, monkeypatch, capsys):
+    mod = _load_script()
+    canon = _canon_patch(tmp_path, monkeypatch)
+    monkeypatch.setattr(mod, 'resolve_pinned_lock', w32.resolve_pinned_lock)
+    monkeypatch.setattr(mod, 'run_benchmark', w32.run_benchmark)
+    calls = _count_acquire(monkeypatch)
+    (tmp_path / 'afile').write_text('x')
+    try:
+        (tmp_path / 'dangling_out').symlink_to(tmp_path / 'elsewhere.json')
+    except (OSError, NotImplementedError):
+        pytest.skip('symlinks unavailable')
+    for out in (
+        tmp_path / 'dangling_out',
+        canon / '..' / 'output.json',
+        tmp_path / 'afile' / 'sub' / 'o.json',
+    ):
+        assert mod.main(['held_out', str(out), '--lock', str(canon)]) == 2, out
+    assert capsys.readouterr().err.count('error:') == 3
+    assert calls == []
+    assert not canon.exists() and not canon.parent.exists()
+
+
+def test_resolve_pinned_lock_enotdir_ancestor_is_rejected_api_and_cli(tmp_path: Path, monkeypatch, capsys):
+    blocker = tmp_path / 'blocker'
+    blocker.write_text('not a directory')
+    canon = blocker / 'canon' / w32.DEFAULT_HELDOUT_LOCK.name
+    monkeypatch.setattr(w32, 'DEFAULT_HELDOUT_LOCK', canon)
+    with pytest.raises(validation.ValidationError):
+        w32.resolve_pinned_lock(canon)
+    with pytest.raises(validation.ValidationError):
+        w32.resolve_pinned_lock(str(canon))
+    # Directly below the file ancestor too.
+    monkeypatch.setattr(w32, 'DEFAULT_HELDOUT_LOCK', blocker / w32.DEFAULT_HELDOUT_LOCK.name)
+    with pytest.raises(validation.ValidationError):
+        w32.resolve_pinned_lock(blocker / w32.DEFAULT_HELDOUT_LOCK.name)
+    # CLI: exit 2 before any work.
+    mod = _load_script()
+    monkeypatch.setattr(w32, 'DEFAULT_HELDOUT_LOCK', canon)
+    monkeypatch.setattr(mod, 'resolve_pinned_lock', w32.resolve_pinned_lock)
+    monkeypatch.setattr(mod, 'run_benchmark', w32.run_benchmark)
+    calls = _count_acquire(monkeypatch)
+    assert mod.main(['held_out', str(tmp_path / 'o.json'), '--lock', str(canon)]) == 2
+    assert 'error:' in capsys.readouterr().err
+    assert calls == [] and blocker.read_text() == 'not a directory'
+    # Only ENOENT is "missing": a fully nonexistent canonical spelling still resolves.
+    fresh = tmp_path / 'fresh' / 'canon' / canon.name
+    monkeypatch.setattr(w32, 'DEFAULT_HELDOUT_LOCK', fresh)
+    assert w32.resolve_pinned_lock(fresh) == fresh

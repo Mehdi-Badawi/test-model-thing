@@ -272,14 +272,14 @@ def acquire_heldout_lock(
 def _reject_symlink_components(path: Path, what: str) -> None:
     """Raise `ValidationError` if any prefix/component of the absolute `path` is a symlink.
 
-    Uses `os.lstat` (never follows links). Missing components are fine (nothing to inspect below
-    them); any other `OSError` (e.g. `ELOOP`) is rejected.
+    Uses `os.lstat` (never follows links). ONLY `ENOENT` counts as a missing component (nothing to
+    inspect below it); any other `OSError` (`ENOTDIR` non-directory ancestor, `ELOOP`, ...) is rejected.
     """
 
     for prefix in (*reversed(path.parents), path):
         try:
             st = os.lstat(str(prefix))
-        except (FileNotFoundError, NotADirectoryError):
+        except FileNotFoundError:
             return
         except (OSError, ValueError) as exc:
             raise validation.ValidationError(
@@ -317,6 +317,33 @@ def resolve_pinned_lock(lock: Path | str) -> Path:
     return canonical
 
 
+def _reject_unsafe_out_path(out_path: Path | str) -> None:
+    """Preflight `out_path` BEFORE any lock exists; touches nothing on disk (only `os.lstat`).
+
+    Rejects any `..` part, any symlink prefix component, any non-`ENOENT` `OSError` (`ENOTDIR`,
+    `ELOOP`, ...) and ANY existing directory entry at `out_path` itself (including a dangling symlink),
+    so the single held-out attempt cannot be consumed by a doomed publication.
+    """
+
+    try:
+        out = Path(out_path)
+        parts = out.parts
+    except (TypeError, ValueError) as exc:
+        raise validation.ValidationError(f'held_out out_path {out_path!r} is not a valid path') from exc
+    validation.require('..' not in parts, f"held_out out_path must not contain '..' parts, got {out}")
+    abs_out = Path(os.path.abspath(out))
+    _reject_symlink_components(abs_out, 'held_out out_path')
+    try:
+        os.lstat(str(abs_out))
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError) as exc:
+        raise validation.ValidationError(
+            f'held_out out_path {out} cannot be inspected ({type(exc).__name__}: {exc})'
+        ) from exc
+    raise validation.ValidationError(f'refusing to run held_out: output path already exists at {out}')
+
+
 def _reject_out_path_lock_collision(out_path: Path | str, canonical_lock: Path) -> None:
     """Reject an `out_path` that equals, lies under, or is an ancestor of `canonical_lock`.
 
@@ -340,6 +367,7 @@ def _reject_out_path_lock_collision(out_path: Path | str, canonical_lock: Path) 
                 f'held_out out_path {out_path} collides with the held-out lock {canonical_lock} '
                 '(equal, descendant or ancestor)',
             )
+    _reject_unsafe_out_path(out_path)
 
 
 def write_json_excl(out_path: Path, payload: dict[str, Any]) -> Path:
@@ -1457,15 +1485,18 @@ def run_benchmark(
             type(cell_pairs) in (tuple, list),
             f'held_out requires cell_pairs as an exact tuple/list, got {type(cell_pairs).__name__}',
         )
+        # Materialize the immutable snapshot FIRST (exact container types only), THEN validate
+        # pair length and exact element types on the snapshot, never on mutable caller containers.
         outer_pairs = tuple(cell_pairs)
         validation.require(
-            all(
-                type(p) in (tuple, list) and len(p) == 2 and type(p[0]) is str and type(p[1]) is str
-                for p in outer_pairs
-            ),
-            'held_out requires cell_pairs of exact (str, str) pairs',
+            all(type(p) in (tuple, list) for p in outer_pairs),
+            'held_out requires cell_pairs of exact tuple/list pairs',
         )
         cell_pairs_snap = tuple(tuple(p) for p in outer_pairs)
+        validation.require(
+            all(len(p) == 2 and type(p[0]) is str and type(p[1]) is str for p in cell_pairs_snap),
+            'held_out requires cell_pairs of exact (str, str) pairs',
+        )
     else:
         cell_pairs_snap = tuple(tuple(p) for p in cell_pairs)
     checked_seeds = verify_seed_split(seeds, mode)
@@ -1496,12 +1527,9 @@ def run_benchmark(
             'held_out requires the exact frozen FOCUSED_CELL_PAIRS',
         )
 
-    if mode == 'held_out' and out_path is not None and Path(out_path).exists():
-        raise validation.ValidationError(
-            f'refusing to run held_out: output file already exists at {out_path}'
-        )
     if mode == 'held_out' and out_path is not None:
-        # Before any lock exists: out_path may not equal, sit under, or contain the lock.
+        # Before any lock exists: out_path may not equal, sit under, or contain the lock, and must
+        # pass the lexists/`..`/symlink-prefix/ENOTDIR preflight.
         _reject_out_path_lock_collision(out_path, canonical_lock)
 
     backbones = tuple(dict.fromkeys(b for b, _ in cell_pairs_snap))
