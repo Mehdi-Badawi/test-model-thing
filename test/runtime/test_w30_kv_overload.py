@@ -496,3 +496,27 @@ def test_cap_workers_accepts_valid_forms_and_defaults():
     run = _load_script('w30_kv_overload_run')
     assert run.cap_workers(['--seeds', '1']) == ['--seeds', '1', '--workers', str(run.MAX_WORKERS)]
     assert run.cap_workers(['--workers', '3']) == ['--workers', '3'] and run.cap_workers(['--workers=4', '--workers', '1']) == ['--workers=4', '--workers', '1']
+
+@pytest.mark.parametrize('flags', [['--work=9'], ['--workers', '3', '--work=9'], ['--work', '9'], ['--w=2'], ['--wor', '3'], ['--workers=3', '--worker=9']])
+def test_cap_workers_rejects_abbreviated_workers_options(flags):
+    run = _load_script('w30_kv_overload_run')
+    with pytest.raises(SystemExit): run.cap_workers(list(flags))
+
+@pytest.mark.parametrize('argv', [['--workers', '3', '--work=9'], ['--work=9'], ['--workers=3', '--wor', '9']])
+def test_benchmark_parser_has_no_prefix_abbreviation(argv, tmp_path, capsys):
+    with pytest.raises(SystemExit) as exc: w30.main(['--mode', 'dev', '--output', str(tmp_path / 'o.json'), *argv])
+    assert exc.value.code == 2 and 'unrecognized arguments' in capsys.readouterr().err
+
+@pytest.mark.parametrize('workers', [0, 5, 9, -1])
+def test_run_benchmark_rejects_workers_outside_the_cap(workers, tmp_path):
+    assert w30.MAX_WORKERS == 4
+    with pytest.raises(ValidationError): run_benchmark(mode = 'dev', seeds = DEV_SEEDS, output_path = tmp_path / 'o.json', workers = workers)
+
+def test_zero_hit_conditional_accuracy_is_undefined_and_rendered_as_n_a():
+    probes = [(b'', b'', '1', {'old_char': '2'})] * 3
+    cell = w30.score_cell({'pred': [0, 1, 2], 'truth': [0, 0, 0], 'flags': {'value': [False] * 3, 'key': [True] * 3, 'sep': [False] * 3, 'old': [False] * 3}}, probes, revised = False)
+    assert cell['acc_given_hit'] is None and cell['n_hit'] == 0.0 and cell['n_miss'] == 3.0 and cell['acc_given_miss'] == pytest.approx(1 / 3)
+    report = _load_script('w30_report')
+    assert report.cond_acc({'acc_given_hit_K4': {'mean': None, 'values': [None]}, 'n_hit_K4': {'values': [0.0]}}, 'acc_given_hit_K4', 'n_hit_K4') == 'n/a (0 hits)'
+    assert report.cond_acc({'acc_given_hit_K4': {'mean': 0.0, 'values': [0.0]}, 'n_hit_K4': {'values': [0.0]}}, 'acc_given_hit_K4', 'n_hit_K4') == 'n/a (0 hits)'
+    assert report.cond_acc({'acc_given_hit_K4': {'mean': 0.5, 'values': [0.5]}, 'n_hit_K4': {'values': [4.0]}}, 'acc_given_hit_K4', 'n_hit_K4') == '50.0% (2/4 hits)'

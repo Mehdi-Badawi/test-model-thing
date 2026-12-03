@@ -760,6 +760,8 @@ def evaluate_criterion(summary: dict[str, Any]) -> dict[str, Any] | None:
 
 # Driver
 
+MAX_WORKERS = 4  # shared Host R machine cap on seed workers (also enforced by scripts/w30_kv_overload_run.py)
+
 def run_benchmark(
     *,
     mode: Literal['dev', 'held_out'],
@@ -777,6 +779,7 @@ def run_benchmark(
     arms = tuple(arms)
     validation.require(all(a in ARM_SPECS for a in arms), f'unknown arm in {arms}')
     validation.positive(workers, 'workers')
+    validation.require(isinstance(workers, int) and 1 <= workers <= MAX_WORKERS, f'workers must be an integer in [1, {MAX_WORKERS}], got {workers!r}')
     if mode == 'held_out': validation.require(arms == ARM_ORDER, 'held-out mode requires all arms')
 
     dest = Path(output_path)
@@ -829,7 +832,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     import argparse
 
     d = Hyperparams()
-    parser = argparse.ArgumentParser(description = 'Wave 30 D#52 salience-KV overload / multi-binding / overwrite benchmark')
+    parser = argparse.ArgumentParser(allow_abbrev = False, description = 'Wave 30 D#52 salience-KV overload / multi-binding / overwrite benchmark')
     parser.add_argument('--mode', choices = ('dev', 'held_out'), required = True)
     parser.add_argument('--seeds', type = int, nargs = '+', default = None)
     parser.add_argument('--output', type = Path, required = True)

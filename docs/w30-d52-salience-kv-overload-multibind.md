@@ -11,7 +11,7 @@ Wave 29's `salience_kv` bank (`M = 16` slots) reached `99.7%` beyond-window reca
 3. **Revision (K = 8, 4 symbols re-defined).** Latest-value recall beyond the window: overwrite `95.3 ± 6.7%`, `salience_kv` `75.5 ± 23.8%`, dense `37.1%`, stride `35.1%`; obsolete-value intrusion: `1.8 ± 2.4%` vs `16.1 ± 11.1%` vs `32.3%` / `31.6%`. The overwrite arm beats dense and stride on both (`p_holm ≤ 0.0003`). The mechanism is visible in the bank: the latest value token is present `92.4%` of the time and the obsolete one only `6.6%` (clean overwrite `86.1%`), versus `68.0%` / `69.0%` (`7.2%` clean) for `salience_kv`, which keeps both definitions in separate slots and still answers with the latest value `75.5%` of the time — it recovers recency from the multi-scale TMT0 trunk rather than from the bank.
 4. **Collateral damage: none detected.** Unrevised-symbol recall beyond the window: overwrite `96.4%` vs `salience_kv` `82.7%` (`+13.7 pp`, `p_holm = 0.16`); prose BPB `0.491` vs `0.506` (`salience_kv`) and `0.537` (dense; `−0.046`, `p_holm = 0.038`).
 5. **Throughput losses (reported, not gating).** Training `1,765 ± 432` tok/s for the overwrite arm vs `2,068 ± 240` (`salience_kv`, `−302`, `0/5/0`, raw `p = 0.040`, `p_holm = 0.20`) and `2,077 ± 253` (dense); streaming eval (the Wave 29 `40–45%` overhead path) `132 ± 64` vs `143 ± 59` (`salience_kv`) vs `207 ± 111` (dense) tok/s; batched probe forward `7,669 ± 1,691` vs `8,571 ± 614` vs `9,234 ± 869`. The per-step overwrite scan costs `~15%` training and `~10%` probe throughput relative to `salience_kv`, and the bank arms are `~30–36%` slower than dense SWA in streaming eval; none of these differences is Holm-significant at `n = 5` on this shared, load-varying host.
-6. **Clean instrumentation.** `bank hit` is now reported with accuracy conditional on hit and on miss. For `salience_kv` at `K = 4`, `@48`: value token in bank `84.8%`, accuracy given hit `88.4%`, given miss `43.0%` (above `25%` chance: a non-bank route, as Wave 29 suspected). For the overwrite arm: `99.8%`, `100.0%`, and given miss `1/1 (100%, only 1 miss in 640 probes — too little evidence to establish bank-only vs non-bank route)`. (The frozen report script averaged that single `1/1` miss with four zero-miss seeds scored as `0%` and printed `20.0%`; that figure was an artefact and is withdrawn.) By hit rate the overwrite arm is nearly bank-only, but its miss-conditional accuracy is not informative at `K = 4`, `@48`.
+6. **Clean instrumentation.** `bank hit` is now reported with accuracy conditional on hit and on miss. For `salience_kv` at `K = 4`, `@48`: value token in bank `84.8%`, accuracy given hit `88.4%`, given miss `43.0%` (above `25%` chance: a non-bank route, as Wave 29 suspected). For the overwrite arm: `99.8%`, `100.0%`, and given miss `1/1 (100%, only 1 miss in 640 probes — too little evidence to establish bank-only vs non-bank route)`. (The frozen report script averaged that single `1/1` miss with four zero-miss seeds scored as `0%` and printed `20.0%`; that figure was an artefact and is withdrawn.) The `99.8%` figure measures bank availability (the queried value token is present in the bank at the answer position), not which retrieval route (the bank, the local window, the 2-tap key or the TMT0 trunk) actually solved the query, so it does not show that the overwrite arm is bank-only; its miss-conditional accuracy is not informative at `K = 4`, `@48`.
 
 ### Caveats (read before citing)
 
@@ -102,8 +102,8 @@ Parameter spread: **0.24%**; seeds [27901, 27912, 27923, 27934, 27945]; wall 426
 
 | Arm | K | span | value in bank | neighbourhood in bank | acc given hit | acc given miss | ≈ misses (of 640 probes) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `swa+stride_kv` | 4 | 48 | 0.0% | 52.7% | 0.0% | 49.1% | ≈640 |
-| `swa+stride_kv` | 4 | 128 | 0.0% | 52.3% | 0.0% | 40.8% | ≈640 |
+| `swa+stride_kv` | 4 | 48 | 0.0% | 52.7% | n/a (0 hits) | 49.1% | ≈640 |
+| `swa+stride_kv` | 4 | 128 | 0.0% | 52.3% | n/a (0 hits) | 40.8% | ≈640 |
 | `swa+stride_kv` | 8 | 48 | 15.8% | 37.5% | 46.0% | 38.8% | ≈539 |
 | `swa+stride_kv` | 8 | 128 | 10.2% | 39.2% | 42.4% | 40.0% | ≈575 |
 | `swa+stride_kv` | 16 | 48 | 12.3% | 33.8% | 35.8% | 35.2% | ≈561 |
@@ -505,4 +505,25 @@ LF SHA-256 of git blobs at `0e2dfa5` (`git cat-file blob 0e2dfa5:<path> | sha256
 | `scripts/w30_report.py` | `691f744c81e380ee23b6e666c8cb3e71c32ddf0609ed139ab5f22dbf0dc9dbcf` |
 | `docs/w30-d52-salience-kv-overload-multibind.md` (pre-note) | `18dad0a866732d2e4497edfb367ef8e4577369817f35e4fb8c72c329dd8ef32a` |
 | `src/tmt/model/salience_kv_v2.py` (unchanged) | `12650f619d12d9752246622cda7649d6c77a0e33206516bf1727a5a087a30f6c` |
+| `docs/w30-d52-salience-kv-overload-multibind-prereg.md` (unchanged) | `67f1ba6cb399b61cc6c784a058e179ba0bf1d2c26f6b12df3cc7cede25a385fe` |
+
+## Post-Audit Remediation Note 2 (`VPS-REAUDIT-CODEX-W30-D52-OVERLOAD`: 0 Critical / 0 High / 1 Medium / 1 Low)
+
+Closed on top of `9b99111` (freeze `844e2af`). No primary held-out recall, intrusion, BPB, `t`, `p_raw`, `p_holm`, `Sig` or `W/L/T` number was changed (`git diff 844e2af..HEAD` is `0` bytes on `src/tmt/model/salience_kv_v2.py`, `src/tmt/runtime/i48_benchmark.py` and the preregistration).
+
+- **M1.** The two `swa+stride_kv`, `K = 4` (`@48`, `@128`) bank-diagnostics rows have `0` bank hits, so their `acc given hit` is undefined and is now `n/a (0 hits)` instead of `0.0%`; `cond_acc` in `scripts/w30_report.py` treats an empty hit set exactly like an empty miss set (`n/a (0 hits)` / `<acc>% (<correct>/<n> hits)`, also when the pooled count is `0`). The Summary item 6 no longer calls the overwrite arm "nearly bank-only": `99.8%` measures bank availability (the value token is present in the bank at the answer position), not which route (bank, local window, 2-tap key, TMT0 trunk) solved the query.
+- **L1.** Option-prefix matching is disabled (`ArgumentParser(allow_abbrev = False)` in the benchmark CLI), `cap_workers` rejects any abbreviation of `--workers` (`--work=9`, `--workers 3 --work=9`, `--w`, ...) as well as out-of-range / repeated `--workers`, and `run_benchmark` itself requires an integer `1 <= workers <= MAX_WORKERS = 4`.
+- **Tests.** `14` new tests (`0`-hit `None` / `n/a (0 hits)`; abbreviation rejection in the launcher and the benchmark parser; `workers` in `{0, -1, 5, 9}` rejected). Full Host R WSL1 `Ubuntu` suite: `346 passed, 0 failed, 0 skipped` (`pytest -q -p no:cacheprovider`, `44.02 s`).
+
+LF SHA-256 of the files (`tr -d '\r' < <path> | sha256sum`, equal to the git blob digest) in the remediation commit; the document's own digest is the value **before** this note was appended:
+
+| Path | SHA-256 |
+| --- | --- |
+| `src/tmt/runtime/w30_kv_overload_benchmark.py` | `7e99a1db064f757da711b43368a4fa8f2e4ca8c8fed00aef316899ef3818d1a7` |
+| `test/runtime/test_w30_kv_overload.py` | `137d603e9ee207d418139d06f33d67dc7c6f81837af26a2591500c2204e19ae2` |
+| `scripts/w30_kv_overload_run.py` | `892c4ba17eff84e6b2b4b15b38ff559c24c38b11294d2bda81ad864af5d481d1` |
+| `scripts/w30_report.py` | `0b145a4d9c2d4ccc1c749d3eb0fe8f613763962726c092cc9ff0db0fd0dfe183` |
+| `docs/w30-d52-salience-kv-overload-multibind.md` (pre-note) | `c8ce882c3c7c7370623d1d5979e2f1e6086c7e2b14190883d846fe7134ec2f8b` |
+| `src/tmt/model/salience_kv_v2.py` (unchanged) | `12650f619d12d9752246622cda7649d6c77a0e33206516bf1727a5a087a30f6c` |
+| `src/tmt/runtime/i48_benchmark.py` (unchanged) | `fcc1546a6839f9ff9141b90f46af444c621fad8c627afb903bf2c9f73dafafb3` |
 | `docs/w30-d52-salience-kv-overload-multibind-prereg.md` (unchanged) | `67f1ba6cb399b61cc6c784a058e179ba0bf1d2c26f6b12df3cc7cede25a385fe` |

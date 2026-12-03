@@ -33,6 +33,9 @@ def cap_workers(flags: list[str]) -> list[str]:
 
     found = False
     for i, flag in enumerate(flags):
+        name = flag.split('=', 1)[0]
+        if name.startswith('--') and name != '--workers' and '--workers'.startswith(name):
+            raise SystemExit(f'abbreviated option {name!r} is not accepted (use the full --workers); option prefix matching is disabled')
         if flag == '--workers': raw = flags[i + 1] if i + 1 < len(flags) else ''
         elif flag.startswith('--workers='): raw = flag.split('=', 1)[1]
         else: continue

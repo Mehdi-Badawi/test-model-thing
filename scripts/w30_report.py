@@ -21,7 +21,7 @@ def cond_acc(d: dict, name: str, count_name: str) -> str:
 
     kind = 'misses' if 'miss' in name else 'hits'
     entry, counts = d[name], d.get(count_name, {}).get('values')
-    if entry['mean'] is None: return f'n/a (0 {kind})'
+    if entry['mean'] is None or (counts is not None and round(sum(counts)) == 0): return f'n/a (0 {kind})'  # undefined, never `0.0%`, for an empty conditioning set
     if counts is None: return f"{pct(entry['mean'])}%"
     correct = round(sum(v * n for v, n in zip(entry['values'], counts) if v is not None))
     return f"{pct(entry['mean'])}% ({correct}/{round(sum(counts))} {kind})"
