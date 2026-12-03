@@ -4,16 +4,16 @@ Preregistration: [`w31-d47-zk-bound-vs-spotcheck-prereg.md`](w31-d47-zk-bound-vs
 
 ## Answer to the D#47 engineering question
 
-1. **Cost of binding the full step (arithmetization count, not a prover time).** For a 126-token batch, 2 layers, the exact gradient-step relation needs 10.5 M / 27.0 M / 78.9 M constraints (`tmt0`, `dim` 64/128/256) and 12.7 M / 31.1 M / 86.9 M (`gdn`). Fitted exponent vs `dim`: **1.455 (`tmt0`), 1.386 (`gdn`)**: below 2 because the `257 x dim` embedding/decoder matmuls dominate at these widths and only the `dim^2` block terms push it toward 2. Witness is 0.08 to 0.70 GB at 8 B per wire. These are counts under a stated gate model; a real prover's cost per constraint is not measured here.
+1. **Cost of binding the full step (arithmetization count, not a prover time).** For a padded 129-token batch, 2 layers, the analytic gradient-step accountant estimates 10.5 M / 27.0 M / 78.9 M constraints (`tmt0`, `dim` 64/128/256) and 12.7 M / 31.1 M / 86.9 M (`gdn`). Fitted exponent vs `dim`: **1.455 (`tmt0`), 1.386 (`gdn`)**: below 2 because the `257 x dim` embedding/decoder matmuls dominate at these widths and only the `dim^2` block terms push it toward 2. Witness is 0.08 to 0.70 GB at 8 B per wire. At dim=256, 126 tokens instead gives 77.1 M / 84.9 M constraints; fitted exponents still round to 1.455 / 1.386. The analytic accountant approximates backward rescaling as 2x the forward count despite different backward matmul output shapes (w31_d47_zk_bound_benchmark.py:303). These are counts under a stated gate model; a real prover's cost per constraint is not measured here.
 2. **What the exact relation costs a re-executing verifier:** 2.07x a bare step (witness-generation equivalent, no proof). It is the only mechanism besides a hash that is deterministic: 100% detection of all four attacks, 0 false rejections, 0/6150 integer drift among honest replicas.
 3. **A lightweight random-projection check is not cheaper end to end.** The sound-without-a-trusted-witness version (k Fiat-Shamir directions vs a forward-mode JVP of the batch loss) detected 100% with k=4 and k=16 (poison scores 0.11 to 0.70 vs honest noise <= 1.5e-4, tolerance 0.01), but costs **4.0x (k=4) and 10.9x (k=16)** a bare step, i.e. 2.8x and 9.2x the re-execution overhead. The O(k D^2) saving only exists if the verifier trusts a committed witness and also projection-checks every layer's forward and backward matmuls plus recomputes the nonlinearities. That variant is only computed analytically here (4.7 M MACs at `dim` 256 for `tmt0`, k=4, about 1.0 exponent vs 78.9 M constraints), is NOT executed, and is not soundness-tested.
-4. **`p_audit` spot checks trade detection for cost almost linearly:** overhead 1.16x / 1.31x / 1.57x for p = 0.10 / 0.25 / 0.50; realized per-round detection of consistent poisons 9.7% / 24.0% / 48.1% (all inside the 99% Wilson interval of p). A poisoner is caught eventually (mean first detection round 2.8 / 2.4 / 0.9), but accepted poison rounds already hurt.
+4. **`p_audit` spot checks trade detection for cost almost linearly:** overhead 1.16x / 1.31x / 1.57x for p = 0.10 / 0.25 / 0.50; realized per-round detection of consistent poisons 9.7% / 24.0% / 48.1% (all inside the 99% Wilson interval of p). Mean first detection round 2.8 / 2.4 / 0.9 excludes zero-detection scenarios: at p=0.10, 39/90 consistent-poison scenarios had zero detections within 8 rounds. Accepted poison rounds already hurt.
 5. **Commitments alone only stop equivocation** (25% pooled = 100% of equivocation, 0% of consistent poison), at 1.06x. A stealth poison (norm ratio 1.000, cosine +0.575) passes commitments and norm screens.
-6. **Training impact is small in this setup:** under attack with plain-mean aggregation, BPB 5.058 (unverified) vs 4.934 to 4.940 (any detection), but no BPB contrast survives Holm (`df=4`, p_holm >= 0.087): 1 attacker in 3 clients, 8 rounds, clipped SGD, so verification's benefit here is demonstrated by detection rate, not by BPB.
+6. **Training impact is small in this setup:** under attack with plain-mean aggregation, BPB 5.058 (unverified) vs 4.934 to 4.940 (commit-only and full/projection verification); the three spot-check arms fell at 4.8434 to 4.9152 BPB, but no BPB contrast survives Holm (`df=4`, p_holm >= 0.08738): 1 attacker in 3 clients, 8 rounds, clipped SGD, so verification's benefit here is demonstrated by detection rate, not by BPB.
 
 ## Honesty limits
 
-No proof system, prover or succinct verifier was built; "constraints" and "witness bytes" are analytic. Projection-check soundness is statistical (float32 + tolerance), not a finite-field bound. Overhead ratios come from microbenchmarks on a shared CPU host. Replica parity is bitwise on one machine/CPU; cross-platform drift was not tested. Batches are public (data-availability assumption). Dev v1 had correlated audit coins across cells (fixed in the freeze; documented in the prereg).
+No proof system, prover or succinct verifier was built; "constraints" and "witness bytes" are analytic. Projection-check soundness is statistical (float32 + tolerance), not a finite-field bound. Overhead ratios come from microbenchmarks on a shared CPU host. Replica parity is bitwise on one machine/CPU; cross-platform drift was not tested. Batches are public (data-availability assumption). Audit coins are not cryptographically aggregator-secret here: the frozen schedule is keyed by public (cell, scenario) inputs (w31_d47_zk_bound_benchmark.py:453), so audit unpredictability is modeled. Dev v1 had correlated audit coins across cells (fixed in the freeze; documented in the prereg).
 
 ## Generated report (`scripts/w31_d47_report.py runs/w31_d47_heldout.json --per-cell`)
 
@@ -60,6 +60,8 @@ Rounds 8, clients 3 (1 attacker, 2 honest), batch 3 sequences, SGD lr 0.3 with n
 | `spotcheck_p0.25` | 4.7769 | 4.9152 | 1.314x | 1.298x – 1.341x |
 | `spotcheck_p0.50` | 4.7769 | 4.8434 | 1.567x | 1.541x – 1.616x |
 
+The k=16 wall-clock overhead (10.9x) measures the full-budget microbenchmark evaluating all 16 projections in one batch (w31_d47_zk_bound_benchmark.py:630). The trajectory verifier checks 4 first and runs the remaining 12 only when needed (:527). Thus this timing is not the adaptive trajectory verifier cost.
+
 Overhead = (client step + verifier work) / client step, from dedicated per-cell microbenchmarks (median of replicated runs) and independent of the cached trajectory runs.
 
 #### Attack geometry (submitted vs honest gradient) and projection-check margin
@@ -70,6 +72,8 @@ Overhead = (client step + verifier work) / client step, from dedicated per-cell 
 | `scale_10x` | 10.000 | +1.000 | 2.231e-01 | 1.514e-04 |
 | `stealth_poison_0.2x` | 1.000 | +0.575 | 1.096e-01 | 1.514e-04 |
 | `post_commit_equivocation` | 0.000 | +0.000 | — | 1.514e-04 |
+
+The equivocation geometry row prints 0.0 norm ratio and cosine because its samples are stored under sign_flip (w31_d47_zk_bound_benchmark.py:510); these are empty-category reporting defaults, not zero submitted gradients. The submitted sign-flipped nonzero gradients have norm ratio 1.0 and cosine -1.0.
 
 #### Arithmetization scaling with width (analytic gate counts; batch tokens fixed per cell)
 
@@ -208,3 +212,6 @@ Log-log exponent vs `dim` (64→256): constraints **1.386**, witness bytes 1.386
 | 28745 | gdn | 128 | 108,553 | 139.6 | 140.4 | 292.3 | 767.9 | 107.7 | 0/198 |
 | 28745 | gdn | 256 | 282,377 | 209.8 | 243.4 | 694.1 | 1666.2 | 159.3 | 0/189 |
 
+## Post-Audit Disclosure Note
+
+Remediates M1-M3 and L1-L3 from VPS-AUDIT-CODEX-W31-D47-ZK-BOUND. Pre-note LF SHA-256 (UTF-8, all bytes preceding this heading): 85f24d6ddf5ef456d0cc486c5f17e88a2b2aa6d80141e52793357eb4a122c1ef. The protected-path binary diff against freeze 68a8ada8baa8b2b57db429ba83afc1be905d1142 is 0B. Held-out numeric table rows are unchanged.
