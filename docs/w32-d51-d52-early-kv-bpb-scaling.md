@@ -5,7 +5,7 @@ Request `R-W32-NEON-D51-D52-EARLY-KV-BPB-SCALING`. Follow-up to `4fc2db84` (Wave
 ## Headline (read this first)
 
 1. **Prose BPB penalty: substantially reduced, not closed.** Pairing `[salience_kv, tmt0]` in Stage 0 plus an RMSNorm-scaled detached Stage-0 rear residual cut prose BPB versus the Wave 31 reference `local_ce_k4_1124_tau1` (`1.150`) to `0.838` (`pair_lnh0_k4_2114_tau1`, `-0.3118`, `95%` CI `[-0.5420, -0.0817]`, `0/8` seeds worse, `p_holm = 0.04834` per-metric) and `0.836` (`pair_lnh0_k4_2123_tau1`, `-0.3134`, `p_holm = 0.04834`). The pairing alone (`pair_k4_2114_tau1`, `0.881`, `-0.2683`) is **not** significant after per-metric Holm (`p_holm = 0.06084`, `1/7/0`). Adding the residual on top of pairing is a further `-0.0436` (`p_holm = 0.01594`, `0/8/0`).
-2. **A significant gap to E2E remains.** Versus `early_stage_kv::e2e_k1` (`0.689`), the best decoupled arms are still `+0.149` (`pair_lnh0_2114`) and `+0.148` (`pair_lnh0_2123`) BPB (`p_holm = 0.03586` each), against `+0.461` for the W31 reference. That is roughly a `68%` reduction of the penalty, not elimination. The two RMSNorm-residual arms are at BPB parity with the decoupled `tmt0x7+swa` baseline (`+0.006` and `+0.004`, CIs about `+-0.17`).
+2. **A significant gap to E2E remains.** Versus `early_stage_kv::e2e_k1` (`0.689`), the best decoupled arms are still `+0.149` (`pair_lnh0_2114`) and `+0.148` (`pair_lnh0_2123`) BPB (`p_holm = 0.03586` each), against `+0.461` for the W31 reference. That is roughly a `68%` reduction of the penalty, not elimination. The two RMSNorm-residual arms differ from the decoupled `tmt0x7+swa` baseline by small point differences (`+0.006` and `+0.004` BPB); their `95%` CIs span roughly `±0.17` BPB in either direction, and no BPB equivalence margin was preregistered, so these data neither show a difference nor establish equivalence.
 3. **Beyond-window recall: no loss detected, but no demonstrated gain either.** Pairing arms are `+12.9` to `+14.1 pp` above the W31 reference in this cohort, with every `95%` CI spanning zero (`[-3.78, +32.03]` best) and `p_holm >= 0.52`. By the pre-declared convention (lower CI bound `> -15 pp`) the data are consistent with recall *retention*; they do not show improvement, and they are underpowered for effects of this size (per-arm SD `22-30 pp`, bimodal across seeds).
 4. **The W31 reference recall did not replicate on fresh seeds.** `local_ce_k4_1124_tau1` reached `43.62 +- 22.34%` beyond-window here versus `82.50 +- 23.86%` in Wave 31 (different cohort, `33201..33245`). Seed-level binding is bimodal (per-seed values below range from `25.5%` to `100%`), so absolute recall levels are cohort-dependent. All recall conclusions in this report are therefore about *relative* contrasts within this cohort, and the Wave 31 `+54 pp` headline should be read with this cohort's lower number in mind.
 5. **All hard invariants held:** exact `0.0` cross-stage backward gradient on `100%` of decoupled steps (`0 / 1600` leak steps per decoupled cell, `8` seeds x `200` steps, checked every step), `1.10%` backbone parameter spread, `0B` freeze diff, `0B` diff on all Wave 26-31 files.
@@ -74,6 +74,8 @@ Total training-parameter spread across all cells (backbone + heads): **90.57%** 
 | `33478` | 27.6% / 0.565 | 50.0% / 1.003 | 96.4% / 0.720 | 96.4% / 0.695 | 96.4% / 0.661 |
 
 ### Family A — Prose BPB Stabilization & Recall Tradeoff vs W31 `local_ce_k4_1124_tau1` (`m = 5` per metric)
+
+`W/L/T` = number of seeds whose paired delta (first minus second arm of the contrast) is `> 0` / `< 0` / `= 0`. It is a sign count of the delta, not a quality verdict: for recall metrics `+` is better; for `prose_bpb` negative is better, so `0/8/0` means the delta was negative (BPB improved) on all `8` seeds.
 
 | Metric | Contrast | Delta | 95% Paired CI | t (df=7) | p_raw | p_holm (per-metric) | p_holm (pooled) | W/L/T | Sig (per-metric) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | :---: | :---: |
@@ -174,3 +176,26 @@ Total training-parameter spread across all cells (backbone + heads): **90.57%** 
 
 - Full suite on Host R WSL1 `Ubuntu` (gated compiler wrapper + `/var/tmp` MLX cache): pre-freeze `754 passed` (`0` failed, `0` skipped) in `362.60 s`; post-report: `754 passed` (`0` failed, `0` skipped) in `372.87 s`, run with the report file present.
 - Commits authored as `Mehdi-Badawi <313264730+Mehdi-Badawi@users.noreply.github.com>`; pushed only to `origin`.
+
+## Post-Audit Remediation Note (`VPS-AUDIT-CODEX-W32-D51-D52-EARLY-KV-BPB`, `83a5633b`)
+
+Closes `3 Medium / 3 Low` findings **without re-running any held-out experiment**. Held-out numbers, every table row, the prereg (`0B` diff vs `fdbeb56d`) and the freeze are unchanged.
+
+- **M1:** the exact-zero cross-stage verifier no longer squares gradients. It now raises on any non-finite (`NaN`/`Inf`) upstream element and takes the elementwise `max(|g|)` (any nonzero element, including `float32(1e-30)`, is a leak). Codex's independent elementwise probe found exact `0.0` upstream gradient on `1,000/1,000` dev steps, consistent with the reported `0 / 1600` leak steps per decoupled cell.
+- **M2:** `run_benchmark(mode='held_out')` now requires the pinned lock path, `W32Hyperparams()`, `HELDOUT_SEEDS` and the exact `FOCUSED_CELL_PAIRS` **before** `acquire_heldout_lock`; rejections create no lock.
+- **M3:** headline 2 reworded: the `+0.006` / `+0.004` BPB differences are small point differences with `95%` CIs of about `±0.17` BPB; no BPB equivalence margin was preregistered, so "parity" is not claimed.
+- **L1:** `resolve_pinned_lock` turns `RuntimeError`/`OSError` from `.resolve()` (e.g. cyclic symlink) into `ValidationError` (CLI `exit 2`) and always requires resolved-path equality in addition to lexical equality (blocks symlink + `..`).
+- **L2:** `W/L/T` legend added to the CLI report and here: sign counts of the paired delta (`> 0` / `< 0` / `= 0`); for `prose_bpb` negative is better, so `0/8/0` means BPB improved on all `8` seeds.
+- **L3:** the E2E cross-stage sentinel is `None` (`null`) instead of `NaN`; JSON writers use `allow_nan=False` (strict RFC 8259).
+
+No change to model architecture, training step, optimizer, evaluation or statistics code (guardrails, serialization, CLI formatting, tests and docs only). Full suite on Host R WSL1 `Ubuntu`: `759 passed` (`0` failed, `0` skipped; `+5` new tests) in `389.02 s`.
+
+LF SHA-256 (CRLF stripped):
+
+| File | SHA-256 |
+| --- | --- |
+| this doc before M3/L2 edits and this note (`f01d8a2b`) | `c4e5714190b97afa809cd5cea752be91fd45936d151144af832d6c64e6b48e47` |
+| this doc after M3/L2 edits, before this note | `84de17d5b183e682512f3a21cf0a94f96c452f4f9433abf18371012a45688cd0` |
+| `src/tmt/runtime/w32_early_kv_bpb_scaling.py` | `4ceaf90287033a8a6de60883a9652c63a43fb18b4e627e9bbf4f88faf9a00456` |
+| `scripts/run_w32_early_kv_bpb_scaling.py` | `bb72208ec1d3dddf9070eae94fc81d4c3fd83629b720bde877ce853eecce37dc` |
+| `test/runtime/test_w32_early_kv_bpb_scaling.py` | `e4e9f4d3f24cabfafbf020be07b8a0000a14073d5a8e1704e0420b5c9f03a740` |

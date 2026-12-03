@@ -82,6 +82,14 @@ def _fmt_p(p_val: float) -> str:
     return f'{p_val:.5f}'
 
 
+WLT_LEGEND = (
+    '`W/L/T` = number of seeds whose paired delta (first minus second arm of the contrast) is '
+    '`> 0` / `< 0` / `= 0`. It is a sign count of the delta, not a quality verdict: for recall '
+    'metrics `+` is better; for `prose_bpb` negative is better, so `0/8/0` means the delta was '
+    'negative (BPB improved) on all `8` seeds.'
+)
+
+
 def format_report_markdown(payload: dict[str, Any]) -> str:
     summary = payload['summary']
     cells = summary['cells']
@@ -202,6 +210,8 @@ def format_report_markdown(payload: dict[str, Any]) -> str:
             continue
         m_size = summary['family_sizes'].get(fam_key, 0)
         lines.append(f'### {title} (`m = {m_size}` per metric)')
+        lines.append('')
+        lines.append(WLT_LEGEND)
         lines.append('')
         lines.append(
             f'| Metric | Contrast | Delta | 95% Paired CI | t (df={df}) | p_raw | p_holm (per-metric) | '

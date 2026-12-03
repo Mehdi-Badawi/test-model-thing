@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 from dataclasses import replace
 from pathlib import Path
 
@@ -343,3 +344,105 @@ def test_mini_end_to_end_smoke_and_exact_holm_family_sizes():
     assert '95% Paired CI' in md
     assert 'LocalCEHead' in md
     assert 'Family A' in md and 'Family B' in md and 'Family C' in md
+
+
+# ---------------------------------------------------------------------------
+# Post-audit guardrail tests (M1, M2, L1, L3)
+# ---------------------------------------------------------------------------
+
+
+def test_upstream_grad_verifier_rejects_nonfinite_and_detects_tiny_float32():
+    zeros = {'a': mx.zeros((3, 4), dtype = mx.float32), 'b': [mx.zeros((2,), dtype = mx.float32)]}
+    assert w32._max_abs_upstream_grad([zeros]) == 0.0
+
+    # NaN must raise (a `>` comparison would silently ignore it), wherever it sits.
+    with pytest.raises(validation.ValidationError):
+        w32._max_abs_upstream_grad([{'a': mx.array([0.0, float('nan')], dtype = mx.float32)}])
+    with pytest.raises(validation.ValidationError):
+        w32._max_abs_upstream_grad([zeros, {'a': mx.array([float('inf'), 0.0], dtype = mx.float32)}])
+    with pytest.raises(validation.ValidationError):
+        w32._max_abs_upstream_grad([{'a': mx.array([-float('inf')], dtype = mx.float32)}])
+
+    # float32(1e-30) squares to 0.0 in float32; the elementwise check must still see a leak.
+    tiny = {'a': mx.array([0.0, 1e-30, 0.0], dtype = mx.float32)}
+    assert w32._max_abs_upstream_grad([zeros, tiny]) > 0.0
+
+
+def test_run_benchmark_held_out_rejects_nonfrozen_inputs_before_any_lock(tmp_path: Path, monkeypatch):
+    canon = tmp_path / 'canon' / w32.DEFAULT_HELDOUT_LOCK.name
+    monkeypatch.setattr(w32, 'DEFAULT_HELDOUT_LOCK', canon)
+    alt = tmp_path / 'alt' / w32.DEFAULT_HELDOUT_LOCK.name
+
+    # 1) alternate lock path
+    with pytest.raises(validation.ValidationError):
+        w32.run_benchmark(mode = 'held_out', lock_path = alt, verbose = False)
+    # 2) modified hyperparameters (canonical lock path, so only `hp` can be the reason)
+    with pytest.raises(validation.ValidationError, match = 'W32Hyperparams'):
+        w32.run_benchmark(mode = 'held_out', hp = _mini_hp(), lock_path = canon, verbose = False)
+    # 3) partial cell pairs
+    with pytest.raises(validation.ValidationError, match = 'FOCUSED_CELL_PAIRS'):
+        w32.run_benchmark(
+            mode = 'held_out',
+            cell_pairs = w32.FOCUSED_CELL_PAIRS[:2],
+            lock_path = canon,
+            verbose = False,
+        )
+    assert not alt.exists() and not alt.parent.exists()
+    assert not canon.exists() and not canon.parent.exists()
+
+
+def test_resolve_pinned_lock_cyclic_symlink_and_symlink_dotdot(tmp_path: Path, monkeypatch):
+    canon_dir = tmp_path / 'canon'
+    canon_dir.mkdir()
+    canon = canon_dir / w32.DEFAULT_HELDOUT_LOCK.name
+    monkeypatch.setattr(w32, 'DEFAULT_HELDOUT_LOCK', canon)
+    assert w32.resolve_pinned_lock(canon) == canon
+
+    # Cyclic symlink -> ValidationError, not RuntimeError/OSError.
+    a, b = tmp_path / 'a', tmp_path / 'b'
+    try:
+        a.symlink_to(b)
+        b.symlink_to(a)
+    except (OSError, NotImplementedError):
+        pytest.skip('symlinks unavailable')
+    with pytest.raises(validation.ValidationError):
+        w32.resolve_pinned_lock(a)
+
+    # `<canonical dir>/link/../<name>` is lexically canonical but really lives elsewhere.
+    deep = tmp_path / 'elsewhere' / 'deep'
+    deep.mkdir(parents = True)
+    (canon_dir / 'link').symlink_to(deep)
+    tricky = canon_dir / 'link' / '..' / canon.name
+    assert os.path.normpath(os.path.abspath(tricky)) == os.path.normpath(os.path.abspath(canon))
+    with pytest.raises(validation.ValidationError):
+        w32.resolve_pinned_lock(tricky)
+    assert not (tmp_path / 'elsewhere' / canon.name).exists()
+
+
+def test_json_outputs_are_strict_rfc8259(tmp_path: Path):
+    target = tmp_path / 'nan.json'
+    with pytest.raises(ValueError):
+        w32.write_json_excl(target, {'x': float('nan')})
+    assert not target.exists()
+    assert not list(tmp_path.glob('.nan.json.*'))
+
+    hp = _mini_hp()
+    payload = w32.run_benchmark(
+        mode = 'dev',
+        seeds = (11, 22),
+        hp = hp,
+        cell_pairs = w32.FOCUSED_CELL_PAIRS,
+        workers = 1,
+        out_path = tmp_path / 'dev.json',
+        verbose = False,
+    )
+    e2e_runs = [r for r in payload['runs'] if r['regime'] == 'e2e_k1']
+    assert e2e_runs and all(r['cross_stage_grad_max_sq_norm'] is None for r in e2e_runs)
+    text = (tmp_path / 'dev.json').read_text(encoding = 'utf-8')
+    assert 'NaN' not in text and 'Infinity' not in text
+    json.loads(text, parse_constant = lambda c: (_ for _ in ()).throw(ValueError(c)))
+
+
+def test_wlt_legend_in_report(tmp_path: Path):
+    mod = _load_script()
+    assert '0/8/0' in mod.WLT_LEGEND and 'negative' in mod.WLT_LEGEND

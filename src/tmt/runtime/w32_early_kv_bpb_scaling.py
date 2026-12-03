@@ -49,6 +49,7 @@ from typing import Any, Literal, Sequence
 
 import mlx.core as mx
 import mlx.optimizers as opt
+from mlx.utils import tree_flatten
 
 import tmt.runtime.d51_heavy_rear_k4_eager as d51_w29
 import tmt.runtime.d51_k_scaling_hnet as d51_k
@@ -262,14 +263,16 @@ def resolve_pinned_lock(lock: Path | str) -> Path:
 
     requested = Path(lock)
     canonical = Path(DEFAULT_HELDOUT_LOCK)
-    same = os.path.normpath(os.path.abspath(requested)) == os.path.normpath(os.path.abspath(canonical))
-    if not same:
-        try:
-            same = requested.resolve() == canonical.resolve()
-        except OSError:
-            same = False
+    lexical_same = os.path.normpath(os.path.abspath(requested)) == os.path.normpath(os.path.abspath(canonical))
+    # Always also compare fully-resolved paths (symlinks, `..` after a symlink, cycles).
+    try:
+        resolved_same = requested.resolve() == canonical.resolve()
+    except (RuntimeError, OSError) as exc:
+        raise validation.ValidationError(
+            f'held-out lock path {requested} cannot be resolved ({type(exc).__name__}: {exc})'
+        ) from exc
     validation.require(
-        same,
+        lexical_same and resolved_same,
         f'held-out lock must be the canonical path {canonical}, got {requested}',
     )
     return canonical
@@ -290,7 +293,7 @@ def write_json_excl(out_path: Path, payload: dict[str, Any]) -> Path:
     try:
         fd = os.open(str(tmp_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
         with os.fdopen(fd, 'w', encoding = 'utf-8') as handle:
-            json.dump(payload, handle, indent = 2)
+            json.dump(payload, handle, indent = 2, allow_nan = False)
             handle.write('\n')
             handle.flush()
             os.fsync(handle.fileno())
@@ -479,6 +482,9 @@ def forward_staged_batched(
     return {'enc': enc, 'stage_outputs': stage_outputs, 'logits': logits}
 
 
+_F32_TINY_DENORM: float = 1.401298464324817e-45
+
+
 def verify_zero_cross_stage_gradient(
     model: Model,
     in_ids: mx.array,
@@ -514,12 +520,29 @@ def verify_zero_cross_stage_gradient(
 
     _, grads = mx.value_and_grad(_final_loss)(stage_params)
     model.update(d51_k._merge_k_stage_params(stage_params))
-    max_upstream = 0.0
-    for s in range(num_stages - 1):
-        g_sq = float(d51_k._grad_sq_norm_mx(grads[s]).item())
-        if g_sq > max_upstream:
-            max_upstream = g_sq
-    return max_upstream
+    return _max_abs_upstream_grad(grads[: num_stages - 1])
+
+
+def _max_abs_upstream_grad(upstream_grads: Sequence[Any]) -> float:
+    """Elementwise max `|g|` over every upstream gradient leaf (no squaring, so no float32 underflow).
+
+    Raises `ValidationError` if any element is non-finite (`NaN`/`Inf`); a `NaN` can never be
+    silently ignored by a `>` comparison. Returns exactly `0.0` iff every element is `== 0`.
+    """
+
+    max_abs = 0.0
+    for tree in upstream_grads:
+        for _, leaf in tree_flatten(tree):
+            if leaf.size == 0:
+                continue
+            finite = bool(mx.all(mx.isfinite(leaf)).item())
+            validation.require(finite, 'non-finite (NaN/Inf) upstream cross-stage gradient element')
+            leaf_max = float(mx.max(mx.abs(leaf)).item())
+            if leaf_max > max_abs:
+                max_abs = leaf_max
+            if leaf_max == 0.0 and bool(mx.any(leaf != 0).item()):
+                max_abs = max(max_abs, _F32_TINY_DENORM)  # denormal flushed by abs/max: still a leak
+    return max_abs
 
 
 # ---------------------------------------------------------------------------
@@ -583,7 +606,7 @@ def _run_e2e_k1(
         'sync_steps': len(batches),
         'decoupled_steps': 0,
         'sync_fraction': 1.0,
-        'cross_stage_grad_max_sq_norm': float('nan'),
+        'cross_stage_grad_max_sq_norm': None,
         'cross_stage_checked_steps': 0,
         'cross_stage_leak_steps': 0,
         'train_head_params': 0,
@@ -1164,7 +1187,8 @@ def summarize_results(
         cross_vals = [
             float(seed_map[int(s)]['cross_stage_grad_max_sq_norm'])
             for s in seeds
-            if not math.isnan(float(seed_map[int(s)]['cross_stage_grad_max_sq_norm']))
+            if seed_map[int(s)]['cross_stage_grad_max_sq_norm'] is not None
+            and not math.isnan(float(seed_map[int(s)]['cross_stage_grad_max_sq_norm']))
         ]
         cells_summary[ck] = {
             'backbone': sample['backbone'],
@@ -1336,6 +1360,19 @@ def run_benchmark(
         seeds = DEV_SEEDS if mode == 'dev' else HELDOUT_SEEDS
     checked_seeds = verify_seed_split(seeds, mode)
 
+    if mode == 'held_out':
+        # Frozen-protocol guards; all must pass BEFORE any lock is created.
+        resolve_pinned_lock(lock_path)
+        validation.require(hp == W32Hyperparams(), 'held_out requires the frozen default W32Hyperparams()')
+        validation.require(
+            tuple(checked_seeds) == HELDOUT_SEEDS,
+            f'held_out requires the exact frozen seeds {HELDOUT_SEEDS}',
+        )
+        validation.require(
+            tuple(tuple(p) for p in cell_pairs) == tuple(FOCUSED_CELL_PAIRS),
+            'held_out requires the exact frozen FOCUSED_CELL_PAIRS',
+        )
+
     if mode == 'held_out' and out_path is not None and Path(out_path).exists():
         raise validation.ValidationError(
             f'refusing to run held_out: output file already exists at {out_path}'
@@ -1382,7 +1419,7 @@ def run_benchmark(
         else:
             p = Path(out_path)
             p.parent.mkdir(parents = True, exist_ok = True)
-            p.write_text(json.dumps(payload, indent = 2) + '\n', encoding = 'utf-8')
+            p.write_text(json.dumps(payload, indent = 2, allow_nan = False) + '\n', encoding = 'utf-8')
     return payload
 
 
