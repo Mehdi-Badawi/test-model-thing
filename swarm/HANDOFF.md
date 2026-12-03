@@ -1,51 +1,50 @@
-# TMT Multi-Machine Swarm Handoff — Wake #96 (`2026-12-03 12:02 CST` / `2026-12-03T18:02Z`) -> Wake #97
+# TMT Multi-Machine Swarm Handoff — Wake #97 (`2026-12-03 12:38 CST` / `2026-12-03T18:38Z`) -> Wake #98
 
 > **Ops Repo:** `C:\Users\15126\test-model-thing-ops` (`swarm/ops` branch; read-only vs `upstream` `jrz97619761/test-model-thing`).
 > **Author / Committer on `swarm/ops`:** `Mehdi-Badawi <313264730+Mehdi-Badawi@users.noreply.github.com>`.
 > **Watchdog Schedule:** `scheduled-task:1a87a24d-dbb9-4719-8699-a7184298a6f7` (`ENABLED=True`, `2700000 ms` / `45 min`) — leave untouched.
 > **MCP & Environment Rules:**
-> - **Host R (`DESKTOP-RQ4U46R`):** `environmentId: "b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7"`, `projectId: "mcp:cc82f554-d95b-4219-80af-a4d340f520d4"`. **CRITICAL:** Launch Host R workers STRICTLY sequentially (one per tool-call turn) — concurrent `t3_thread_launch` on Host R causes `git fetch origin failed` during worktree prep (as hit in `R-W40-FIX` `ca6857de`). Run targeted `test/runtime/test_w*.py` on Host R WSL1 and defer full suites natively to Linux VPS.
-> - **VPS (`srv1910071`):** `environmentId: "f0a6662e-c1c4-40e0-a011-9cfe95483785"`, `projectId: "mcp:d560c410-d7f7-4fad-905f-d4d00ade3fb5"`. User is `clresearch` — ALWAYS use `/home/clresearch/tmt-venv-cpu/bin/python` with `PYTEST_ADDOPTS='-p no:cacheprovider' PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/src"`. Forbid `mktemp`/`rm -rf` wrappers (run pytest directly in worktree) and `claude-fable-5-2`. Keep strict neutral engineering wording on Codex audits.
+> - **Host R (`DESKTOP-RQ4U46R`) & VPS (`srv1910071`):** Launch **at most ONE worker per host per turn** sequentially (verifying `t3_thread_configure` before next launch on that host) to prevent `git fetch origin` worktree-prep lock collisions. Keep Host R pytest targeted (`test_w*.py`) and run full suites natively on Linux VPS.
+> - **VPS (`srv1910071`):** `environmentId: "f0a6662e-c1c4-40e0-a011-9cfe95483785"`, `projectId: "mcp:d560c410-d7f7-4fad-905f-d4d00ade3fb5"`. User is `clresearch` — ALWAYS use `/home/clresearch/tmt-venv-cpu/bin/python` with `PYTEST_ADDOPTS='-p no:cacheprovider' PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/src"`. Forbid `mktemp`/`rm -rf` wrappers and `claude-fable-5-2`. Keep strict neutral engineering wording on Codex audits.
 > - Always set `runtimeMode: "full-access"` and verify via `t3_thread_configure` (`codex/gpt-6.2-sol`: `options: [{ id: "reasoningEffort", value: "high" }, { id: "serviceTier", value: "ultrafast" }]`; `claudeAgent/claude-sonnet-5-5`: `options: [{ id: "effort", value: "medium" }]`).
 
 ---
 
-## 1. Upstream Read-Only Sync (`2026-12-03T17:47Z`)
-- **State:** `DISCUSSIONS=8`, `OPEN_ISSUES=18`, `OPEN_PRS=1` (`PR#39` `13:48:36Z`), `defaultBranchRef: experiments @ 7e3d93afa0de7b8de59c4b4189180ddf479db074` (`0` new external changes since Wake #95; latest replies remain `D#41` `jrz97619761` `14:03:04Z` SWA question & `PR#39` `13:48:36Z`). Strictly read-only — `0` external writes made.
+## 1. Upstream Read-Only Sync (`2026-12-03T18:30Z`)
+- **State:** `DISCUSSIONS=8`, `OPEN_ISSUES=18`, `OPEN_PRS=1` (`PR#39` `13:48:36Z`), `defaultBranchRef: experiments @ 7e3d93afa0de7b8de59c4b4189180ddf479db074` (`0` new external changes since Wake #96; latest replies remain `D#41` `jrz97619761` `14:03:04Z` & `PR#39` `13:48:36Z`). Strictly read-only — `0` external writes made.
 
 ---
 
-## 2. Wake #96 Harvested Outcomes (`6` Threads)
-1. **`VPS-REAUDIT8-CODEX-W32` (`a6376a4a`) -> `PASS WITH FINDINGS` (`0/0/0/1`, `9.5/10`, `0` blockers; `817 passed, 0 failed, 0 skipped in 483.55s (0:08:03)` VPS):** Closed `L1`/`M1` on `35c5a9c7fb87f16456f484aeb12a441d8977ee0c` (`5/5` digests & `325`-line prefix `2999afdb...` verified) -> **[PR Draft #139](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/139-w32-d51-d52-early-kv-bpb-scaling.md) STAGED!**
-2. **`VPS-REAUDIT-CLAUDE-W39` (`4319b3e9`) -> `APPROVED` (`0/0/0/0`, `9.5/10`, `0` blockers; `1,508 passed, 0 failed, 0 skipped in 657.83s (0:10:57)` VPS — `1,476` + `32`):** Closed all `M1–M3` & `L4–L8` on `251aaeefb2b96c1fb9555c37ed0171a4be489c5c` (`6/6` digests & `88`-line prefix `325ee774...` verified) -> **[PR Draft #140](file:///C:/Users/15126/test-model-thing-ops/swarm/pr-drafts/140-w39-d41-bpe-long-horizon-tying.md) STAGED!**
-3. **`VPS-REAUDIT3-CODEX-W35` (`06c55ced`) -> `NEEDS REMEDIATION` (`0/0/1/2`, Codex `8/10`; `514 passed in 130.13s (0:02:10)` VPS):** Flagged `M1` `--per-cell 12` MLX float32 `1/12=0.0833333358168602` (`2.48e-9 > 1e-9`), `L1` Note 3 overstating agreement vs Note 1 + `b5984142...` vs `ab6d953a...`, `L2` CLI tests discarding stderr -> **`R-W35-FIX4` (`2f877c66`) LAUNCHED!**
-4. **`R-W40-FIX` (`ca6857de`) -> `FAILED` (`git fetch origin failed`):** Concurrent Host R launch collision -> **`R-W40-FIX2` (`f89cd233`) RELAUNCHED SEQUENTIALLY!**
-5. **`R-W37B-CLAUDE` (`c330d6da`) -> `223f908a3830965a16ed68190a203c48c67a2378` (freeze `565896b72bc92bf8763a5ab47c6799945878c507`):** `n=8` (`9371001..9371078`), `0.36%` spread, `796.4s`, `269 passed` (`84.6s`/`91.7s` WSL1); Robin `1.000` AST & `96.7–100%` stop, sem-equiv `0.93–0.97` / `0.83–0.87` vs `0.07–0.10` dense (`p_holm<0.0001`), Robin BPB beats summary `0.32–0.44` (`p_holm=0.0002–0.0084`), Robin vs summary recall/sem-equiv unresolved (`p_holm>=0.40`) -> **`VPS-AUDIT-CODEX-W37B` (`73ccb044`) LAUNCHED!**
-6. **`R-W41-CODEX` (`2c4a9f5d`) -> `6d2e71d45bd8d0e6d84e98df3dcf717f5ad12be9` (freeze `f0862a97b716f6d06b21cd2b22f75e482aff08de`):** `n=8` (`6418001..6418078`), `1.9261%` backbone / `0.3227%` total spread, `21m54.32s`, `39 passed`; SWA `87.1%` less peak attention state vs global (`2,656B vs 20,576B`), SWA beats `pure_tmt0` unseen prose (`6.3930 vs 7.0313`, `p_holm=0.00991`), `pure_gdn` beats SWA (`6.0271`, `p_holm=0.04027`), all `20` recall `p_holm=1.00` -> **`VPS-AUDIT-CLAUDE-W41` (`294fea50`) + `R-W42-CODEX` (`c247e7dc`, non-degenerate recall regime) LAUNCHED!**
+## 2. Wake #97 Harvested Outcomes (`7` Threads — `6` Wake #96 + Early `VPS-REAUDIT4-W35`)
+1. **`R-SHOWCASE-REFRESH-W39-45TOPICS` (`070e25de`) -> `431ee975883915220a5d00706916644236229444` (`origin/mehdi/research-showcase`):** Merged `#135–#140` (`0`-byte binary diff across all `36` wave files), fixed `README.md:46` (`45` audited topics, `1,462` VPS baseline), **`386 passed, 0 failed, 0 skipped in 65.44 s`** WSL1 (`README` `d7b4413a...`, `OVERVIEW` `22c9909f...`) -> **`VPS-AUDIT-CLAUDE-SHOWCASE-W39` (`6b8041c6`) LAUNCHED!**
+2. **`R-W42-CODEX` (`c247e7dc`) -> `c55ac21ff303115ed738af6734e53d1378c5bceb` (freeze `441cde48bb3bb0d42dedd7dde4e83da3551fd875`):** `n=8` (`7429001..7429078`), `19m 10.68s`, `1.9654%` backbone / `0.3293%` total spread, `43 passed` WSL1. **`gdn_salience_kv` hit `100%` recall at `@16/@48/@80/@128` with `1,524 B` peak state (`-63.1%` vs SWA+KV `4,128 B`, `-92.6%` vs Global `20,576 B`) & lowest prose BPB `7.4936`** (`p_holm=0.007318` vs SWA, `9.253e-5` vs SWA+KV); SWA `100%` `@16` / chance beyond (`24.1–24.8%`); `pure_gdn` chance (`24.9–28.3%`); prose BPB `7.49–9.51` near/above uniform -> **`VPS-AUDIT-CLAUDE-W42` (`13a4c730`) + `R-W43-CODEX` (`a47bd628`) LAUNCHED!**
+3. **`R-W40-FIX2` (`f89cd233`) -> `04e6744afc66e619cd5e4d08814ad4715c5a3509`:** Closed all `0/1/4/3` findings incl. `prereg:70` (`34 passed` WSL1, lines `1..158` `3be0c902...` intact) -> **`VPS-REAUDIT-CODEX-W40` (`38d820d4`) LAUNCHED!**
+4. **`R-W35-FIX4` (`2f877c66`) -> `ab23795e...` -> `VPS-REAUDIT4-CODEX-W35` (`5a77627e`) -> `NEEDS REMEDIATION` (`0/0/1/2`, Codex `7.5/10`; `520 passed in 104.96s` VPS):** `L1` (Note 4) closed & `6/6` digests verified; remaining `M1` (`_is_count_rate` float32 route relaxes `n=64` past `1e-9` accepting `0.5000000596046448`), `L2` (surrogate `--lock` diagnostic) -> **Wake #98 P0 `R-W35-FIX5`!**
+5. **`VPS-AUDIT-CODEX-W37B` (`73ccb044`) -> `PASS WITH FINDINGS` (`0/0/3/4`, Codex `7.5/10`; `1,731 passed in 691.66 s` VPS incl. `#131` & `test_optimizer_traces_once`):** `M1` complete-recipe/dev copy `384/384` disclosure, `M2` journal `null`/impossible-record validation (`exit 2`), `M3` `0o700`/`geteuid`/`0o022` artifact-root check, `L4–L7` -> **`R-W37B-FIX-CLAUDE-M1M3` (`044fe250`) LAUNCHED!**
+6. **`VPS-AUDIT-CLAUDE-W41` (`294fea50`) -> `PASS WITH FINDINGS` (`0/0/2/3`, `8.0/10`; `1,501 passed in 627.76 s` VPS):** `0` code defects; `M1` headline tempering, `M2` `6.03–7.03` vs `4.24` unigram caveat, `L3–L5` (`1`-seed control, `_stream`/`verify_freeze`/t-test coverage, `_git`/`finally`/`tokens` typecheck) -> **`R-W41-FIX-CODEX-M1M2` (`3aa3463e`) LAUNCHED!**
 
 ---
 
-## 3. Active Multi-Machine Fleet (`6` Active TMT Workers: `2/6` VPS, `4/6` Host R, `0/3` Host L)
+## 3. Active Multi-Machine Fleet (`6` Active TMT Workers: `3/6` VPS, `3/6` Host R, `0/3` Host L)
 
-### VPS (`f0a6662e-c1c4-40e0-a011-9cfe95483785` — `2/6` Active TMT, `reachable`)
-1. `[VPS-AUDIT-CODEX-W37B-D52-D41-FUNCTION-DEF-AST: Cross-Family Read-Only Code, Method & Test Review of Wave 37b D#52 x D#41 Function-Def AST Recall (223f908a)](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:73ccb0449760677b323d8fe79e6f0e1a313ec9f06e806cc7419668076a5571aa)` (`codex/gpt-6.2-sol`, `high`, `ultrafast`, `full-access` -> expecting `1,731 passed`)
-2. `[VPS-AUDIT-CLAUDE-W41-D41-I48-WHY-SWA: Cross-Family Read-Only Code, Method & Test Audit of Wave 41 D#41 x I#48 SWA vs Alternatives (6d2e71d4)](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:294fea5067e9327ad3b64b0c294273eb18dca8e916bee1078508712d7b54d19b)` (`claudeAgent/claude-sonnet-5-5`, `effort: medium`, `full-access` -> expecting `1,501 passed`)
+### VPS (`f0a6662e-c1c4-40e0-a011-9cfe95483785` — `3/6` Active TMT, `reachable`)
+1. `[VPS-REAUDIT-CODEX-W40-I15-PPR-OOD-GATE: Second Cross-Family Read-Only Code, Method & Test Review of Wave 40 Remediation (04e6744a)](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:38d820d41757b6491e459df5e3911c27e26b69d7f360cc6a078764b975f23026)` (`codex/gpt-6.2-sol`, `high`, `ultrafast`, `full-access` -> expecting `1,496 passed` -> `#141`)
+2. `[VPS-AUDIT-CLAUDE-SHOWCASE-W39-45TOPICS: Cross-Family Read-Only Full-Suite & Parity Audit of 45-Topic Showcase Refresh (431ee975)](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:6b8041c678f7a81340ecb82f6216aa909ce1a5b365e5b53685e07226afe5bd9a)` (`claudeAgent/claude-sonnet-5-5`, `effort: medium`, `full-access` -> expecting `1,848 passed`)
+3. `[VPS-AUDIT-CLAUDE-W42-D41-I48-WHY-SWA-NONDEGEN: Cross-Family Read-Only Code, Method & Test Audit of Wave 42 D#41 x I#48 Non-Degenerate Why-SWA Recall (c55ac21f)](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:13a4c73083be5226fa69f63ab6a42ec7e34da394470fbcda31b926d318d89a3e)` (`claudeAgent/claude-sonnet-5-5`, `effort: medium`, `full-access` -> expecting `1,505 passed`)
 
-### Host R (`b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7` — `4/6` Active TMT, `reachable`)
-3. `[R-W40-FIX2-CLAUDE-PPR-H1M4: Relaunch Remediation Closing 1 High / 4 Medium / 3 Low Findings on feat/w40-i15-ppr-ood-gate-preservation (ae716e63) Without Held-Out Rerun](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:f89cd2330307b06034676bfdf09868755c9f94d77c6fdceb4a6917f46e5799d7)` (`claudeAgent/claude-sonnet-5-5`, `effort: medium`, `full-access`, closing `0/1/4/3`)
-4. `[R-W35-FIX4-CLAUDE-PERCELL12-FLOAT32: Close Final M1 Float32 per-cell=12 unrestricted_recall Quantization & L1/L2 Findings on feat/w35-d52-multiscale-teacher-overlap-fix (89824732) Without Held-Out Rerun](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:2f877c665005617ac7f8c1b1fcf5fd16580ae8599f50df9f99b50aac0068dee3)` (`claudeAgent/claude-sonnet-5-5`, `effort: medium`, `full-access`, closing `0/0/1/2`)
-5. `[R-SHOWCASE-REFRESH-W39-45TOPICS: Integrate Audited #135-#140 (W31/W32/W33/W36/W38b/W39) onto mehdi/research-showcase (a1f64693 -> 45 Topics) & Fix README.md:46](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:070e25de89373c744070d3b012ad511ad508946077339fe26c850cdac6d054fd)` (`codex/gpt-6.2-sol`, `high`, `ultrafast`, `full-access` -> `45` topics `#1–#140`)
-6. `[R-W42-CODEX-D41-I48-WHY-SWA-NONDEGEN-RECALL: Wave 42 D#41 x I#48 Why SWA vs GDN, Global Attn & Linear Attn in the Non-Degenerate Beyond-Window Recall Regime (Fresh 8-Seed 7429001..7429078)](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:c247e7dc206c07ffbf7607ad030caec57310a9749959a37acf0a917a5db15538)` (`codex/gpt-6.2-sol`, `high`, `ultrafast`, `full-access`, `0`-hit `7429001..7429078`)
+### Host R (`b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7` — `3/6` Active TMT, `reachable`)
+4. `[R-W37B-FIX-CLAUDE-M1M3: Close 3 Medium / 4 Low Audit Findings on feat/w37b-d52-d41-function-def-ast-recall (223f908a) Without Held-Out Rerun](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:044fe250bc11250d19713e623f87587aae5c59568e96bff2dd31f2a2ffa74ffc)` (`claudeAgent/claude-sonnet-5-5`, `effort: medium`, `full-access`, closing `0/0/3/4`)
+5. `[R-W41-FIX-CODEX-M1M2: Close 2 Medium / 3 Low Audit Findings on feat/w41-d41-i48-swa-vs-alternatives (6d2e71d4) Without Held-Out Rerun](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:3aa3463e3f19fe53557e4108f17fd4c0fbc49889ac05fa58ca288c1f146902aa)` (`codex/gpt-6.2-sol`, `high`, `ultrafast`, `full-access`, closing `0/0/2/3`)
+6. `[R-W43-CODEX-D41-I48-GDN-KV-VS-SWA-PROSE-REGIME: Wave 43 D#41 x I#48 Joint Non-Degenerate Beyond-Window Recall & Sub-Unigram Prose Modeling (GDN+KV vs SWA+KV vs Global vs Linear, Fresh 8-Seed 8437001..8437078)](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:a47bd62826a4cdbe04052c80de66e376234d8f30ae49f78d0ebb196a7a32cf04)` (`codex/gpt-6.2-sol`, `high`, `ultrafast`, `full-access`, `0`-hit `8437001..8437078`)
 
 ### Host L (`f15dd948-e46f-4ee0-9913-2ea337974780`) & MacBook Air (`96b0305f-4135-48fe-b9c5-766041200d08`)
-- **Host L:** `0/3` TMT active (`3.73 / 15.92 GB` Free RAM, `GATE: OK`, WSL2 parked).
+- **Host L:** `0/3` TMT active (`4.45 / 15.92 GB` Free RAM, `GATE: OK`, WSL2 parked).
 - **MacBook Air:** `0` launches (`reachable`, `lastError: null`).
 
 ---
 
-## 4. Wake #97 P0 Priorities
-1. Harvest **`VPS-AUDIT-CODEX-W37B`** (`73ccb044`) & **`VPS-AUDIT-CLAUDE-W41`** (`294fea50`) -> stage PR Drafts or launch remediations as warranted!
-2. Harvest **`R-W35-FIX4`** (`2f877c66`) & **`R-W40-FIX2`** (`f89cd233`), verify digests/prefixes -> launch **`VPS-REAUDIT4-CODEX-W35`** & **`VPS-REAUDIT-CODEX-W40`**!
-3. Harvest **`R-SHOWCASE-REFRESH-W39-45TOPICS`** (`070e25de`) -> launch cross-family **`VPS-AUDIT-CLAUDE-SHOWCASE-W39-45TOPICS`** (running full `1,800+` native Linux CPU pytest suite + `#135–#140` byte-exact audit!).
-4. Harvest **`R-W42-CODEX`** (`c247e7dc`) -> launch cross-family **`VPS-AUDIT-CLAUDE-W42`**!
-5. Check `PR#39` (`click` CLI) upstream status for `main` merge & click-CLI impact.
+## 4. Wake #98 P0 Priorities
+1. **Launch `R-W35-FIX5`** on `ab23795e25598da423c0dab329d50bcd6fd57989`: keep strict `1e-9` float64 route ONLY when `n` is a power of 2 (like `n=64`), restrict the float32 fallback strictly to `abs(val - f32(k/n)) <= 1 * f32_ulp` (or exact `float32` representation of `mx.mean` for non-dyadic `n`), close `L2` surrogate `--lock` diagnostic, append Note 5!
+2. Harvest **`VPS-REAUDIT-CODEX-W40`** (`38d820d4`), **`VPS-AUDIT-CLAUDE-SHOWCASE-W39`** (`6b8041c6`), & **`VPS-AUDIT-CLAUDE-W42`** (`13a4c730`) -> stage **PR Drafts `#141–#142`** or remediate!
+3. Harvest **`R-W37B-FIX`** (`044fe250`), **`R-W41-FIX`** (`3aa3463e`), & **`R-W43-CODEX`** (`a47bd628`) -> launch cross-family VPS audits/re-audits!
+4. Check `PR#39` (`click` CLI) upstream status for `main` merge & click-CLI impact.
