@@ -308,6 +308,23 @@ def test_cli_heldout_rejects_noncanonical_lock_override(tmp_path: Path, capsys, 
     assert not custom.exists() and not out.exists()
 
 
+def test_cli_heldout_cyclic_lock_symlink_exits_2(tmp_path: Path, capsys, monkeypatch):
+    cli = _load_cli()
+    a, b = tmp_path / 'a.lock', tmp_path / 'b.lock'
+    a.symlink_to(b)
+    b.symlink_to(a)
+
+    def _boom(**_kwargs):
+        raise AssertionError('run_benchmark must not run with a cyclic --lock')
+
+    monkeypatch.setattr(cli, 'run_benchmark', _boom)
+    out = tmp_path / 'held_out.json'
+    rc = cli.main(['held_out', str(out), '--lock', str(a)])
+    assert rc == 2
+    assert 'error' in capsys.readouterr().err
+    assert not out.exists()
+
+
 def test_cli_atomic_json_publish_leaves_no_partial_or_temp_file(tmp_path: Path):
     cli = _load_cli()
     out = tmp_path / 'nested' / 'held_out.json'

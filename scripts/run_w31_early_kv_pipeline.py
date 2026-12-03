@@ -45,7 +45,11 @@ def resolve_heldout_lock(lock_arg: Path | None) -> Path:
     candidate = Path(lock_arg).expanduser()
     if not candidate.is_absolute():
         candidate = Path.cwd() / candidate
-    if candidate.resolve() != CANONICAL_HELDOUT_LOCK:
+    try:
+        resolved = candidate.resolve()
+    except (RuntimeError, OSError) as exc:
+        raise validation.ValidationError(f'cannot resolve --lock {lock_arg}: {exc}') from exc
+    if resolved != CANONICAL_HELDOUT_LOCK:
         raise validation.ValidationError(
             f'held_out requires the canonical lock {CANONICAL_HELDOUT_LOCK}; '
             f'custom --lock {lock_arg} would bypass single-attempt exclusivity'
