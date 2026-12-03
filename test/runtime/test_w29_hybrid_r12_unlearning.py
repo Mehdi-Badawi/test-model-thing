@@ -410,3 +410,57 @@ def test_concurrent_resume_lock_rejects_overlap_and_cleans_up(tmp_path, monkeypa
     with pytest.raises(RuntimeError, match='boom'):
         runner.run_held_out_once(freeze, 1, resume_incomplete=True, lock_path=lock, output_dir=out)
     assert not (out / '.resume.lock').exists()
+
+
+def test_resume_blocked_while_fresh_run_active(tmp_path, monkeypatch):
+    out, lock = tmp_path / 'held', tmp_path / 'w29.lock'
+    freeze = 'e' * 40
+    monkeypatch.setattr(runner, 'verify_freeze', lambda *a, **k: None)
+    monkeypatch.setattr(runner, '_assemble', lambda *a, **k: None)
+    seen = {}
+
+    def overlapping_matrix(*args):
+        seen['held'] = (out / '.resume.lock').exists()
+        with pytest.raises(FileExistsError):
+            runner.run_held_out_once(freeze, 1, resume_incomplete=True, lock_path=lock, output_dir=out)
+        seen['still_held'] = (out / '.resume.lock').exists()
+
+    monkeypatch.setattr(runner, 'run_matrix', overlapping_matrix)
+    runner.run_held_out_once(freeze, 1, lock_path=lock, output_dir=out)
+    assert seen == {'held': True, 'still_held': True}
+    assert not (out / '.resume.lock').exists() and (out / 'complete.json').exists()
+
+
+def test_second_resume_cannot_enter_run_matrix_concurrently_or_after_completion(tmp_path, monkeypatch):
+    out, lock = tmp_path / 'held', tmp_path / 'w29.lock'
+    out.mkdir()
+    freeze = 'f' * 40
+    runner.acquire_held_out_lock(lock, freeze, workers=1)
+    monkeypatch.setattr(runner, 'verify_freeze', lambda *a, **k: None)
+    monkeypatch.setattr(runner, '_assemble', lambda *a, **k: None)
+    entered = []
+
+    def matrix(*args):
+        entered.append(1)
+        with pytest.raises(FileExistsError):  # concurrent resume rejected before validation/run_matrix
+            runner.run_held_out_once(freeze, 1, resume_incomplete=True, lock_path=lock, output_dir=out)
+
+    monkeypatch.setattr(runner, 'run_matrix', matrix)
+    runner.run_held_out_once(freeze, 1, resume_incomplete=True, lock_path=lock, output_dir=out)
+    assert entered == [1]
+    with pytest.raises(RuntimeError, match='already completed'):  # post-completion resume rejected, lock released
+        runner.run_held_out_once(freeze, 1, resume_incomplete=True, lock_path=lock, output_dir=out)
+    assert entered == [1] and not (out / '.resume.lock').exists()
+    with pytest.raises(FileNotFoundError, match='output directory'):
+        runner.run_held_out_once(freeze, 1, resume_incomplete=True, lock_path=lock, output_dir=tmp_path / 'missing')
+    assert not (tmp_path / 'missing').exists()
+
+
+def test_failed_fsync_cleans_up_resume_lock(tmp_path, monkeypatch):
+    def bad_fsync(fd):
+        raise OSError('fsync failed')
+
+    monkeypatch.setattr(runner.os, 'fsync', bad_fsync)
+    with pytest.raises(OSError, match='fsync failed'):
+        runner.acquire_resume_lock(tmp_path)
+    assert not (tmp_path / '.resume.lock').exists()

@@ -202,12 +202,18 @@ def run_dev(output_dir: Path, workers: int) -> None:
 
 
 def acquire_resume_lock(output_dir: Path) -> Path:
-    """Exclusive atomic lock so two concurrent --resume invocations cannot share one output_dir."""
+    """Exclusive atomic active-execution lock (`.resume.lock`) held by BOTH fresh and resumed held-out runs,
+    so no two executions (fresh/resume, resume/resume) can ever share one output_dir. Never leaves a stale
+    lock behind if the write or fsync fails."""
     path = output_dir / '.resume.lock'
     fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     try:
-        os.write(fd, json.dumps({'pid': os.getpid(), 'started_utc': datetime.now(timezone.utc).isoformat()}).encode('utf-8'))
-        os.fsync(fd)
+        try:
+            os.write(fd, json.dumps({'pid': os.getpid(), 'started_utc': datetime.now(timezone.utc).isoformat()}).encode('utf-8'))
+            os.fsync(fd)
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
     finally:
         os.close(fd)
     return path
@@ -219,14 +225,21 @@ def run_held_out_once(freeze: str, workers: int, *, resume_incomplete: bool = Fa
     progress = output_dir / '.progress'
     resume_lock = None
     if resume_incomplete:
-        verify_resume_lock(lock_path, output_dir, freeze)
-        resume_lock = acquire_resume_lock(output_dir)  # raises FileExistsError if another resume is active
+        if not output_dir.is_dir():
+            raise FileNotFoundError(f'cannot resume: output directory does not exist: {output_dir}')
     else:
         acquire_held_out_lock(lock_path, freeze, workers)  # atomic: a second held-out run is impossible
-        output_dir.mkdir(parents=True, exist_ok=False)
-        write_json(output_dir / 'started.json', {'freeze_commit': freeze, 'seeds': list(HELD_OUT_SEEDS), 'workers': workers})
     cases = held_out_cases()
     try:
+        if not resume_incomplete:
+            output_dir.mkdir(parents=True, exist_ok=False)
+        # Active-execution lock first (raises FileExistsError if any other run is active); a resume only
+        # validates AFTER holding it, so a concurrent or already-completed resume cannot reach run_matrix.
+        resume_lock = acquire_resume_lock(output_dir)
+        if resume_incomplete:
+            verify_resume_lock(lock_path, output_dir, freeze)
+        else:
+            write_json(output_dir / 'started.json', {'freeze_commit': freeze, 'seeds': list(HELD_OUT_SEEDS), 'workers': workers})
         try:
             run_matrix('held-out', HELD_OUT_SEEDS, cases, progress, workers)
             for seed in HELD_OUT_SEEDS:
