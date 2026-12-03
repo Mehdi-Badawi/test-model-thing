@@ -933,3 +933,94 @@ def test_unpaired_surrogate_paths_raise_a_clean_validation_error(tmp_path, monke
     with pytest.raises(bench.W35ValidationError, match='encodable'):
         bench.resolve_pinned_lock(text)
     assert not bench.lock_is_canonical(text)
+
+
+# --- Post-audit remediation (Note 3) ---------------------------------------------------------
+
+
+def _perturb_unrestricted(rows, arm, delta):
+    for row in rows:
+        for regime in row['cells'].values():
+            for load in regime.values():
+                for cell in load.values():
+                    for span in cell.values():
+                        span[arm]['reader']['unrestricted_recall'] -= delta
+
+
+def test_unrestricted_recall_within_tolerance_cannot_move_any_contrast_or_disclosure(tmp_path):
+    clean = json.loads(json.dumps(_journal_rows(bench.HELDOUT_SEEDS)))
+    rows = json.loads(json.dumps(clean))
+    _perturb_unrestricted(rows, bench.MULTI, 1e-12)  # 1.0 - 1e-12 still passes the 1e-9 k/n check
+    baseline = bench.rebuild_from_journal(_write_rows(tmp_path, clean, 'clean.rows.jsonl'))
+    perturbed = bench.rebuild_from_journal(_write_rows(tmp_path, rows, 'perturbed.rows.jsonl'))
+    assert perturbed['contrasts'] == baseline['contrasts']
+    assert perturbed['decisions'] == baseline['decisions']
+    assert perturbed['disclosure'] == baseline['disclosure']
+    assert perturbed['contrasts']['unrestricted_recall']
+    for item in perturbed['contrasts']['unrestricted_recall']:
+        assert item['mean_diff'] == 0.0
+        assert item['p_raw'] == 1.0 and item['p_holm'] == 1.0
+    for regime in bench.REGIMES:
+        for cell in bench.PRIMARY_CELLS:
+            assert bench.seed_metric(rows[0], regime, 0.0, cell, bench.MULTI, 'unrestricted_recall') == 1.0
+
+
+@pytest.mark.parametrize('value', [0.5 + 1e-3, 1.0 - 1e-6, 0.5 / 3])
+def test_unrestricted_recall_that_is_not_k_over_n_is_rejected(tmp_path, value):
+    rows = json.loads(json.dumps(_journal_rows(bench.HELDOUT_SEEDS)))
+    _leaf(rows, 'reader')['unrestricted_recall'] = value
+    with pytest.raises(bench.W35ValidationError, match='unrestricted_recall is not k/n'):
+        bench.rebuild_from_journal(_write_rows(tmp_path, rows))
+
+
+SURROGATES = ['\ud800', '\udc80', '\udcff', '\udfff']
+
+
+@pytest.mark.parametrize('char', SURROGATES)
+def test_every_utf16_surrogate_is_rejected_for_output_and_lock_paths(tmp_path, monkeypatch, char):
+    text = f'/tmp/ok/{char}x.json'
+    with pytest.raises(bench.W35ValidationError, match='encodable'):
+        bench.preflight_new_path(text)
+    with pytest.raises(bench.W35ValidationError, match='encodable'):
+        bench.preflight_new_path(Path(text))
+    monkeypatch.setattr(bench, 'CANONICAL_LOCK', text)
+    with pytest.raises(bench.W35ValidationError, match='encodable'):
+        bench.resolve_pinned_lock(text)
+    assert not bench.lock_is_canonical(text)
+
+
+@pytest.mark.parametrize('char', SURROGATES)
+def test_cli_exits_two_for_surrogate_output_and_lock_paths(tmp_path, capsys, char):
+    journal = _write_rows(tmp_path, _journal_rows(bench.HELDOUT_SEEDS))
+    with pytest.raises(SystemExit) as rejected:
+        _main()(['--publish-from-journal', str(journal), '--out', f'{tmp_path}/{char}.json'])
+    assert rejected.value.code == 2
+    with pytest.raises(SystemExit) as rejected:
+        _main()(['--mode', 'held_out', '--freeze', 'x', '--lock', f'/tmp/{char}.lock'])
+    assert rejected.value.code == 2
+    capsys.readouterr()
+
+
+@pytest.mark.parametrize('leafless', ['/', '.'])
+def test_leafless_destinations_are_rejected_before_any_sibling_is_built(tmp_path, capsys, leafless):
+    with pytest.raises(bench.W35ValidationError, match='must name a file'):
+        bench.preflight_new_path(leafless)
+    with pytest.raises(bench.W35ValidationError, match='must name a file'):
+        bench.write_json_excl(leafless, {})
+    with pytest.raises(bench.W35ValidationError, match='must name a file'):
+        bench.publish_payload(leafless, {})
+    journal = _write_rows(tmp_path, _journal_rows(bench.HELDOUT_SEEDS))
+    with pytest.raises(SystemExit) as rejected:
+        _main()(['--publish-from-journal', str(journal), '--out', leafless])
+    assert rejected.value.code == 2
+    capsys.readouterr()
+
+
+def test_write_json_excl_never_unlinks_an_occupied_staging_name(tmp_path, monkeypatch):
+    monkeypatch.setattr(bench.secrets, 'token_hex', lambda size: '0' * 16)
+    occupied = tmp_path / '.w35-0000000000000000.tmp'
+    occupied.write_text('someone else', encoding='utf-8')
+    with pytest.raises(FileExistsError):
+        bench.write_json_excl(tmp_path / 'out.json', {})
+    assert occupied.read_text(encoding='utf-8') == 'someone else'
+    assert not (tmp_path / 'out.json').exists()

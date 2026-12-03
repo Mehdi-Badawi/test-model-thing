@@ -783,3 +783,41 @@ Targeted W35 tests: 66 passed (62 before this note, plus 4 new), run as `test/ru
 | this report, lines 1–750 (byte-identical prefix of `cdd4066a`) | `88b7a9ccbb214ae744dd8cec91af257c25295403c6b9015a5f3a2c20794203dc` |
 
 The digest of this report after this note cannot sit inside it; the remediation commit message records it.
+
+## Post-Audit Remediation Note 3
+
+This note was appended after the `VPS-REAUDIT2-CODEX-W35-D52-MULTISCALE-TEACHER-FIX` re-audit of `5a2d8f27` (0 High, 0 Critical, 1 Medium, 2 Low). Lines 1–785 above are byte-identical to `5a2d8f27` (LF SHA-256 of that prefix: `fa08cf437037e0072dec0e7757e126708ed1d9d5b2cfff7f1b3b07ed96c20d53`; all 497 original table lines and the 60003-byte original prefix are intact). The preregistration, the Wave 34 and earlier files, the model code, the runner script and the held-out benchmark are untouched, and the benchmark was not rerun. The immutable journal was opened read-only.
+
+### M1. `unrestricted_recall` is derived from the integer episode count
+
+`w33.score_arm` computes `unrestricted_recall` over `n = reader['n']` episodes, so a genuine value is `k / n` for an integer `0 <= k <= n`. Inspection of the real Host R journal `/var/tmp/tmt-w35-d52-multiscale-fix/held_out.rows.jsonl` (SHA-256 `30cc4b96c7ce1bd42959151712a7c83ba86cdf7e3495c713575544001cb902ce`, verified first) found 2592 reader leaves, every one with `n = 64`, and `max |unrestricted_recall - round(unrestricted_recall * n) / n| = 0` (every value is exactly `k / 64`, a binary fraction). The existing `RATE_TOLERANCE = 1e-9` therefore accepts every real row and is the tightest tolerance in use.
+
+- `_check_scores` now raises `W35ValidationError` ("unrestricted_recall is not k/n for an integer k") when `n > 0` and `unrestricted_recall` differs from `round(unrestricted_recall * n) / n` by more than `1e-9`.
+- `seed_metric` derives `unrestricted_recall` from the validated count, `_count_rate(round(unrestricted_recall * n), n)`, through `_quantized_rate`. Both the registered Holm family and `disclosure` (which reads it only through `seed_metric`) are therefore immune to sub-tolerance float perturbation. No cached float rate now reaches any per-seed metric, contrast, p-value, Holm decision or disclosure row.
+
+Scratch reconciliation (outputs written to a scratch directory under `/tmp`; the journal and the published `held_out.json` were not written): `rebuild_from_journal` was run on the real journal under `5a2d8f27` and under this change. Both payloads are byte-identical as sorted compact JSON (`json.dumps(payload, sort_keys=True)`, SHA-256 `b598414207bba1b623f99d39ca37aee502b6c69932666f99c32dc6b870c28da2` for both, equal to Note 2's value). That gives 0 changes in the 72 conditional contrasts and 0 changes in all 300 contrasts, so every `mean_diff`, interval, `p_raw`, `p_holm` and decision is unchanged. `--publish-from-journal` output differs from the originally published `held_out.json` only in the three run-metadata fields a journal cannot carry (`niceness`, `freeze`, `wall_sec`); the journal-derived content is identical.
+
+New regressions: `test_unrestricted_recall_within_tolerance_cannot_move_any_contrast_or_disclosure` (an eight-seed journal with one arm's `unrestricted_recall` at `1.0 - 1e-12`: contrasts, decisions and disclosure equal the unperturbed payload, every `unrestricted_recall` contrast has `mean_diff == 0.0`, `p_raw == 1.0`, `p_holm == 1.0`) and `test_unrestricted_recall_that_is_not_k_over_n_is_rejected` (3 cases: `0.5 + 1e-3`, `1.0 - 1e-6`, `0.5 / 3`, each raising `W35ValidationError` for `n = 64`).
+
+### L1. All UTF-16 surrogates are rejected
+
+`os.fsencode` uses `surrogateescape`, which silently maps `U+DC80`–`U+DCFF` to raw bytes. A new `_require_encodable` helper first encodes the path with `encode('utf-8', errors='strict')` (rejecting every surrogate in `U+D800`–`U+DFFF`) and then calls `os.fsencode`. `_check_path_budget` (so `preflight_new_path` and `publish_payload`) and `resolve_pinned_lock` both call it and raise `W35ValidationError`; `lock_is_canonical` returns `False`, and the CLI exits `2`. Tests cover `\ud800`, `\udc80`, `\udcff` and `\udfff` on output preflight (str and `Path`), on `resolve_pinned_lock`, and on the CLI for both `--out` and `--lock` (exit `2`).
+
+### L2. Leafless destinations and the `O_EXCL` staging file
+
+`_check_path_budget` and `write_json_excl` raise `W35ValidationError` ("must name a file") when `Path(path).name` is empty (`/` and `.`) before `path.with_name(...)` is called, so the CLI exits `2` instead of leaking a `ValueError`. `write_json_excl` already opened its staging file with `os.open(staging, O_CREAT | O_EXCL | O_WRONLY, 0o644)` before entering the cleanup `try/finally`; that ordering is kept and is now pinned by `test_write_json_excl_never_unlinks_an_occupied_staging_name` (a pre-existing staging name raises `FileExistsError` and its content survives). `test_leafless_destinations_are_rejected_before_any_sibling_is_built` covers `/` and `.` on `preflight_new_path`, `write_json_excl`, `publish_payload` and the CLI (exit `2`).
+
+### Verification and digests
+
+Targeted W35 tests: 81 passed (66 before this note, plus 15 new), run as `test/runtime/test_w35_multiscale_layout.py` on Host R WSL1 (`Ubuntu`, gated venv Python, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH="$PWD/src"`, `nice -n 10`). Host R was kept light, so the full 502+ test suite was not rerun here; full-suite verification is deferred to the Linux VPS in the next re-audit. LF-normalized SHA-256 (`tr -d '\r' < FILE | sha256sum`):
+
+| File | SHA-256 |
+| --- | --- |
+| `src/tmt/model/w35_multiscale_kv.py` (unchanged) | `66a50f0b7c01155374b473f66a849b43e9c41fbe752790f196692f9e00217d81` |
+| `src/tmt/runtime/w35_multiscale_layout.py` | `16cff89ff113b2ea703401f5a402b5e7d378bd40f538c1049ca455c6a0c4fef3` |
+| `scripts/run_w35_d52_multiscale_fix.py` (unchanged) | `10bebc6431c704fdbc3e01a81154484f08c5f8f1a533f869dd2982665d9b9726` |
+| `test/runtime/test_w35_multiscale_layout.py` | `00acc0d40c5297f3cda74d63fdcab25751a1ba0288b1c73bb6e75c2c00a36e16` |
+| `docs/w35-d52-multiscale-teacher-overlap-fix-prereg.md` (unchanged) | `ab5037e38b6706afd436c9de1a6afcb64a72f144ff7853178b6d6a657a5299d9` |
+| this report, lines 1–785 (byte-identical prefix of `5a2d8f27`) | `fa08cf437037e0072dec0e7757e126708ed1d9d5b2cfff7f1b3b07ed96c20d53` |
+
+The digest of this report after this note cannot sit inside it; the remediation commit message records it.

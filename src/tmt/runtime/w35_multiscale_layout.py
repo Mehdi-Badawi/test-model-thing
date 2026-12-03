@@ -131,9 +131,21 @@ NAME_MAX_BYTES = 255
 STAGING_NAME = '.w35-0000000000000000.tmp'
 
 
+def _require_encodable(path, label):
+    """Reject every UTF-16 surrogate, including U+DC80..U+DCFF that surrogateescape would map to bytes."""
+    try:
+        str(path).encode('utf-8', errors='strict')
+        os.fsencode(path)
+    except UnicodeError as exc:
+        raise W35ValidationError(f'{label} is not encodable as a filesystem path') from exc
+
+
 def _check_path_budget(path, label, probe=True):
     """Reject a destination whose fixed-width staging sibling could not be created."""
     path = Path(path)
+    _require_encodable(path, label)
+    if not path.name:
+        raise W35ValidationError(f'{label} must name a file, not a root or current directory')
     sibling = path.with_name(STAGING_NAME)
     for candidate in (path, sibling):
         if len(os.fsencode(candidate)) > PATH_MAX_BYTES:
@@ -182,9 +194,9 @@ def resolve_pinned_lock(text):
         raise W35ValidationError('held-out mode requires the canonical lock path')
     try:
         raw = Path(text)
-        os.fsencode(raw)
     except UnicodeError as exc:
         raise W35ValidationError('lock path is not encodable as a filesystem path') from exc
+    _require_encodable(raw, 'lock path')
     if any(part == '..' for part in raw.parts):
         raise W35ValidationError('lock path contains a parent segment')
     if text != CANONICAL_LOCK:
@@ -635,6 +647,11 @@ def _count_rate(numerator, denominator):
     return numerator / denominator if denominator else None
 
 
+def _quantized_rate(reader):
+    n = reader['n']
+    return reader['unrestricted_recall'] if n == 0 else _count_rate(round(reader['unrestricted_recall'] * n), n)
+
+
 def seed_metric(row, regime, ratio, cell, arm, metric):
     if metric == 'code_write_rate':
         banks = [span[arm]['bank'] for cell_name in w31.CELLS for span in _spans(row, regime, ratio, cell_name)]
@@ -660,6 +677,10 @@ def seed_metric(row, regime, ratio, cell, arm, metric):
         # Hit-weighted pooling over the seed's spans. This is the pre-remediation statistic, kept for audit.
         hits = sum(span[arm]['bank']['hits'] for span in spans)
         return sum(span[arm]['reader']['hit_correct'] for span in spans) / hits if hits else None
+    if metric == 'unrestricted_recall':
+        # Derived from the integer episode count k = round(rate * n) that _check_scores validated, so a
+        # sub-tolerance float perturbation of the cached rate cannot move any contrast or disclosure.
+        return statistics.mean(_quantized_rate(span[arm]['reader']) for span in spans)
     return statistics.mean(span[arm]['reader'][metric] for span in spans)
 
 
@@ -977,6 +998,8 @@ def _check_scores(bank, reader, location):
         raise W35ValidationError(f'acc_given_miss disagrees with miss_correct/misses at {location}')
     if not _is_number(reader['unrestricted_recall']) or not 0.0 <= reader['unrestricted_recall'] <= 1.0:
         raise W35ValidationError(f'unrestricted_recall is not a rate at {location}')
+    if n and abs(reader['unrestricted_recall'] - round(reader['unrestricted_recall'] * n) / n) > RATE_TOLERANCE:
+        raise W35ValidationError(f'unrestricted_recall is not k/n for an integer k at {location}')
     for key in OPTIONAL_BANK_KEYS & bank.keys():
         if not _is_number(bank[key]) or not 0.0 <= bank[key] <= 1.0:
             raise W35ValidationError(f'{key} is not a rate at {location}')
@@ -1085,6 +1108,8 @@ def write_json_excl(path, payload):
     _reject_nonfinite(payload)
     text = json.dumps(payload, indent=2, allow_nan=False) + '\n'
     path = Path(path)
+    if not path.name:
+        raise W35ValidationError('output must name a file, not a root or current directory')
     staging = path.with_name(f'.w35-{secrets.token_hex(8)}.tmp')
     fd = os.open(staging, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
     try:
