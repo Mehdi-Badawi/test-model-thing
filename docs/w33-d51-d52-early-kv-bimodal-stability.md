@@ -290,3 +290,28 @@ LF-normalized SHA-256 (`tr -d '\r' < <path> | sha256sum`):
 | `test/runtime/test_w33_early_kv_bimodal_stability.py` | `c38b6fa1ba6ae6f4b2660e83c00a2eefdd2710f12fefa57d2f3d25d71405fda3` |
 
 Verification (Host R WSL1): new tests `8` added in the bimodal file (both W33 test files `111 passed`); full suite `865 passed` (`0` failed, `0` skipped), `573.37 s`. Prereg diff versus `5106d76` = `0` bytes.
+
+## Post-Audit Remediation Note 4 (`VPS-REAUDIT3-CODEX-W33-D51-D52-BIMODAL-STABILITY`, `mcp:4a6fc291-9cc0-461a-9062-532d670a1ac8`)
+
+Closes the `1 High / 1 Medium / 1 Low` findings of the third re-audit of `27e9c42c`. The held-out benchmark was NOT rerun, no held-out seed was touched, the prereg and all Wave 31 / Wave 32 files are byte-identical to the freeze `5106d762`, and the `120` original table lines and Notes `1-3` above are unchanged.
+
+| Finding | Fix |
+| --- | --- |
+| High `H1`: after the first `ENOENT` the `lstat` walk stopped, so a non-`ENOENT` error (`ENAMETOOLONG`, `ENOTDIR`, `ELOOP`, ...) on a descendant under a missing parent slipped past the pre-lock check; a valid 255-byte basename also failed with `ENAMETOOLONG` after the lock because the temp name embedded `out_path.name` | `reject_out_path_overlapping_lock` and `resolve_pinned_lock` now `continue` past `ENOENT` and `lstat` EVERY remaining prefix through the leaf, so any other `OSError` is rejected pre-lock (`ValidationError` / CLI exit `2`, zero lock / dir / temp created). A lexical `NAME_MAX` (255-byte) component check covers the overlong case the kernel cannot report under a missing parent. `write_json_excl` now uses a short fixed-length sibling temp name (`.w33tmp.<pid>.<time_ns>.<token_hex(4)>.tmp`) independent of the output basename |
+| Medium `M1`: `run_benchmark` re-converted the caller's `out_path` after the guard, so a stateful `Path` subclass could redirect output after lock acquisition; `type(x) in (tuple, list)` used `==`, so a metaclass `__eq__` bypassed it | `_guard_heldout_call` accepts only exact `str` / plain `Path` (concrete `type(Path())`), copies it ONCE into a fresh plain `Path`, validates that, and returns it as a 4th element; `run_benchmark` passes that exact validated `Path` to `write_json_excl` and never re-converts the argument. All container checks are now identity checks (`type(x) is tuple or type(x) is list`) |
+| Low `L1`: no direct `ELOOP` test on `out_path` | Added a test that monkeypatches `os.lstat` to raise `ELOOP` on `out_path`; the symlink-cycle test is kept |
+
+Tests (additive, `test/runtime/test_w33_early_kv_bimodal_stability.py`, `8` new): overlong leaf / middle component under a missing parent (API and CLI exit `2`, zero lock), injected `ENAMETOOLONG` on a descendant under a missing parent for both `out_path` and the lock, 255-byte basename published cleanly by `write_json_excl` with no stray temp, stateful `Path` subclass rejected before the lock, the guard returns a fresh plain `Path` that `run_benchmark` hands to the writer, custom-`__eq__` metaclass containers (`seeds`, `cell_pairs`, nested pairs) rejected, and injected `ELOOP` directly on `out_path`. Existing guard-unpacking call sites were updated for the 4-tuple return; no assertion was weakened.
+
+LF-normalized SHA-256 (`tr -d '\r' < <path> | sha256sum`):
+
+| Item | SHA-256 |
+| --- | --- |
+| Parent report at `27e9c42c` (`git show 27e9c42c:docs/w33-d51-d52-early-kv-bimodal-stability.md`) | `7944332a2b4c8ecd5442e13aa8f8d6ce51ab2f3ca255a6767ec2488117718570` |
+| Report prefix before this note (first `292` lines, `head -n 292 docs/w33-d51-d52-early-kv-bimodal-stability.md`; identical to the parent) | `7944332a2b4c8ecd5442e13aa8f8d6ce51ab2f3ca255a6767ec2488117718570` |
+| `src/tmt/runtime/w33_early_kv_stability.py` | `b917a942b3f28fc4a8b809a5574db826669cbb2b81487bf22de7cf527c442747` |
+| `scripts/run_w33_early_kv_stability.py` (unchanged) | `a848136ce5746d4aa58fd15dfe29175f2ca506a90bc2009ae137e96971e7ec21` |
+| `test/runtime/test_w33_early_kv_stability.py` (unchanged) | `7c220379dd0c1a578ad3a74fa0b53fa2ce4baf5d456e9ca4d191a7fa58fdce24` |
+| `test/runtime/test_w33_early_kv_bimodal_stability.py` | `053a15b9587c917a1b2f1564d85844b752ab1fcd671e1fed01a9a7909a616497` |
+
+Verification (Host R WSL1, `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/src"`, gated venv Python): both W33 test files `119 passed`; full suite `872 passed, 1 failed` (`547.07 s`). The single failure, `test/model/test_model.py::test_optimizer_traces_once` (`assert 20 <= 2`), is unrelated to Wave 33: it fails identically on an untouched `git archive` of the parent `27e9c42c` and when run alone, and no W33 file touches it. Prereg diff versus `5106d76` = `0` bytes (also `0` bytes on all Wave 31 / Wave 32 files); `120/120` original table lines from `a8fd132f` match; the first `292` lines match parent `27e9c42c`.

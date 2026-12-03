@@ -189,7 +189,7 @@ def test_guard_returns_immutable_tuple_snapshots(tmp_path: Path, monkeypatch):
     canon = _canonical_in(tmp_path, monkeypatch)
     seeds_in = list(w33.HELDOUT_SEEDS)
     pairs_in = [list(p) for p in w33.FOCUSED_CELL_PAIRS]
-    lock, seeds_out, pairs_out = w33._guard_heldout_call(
+    lock, seeds_out, pairs_out, _out = w33._guard_heldout_call(
         w33.W33Hyperparams(), seeds_in, pairs_in, 1, canon, tmp_path / 'o.json'
     )
     assert lock == canon
@@ -203,7 +203,7 @@ def test_guard_returns_immutable_tuple_snapshots(tmp_path: Path, monkeypatch):
     assert seeds_out == w33.HELDOUT_SEEDS and pairs_out == w33.FOCUSED_CELL_PAIRS
 
     # `seeds=None` is materialized to the frozen tuple.
-    _, s_none, _ = w33._guard_heldout_call(None, None, w33.FOCUSED_CELL_PAIRS, 1, canon, None)
+    _, s_none, _, _ = w33._guard_heldout_call(None, None, w33.FOCUSED_CELL_PAIRS, 1, canon, None)
     assert s_none is w33.HELDOUT_SEEDS
 
 
@@ -456,6 +456,176 @@ def test_nested_cell_pairs_element_types_validated_on_snapshots(tmp_path: Path, 
         with pytest.raises(validation.ValidationError):
             w33._guard_heldout_call(w33.W33Hyperparams(), None, pairs, 1, canon, None)
     # Nested lists are accepted only as exact lists/tuples of two exact strs, and are copied FIRST:
-    lock, _, pairs_out = w33._guard_heldout_call(w33.W33Hyperparams(), None, good, 1, canon, None)
+    lock, _, pairs_out, _ = w33._guard_heldout_call(w33.W33Hyperparams(), None, good, 1, canon, None)
     good[0][0] = 'mutated'
     assert pairs_out == w33.FOCUSED_CELL_PAIRS and all(type(p) is tuple for p in pairs_out)
+
+
+# ---------------------------------------------------------------------------
+# Re-audit 3: full-prefix lstat walk (H1), single path conversion + identity container checks (M1), direct ELOOP (L1)
+# ---------------------------------------------------------------------------
+
+
+def test_out_overlong_leaf_under_missing_parent_rejected_api_and_cli(tmp_path: Path, monkeypatch, capsys):
+    canon = _canonical_in(tmp_path, monkeypatch)
+    out = tmp_path / 'missing_parent' / ('x' * 256 + '.json')  # ENAMETOOLONG leaf under a non-existent parent
+    out_long_mid = tmp_path / ('y' * 256) / 'missing' / 'out.json'  # overlong component in the middle
+    _forbid_lock(monkeypatch)
+    before = _tree(tmp_path)
+    for bad in (out, out_long_mid):
+        with pytest.raises(validation.ValidationError):
+            w33.reject_out_path_overlapping_lock(bad, canon)
+        with pytest.raises(validation.ValidationError):
+            w33.run_benchmark(**_kwargs(canon, out_path = bad))
+        mod = _load_script()
+        _wire_cli(mod, monkeypatch)
+        assert mod.main(['held_out', str(bad), '--lock', str(canon)]) == 2
+        assert 'Traceback' not in capsys.readouterr().err
+    assert _tree(tmp_path) == before and not canon.exists()
+
+
+def test_out_descendant_non_enoent_error_under_missing_parent_rejected(tmp_path: Path, monkeypatch):
+    canon = _canonical_in(tmp_path, monkeypatch)
+    out = tmp_path / 'missing_parent' / 'child.json'
+    real_lstat = os.lstat
+
+    def _toolong(path, *a, **k):
+        if str(path) == str(out):
+            raise OSError(errno.ENAMETOOLONG, 'File name too long')
+        return real_lstat(path, *a, **k)
+
+    monkeypatch.setattr(os, 'lstat', _toolong)
+    _forbid_lock(monkeypatch)
+    with pytest.raises(validation.ValidationError):
+        w33.reject_out_path_overlapping_lock(out, canon)
+    with pytest.raises(validation.ValidationError):
+        w33.run_benchmark(**_kwargs(canon, out_path = out))
+    assert not canon.exists()
+
+
+def test_lock_descendant_non_enoent_error_under_missing_parent_rejected(tmp_path: Path, monkeypatch):
+    canon_dir = tmp_path / 'missing_canon_dir'  # never created: every ancestor lstat below it is ENOENT
+    canon = canon_dir / f'held_out_{w33.HELDOUT_COHORT_SHA}.lock'
+    monkeypatch.setattr(w33, 'DEFAULT_HELDOUT_LOCK', canon)
+    real_lstat = os.lstat
+
+    def _toolong(path, *a, **k):
+        if str(path) == str(canon):
+            raise OSError(errno.ENAMETOOLONG, 'File name too long')
+        return real_lstat(path, *a, **k)
+
+    monkeypatch.setattr(os, 'lstat', _toolong)
+    with pytest.raises(validation.ValidationError):
+        w33.resolve_pinned_lock(canon)
+    assert not canon_dir.exists()
+
+
+def test_write_json_excl_publishes_255_byte_basename(tmp_path: Path):
+    name = 'a' * 250 + '.json'
+    assert len(name.encode()) == 255
+    out = tmp_path / 'sub' / name
+    assert w33.write_json_excl(out, {'k': 1}) == out
+    assert out.read_text(encoding = 'utf-8') == '{\n  "k": 1\n}\n'
+    assert [p.name for p in out.parent.iterdir()] == [name]  # temp sibling removed, nothing stray
+    with pytest.raises(validation.ValidationError):
+        w33.write_json_excl(out, {'k': 2})
+    assert [p.name for p in out.parent.iterdir()] == [name]
+
+
+class _StatefulPath(type(Path())):
+    """`Path` subclass whose `__fspath__` / `__str__` change on every call."""
+
+    _n = 0
+
+    def __fspath__(self):
+        type(self)._n += 1
+        return f'{super().__fspath__()}.{type(self)._n}'
+
+    def __str__(self):
+        return self.__fspath__()
+
+
+def test_stateful_path_subclass_rejected_before_lock(tmp_path: Path, monkeypatch):
+    canon = _canonical_in(tmp_path, monkeypatch)
+    out = _StatefulPath(tmp_path / 'held_out.json')
+    _forbid_lock(monkeypatch)
+    before = _tree(tmp_path)
+    with pytest.raises(validation.ValidationError):
+        w33._guard_heldout_call(w33.W33Hyperparams(), None, w33.FOCUSED_CELL_PAIRS, 1, canon, out)
+    with pytest.raises(validation.ValidationError):
+        w33.run_benchmark(**_kwargs(canon, out_path = out))
+    assert _tree(tmp_path) == before and not canon.exists()
+
+
+def test_guard_returns_fresh_plain_validated_out_path_and_run_benchmark_writes_it(tmp_path: Path, monkeypatch):
+    canon = _canonical_in(tmp_path, monkeypatch)
+    for out_in in (tmp_path / 'o.json', str(tmp_path / 'o.json')):
+        _, _, _, out_checked = w33._guard_heldout_call(
+            w33.W33Hyperparams(), None, w33.FOCUSED_CELL_PAIRS, 1, canon, out_in
+        )
+        assert type(out_checked) is type(Path()) and out_checked == tmp_path / 'o.json'
+    for bad in (b'x.json', 3):
+        with pytest.raises(validation.ValidationError):
+            w33._guard_heldout_call(w33.W33Hyperparams(), None, w33.FOCUSED_CELL_PAIRS, 1, canon, bad)
+
+    # run_benchmark must hand the guard's validated Path (not the caller's argument) to the writer.
+    seen: list[Path] = []
+    monkeypatch.setattr(w33, 'acquire_heldout_lock', lambda *a, **k: canon)
+    monkeypatch.setattr(w33, '_cell_worker', lambda job: {})
+    monkeypatch.setattr(w33, 'summarize_results', lambda *a, **k: {})
+    monkeypatch.setattr(w33, 'write_json_excl', lambda p, payload: seen.append(p) or p)
+    w33.run_benchmark(**_kwargs(canon, out_path = str(tmp_path / 'o.json')))
+    assert len(seen) == 1 and type(seen[0]) is type(Path()) and seen[0] == tmp_path / 'o.json'
+
+
+class _EqMeta(type):
+    def __eq__(cls, other):  # makes `type(x) in (tuple, list)` succeed for the subclass
+        return True
+
+    __hash__ = type.__hash__
+
+
+class _EqList(list, metaclass = _EqMeta):
+    pass
+
+
+class _EqTuple(tuple, metaclass = _EqMeta):
+    pass
+
+
+def test_custom_eq_metaclass_containers_rejected_by_guard(tmp_path: Path, monkeypatch):
+    canon = _canonical_in(tmp_path, monkeypatch)
+    assert _EqList in (tuple, list)  # the old membership check would have accepted it
+    good = [list(p) for p in w33.FOCUSED_CELL_PAIRS]
+    cases = {
+        'seeds': (_EqList(w33.HELDOUT_SEEDS), w33.FOCUSED_CELL_PAIRS),
+        'seeds_tuple': (_EqTuple(w33.HELDOUT_SEEDS), w33.FOCUSED_CELL_PAIRS),
+        'cell_pairs': (None, _EqList(good)),
+        'cell_pairs_tuple': (None, _EqTuple(w33.FOCUSED_CELL_PAIRS)),
+        'nested_pair': (None, [_EqList(good[0]), *good[1:]]),
+        'nested_pair_tuple': (None, [_EqTuple(good[0]), *good[1:]]),
+    }
+    _forbid_lock(monkeypatch)
+    for name, (seeds, pairs) in cases.items():
+        with pytest.raises(validation.ValidationError):
+            w33._guard_heldout_call(w33.W33Hyperparams(), seeds, pairs, 1, canon, None)
+    assert not canon.exists()
+
+
+def test_out_direct_injected_lstat_eloop_rejected(tmp_path: Path, monkeypatch):
+    canon = _canonical_in(tmp_path, monkeypatch)
+    out = tmp_path / 'eloop_out.json'
+    real_lstat = os.lstat
+
+    def _eloop(path, *a, **k):
+        if str(path) == str(out):
+            raise OSError(errno.ELOOP, 'Too many levels of symbolic links')
+        return real_lstat(path, *a, **k)
+
+    monkeypatch.setattr(os, 'lstat', _eloop)
+    _forbid_lock(monkeypatch)
+    with pytest.raises(validation.ValidationError):
+        w33.reject_out_path_overlapping_lock(out, canon)
+    with pytest.raises(validation.ValidationError):
+        w33.run_benchmark(**_kwargs(canon, out_path = out))
+    assert not canon.exists()

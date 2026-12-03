@@ -47,6 +47,7 @@ import json
 import math
 import multiprocessing
 import os
+import secrets
 import stat
 import time
 from concurrent.futures import ProcessPoolExecutor
@@ -285,6 +286,22 @@ def acquire_heldout_lock(
     return lock_path
 
 
+_NAME_MAX = 255
+_PLAIN_PATH = type(Path())  # concrete plain Path class (PosixPath / WindowsPath); never a subclass
+
+
+def _reject_overlong_component(raw: Path, what: str) -> None:
+    """Reject any path component longer than `NAME_MAX` bytes (`ENAMETOOLONG`), even under a missing parent.
+
+    `lstat` cannot see such a component once an earlier prefix is missing (the kernel stops at the first
+    `ENOENT`), so it is also checked lexically; the `lstat` walk still covers every other `OSError`.
+    """
+
+    for part in raw.parts:
+        if len(os.fsencode(part)) > _NAME_MAX:
+            raise validation.ValidationError(f'{what} has a path component longer than {_NAME_MAX} bytes: {raw}')
+
+
 def resolve_pinned_lock(lock: Path | str) -> Path:
     """Return the canonical held-out lock path, or raise `ValidationError` if `lock` is not it.
 
@@ -308,14 +325,15 @@ def resolve_pinned_lock(lock: Path | str) -> Path:
             raise validation.ValidationError(
                 f"held-out lock must be the canonical path (no '..' components allowed), got {lock}"
             )
+        _reject_overlong_component(raw, 'held-out lock')
         prefixes = [*reversed(raw.parents), raw]
         for prefix in prefixes:
             try:
                 st = os.lstat(str(prefix))
             except OSError as exc:
                 if exc.errno == errno.ENOENT:
-                    break  # ONLY ENOENT is a missing prefix; ENOTDIR / ELOOP / ... fall to the handler below
-                raise
+                    continue  # missing prefix: keep lstat-ing EVERY descendant through the leaf
+                raise  # ENOTDIR / ELOOP / ENAMETOOLONG / ... fall to the handler below
             if stat.S_ISLNK(st.st_mode) or os.path.islink(str(prefix)):
                 raise validation.ValidationError(
                     f'held-out lock must be the canonical path (no symlink components allowed; {prefix}), got {lock}'
@@ -363,12 +381,13 @@ def reject_out_path_overlapping_lock(out_path: Any, lock_path: Path | str) -> Pa
         '..' not in raw.parts,
         f"held-out output path must not contain '..' components, got {out_path}",
     )
+    _reject_overlong_component(raw, 'held-out output path')
     for prefix in [*reversed(raw.parents), raw]:
         try:
             st = os.lstat(str(prefix))
         except OSError as exc:
             if exc.errno == errno.ENOENT:
-                break
+                continue  # missing prefix: keep lstat-ing EVERY descendant through the leaf
             raise validation.ValidationError(
                 f'held-out output path {out_path} is not usable ({prefix}: {exc.strerror or exc})'
             ) from exc
@@ -410,7 +429,9 @@ def write_json_excl(out_path: Path, payload: dict[str, Any]) -> Path:
     out_path.parent.mkdir(parents = True, exist_ok = True)
     if out_path.exists():
         raise validation.ValidationError(f'refusing to overwrite existing output file at {out_path}')
-    tmp_path = out_path.with_name(f'.{out_path.name}.{os.getpid()}.{time.time_ns()}.tmp')
+    # Short fixed-length sibling name, independent of `out_path.name`, so a valid 255-byte basename can
+    # never fail with `ENAMETOOLONG` after the lock has been acquired.
+    tmp_path = out_path.with_name(f'.w33tmp.{os.getpid()}.{time.time_ns()}.{secrets.token_hex(4)}.tmp')
     try:
         fd = os.open(str(tmp_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
         with os.fdopen(fd, 'w', encoding = 'utf-8') as handle:
@@ -1311,16 +1332,25 @@ def _guard_heldout_call(
     workers: Any,
     lock_path: Any,
     out_path: Any,
-) -> tuple[Path, tuple[int, ...], tuple[tuple[str, str], ...]]:
-    """Direct-Python held-out guards (mirrors the CLI). Touches no disk.
+) -> tuple[Path, tuple[int, ...], tuple[tuple[str, str], ...], Path | None]:
+    """Direct-Python held-out guards (mirrors the CLI). Touches nothing on disk but `lstat`.
 
-    Returns `(canonical_lock, seeds, cell_pairs)` where `seeds` / `cell_pairs` are immutable `tuple`
-    snapshots materialized exactly once here; callers must use these, never the original arguments, so a
-    stateful container can never change after validation.
+    Returns `(canonical_lock, seeds, cell_pairs, out_checked)` where `seeds` / `cell_pairs` are immutable
+    `tuple` snapshots and `out_checked` is the fresh plain `Path` (or `None`), all materialized exactly once
+    here; callers must use these, never the original arguments, so a stateful container or `Path`
+    subclass can never change after validation.
     """
 
     canonical_lock = resolve_pinned_lock(lock_path)
-    out_checked = reject_out_path_overlapping_lock(out_path, canonical_lock)
+    if out_path is None:
+        out_fresh: Path | None = None
+    else:
+        validation.require(
+            type(out_path) is str or type(out_path) is _PLAIN_PATH,
+            f'held-out mode requires out_path to be exactly a str or Path, got {type(out_path).__name__}',
+        )
+        out_fresh = Path(os.fspath(out_path))  # converted exactly ONCE, into a fresh plain Path
+    out_checked = reject_out_path_overlapping_lock(out_fresh, canonical_lock)
 
     if hp is not None:
         default = W33Hyperparams()
@@ -1339,7 +1369,7 @@ def _guard_heldout_call(
         seeds_snap: tuple[int, ...] = HELDOUT_SEEDS
     else:
         validation.require(
-            type(seeds) in (tuple, list),
+            type(seeds) is tuple or type(seeds) is list,
             f'held-out mode requires seeds to be exactly a tuple or list, got {type(seeds).__name__}',
         )
         seeds_snap = tuple(seeds)
@@ -1349,12 +1379,12 @@ def _guard_heldout_call(
         )
 
     validation.require(
-        type(cell_pairs) in (tuple, list),
+        type(cell_pairs) is tuple or type(cell_pairs) is list,
         f'held-out mode requires cell_pairs to be exactly a tuple or list, got {type(cell_pairs).__name__}',
     )
     outer = tuple(cell_pairs)
     validation.require(
-        all(type(p) in (tuple, list) for p in outer),
+        all(type(p) is tuple or type(p) is list for p in outer),
         'held-out mode requires every cell pair to be exactly a tuple or list',
     )
     pairs_snap = tuple(tuple(p) for p in outer)
@@ -1371,9 +1401,9 @@ def _guard_heldout_call(
 
     if out_checked is not None and os.path.lexists(str(out_checked)):
         raise validation.ValidationError(
-            f'refusing to run held_out: output file already exists at {out_path}'
+            f'refusing to run held_out: output file already exists at {out_checked}'
         )
-    return canonical_lock, seeds_snap, pairs_snap
+    return canonical_lock, seeds_snap, pairs_snap, out_checked
 
 
 def run_benchmark(
@@ -1391,7 +1421,7 @@ def run_benchmark(
     if mode == 'held_out':
         # Every held-out guard runs BEFORE the lock is touched, so a rejected call can never burn the
         # single attempt (no lock file is created when any guard fails).
-        lock_path, seeds, cell_pairs = _guard_heldout_call(
+        lock_path, seeds, cell_pairs, out_path = _guard_heldout_call(
             hp, seeds, cell_pairs, workers, lock_path, out_path
         )
     hp = hp if hp is not None else W33Hyperparams()
@@ -1439,7 +1469,9 @@ def run_benchmark(
     })
     if out_path is not None:
         if mode == 'held_out':
-            write_json_excl(reject_out_path_overlapping_lock(out_path, lock_path) or Path(out_path), payload)
+            # `out_path` is the fresh validated plain `Path` from the guard: never re-converted from the caller.
+            assert out_path is not None
+            write_json_excl(out_path, payload)
         else:
             p = Path(out_path)
             p.parent.mkdir(parents = True, exist_ok = True)
