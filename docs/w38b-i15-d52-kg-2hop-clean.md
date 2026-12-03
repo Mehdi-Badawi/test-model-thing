@@ -149,9 +149,9 @@ Frozen blobs and the untracked run artifacts have these LF SHA-256 digests.
 
 ## Post-Audit Remediation Note 1
 
-**M1, M2, and L5.** Output preflight now enforces the 4,095-byte limit on the raw and normalized absolute output paths and the worst-case staging sibling. It scans the staging path’s prefixes with `lstat` and reports invalid filesystem encodings, including unpaired surrogates in output and pinned-lock paths, as validation errors. The API and CLI regressions cover staging overflow from a 4,095-byte output path, staging `ENAMETOOLONG`, and surrogate rejection before any lock, directory, or temporary file is created. The CLI exits with status 2. A committed causality test perturbs bytes `[104:112]` in a 112-byte sequence and checks for an exact `0.0` change in `logits[:, :104, :]` for all four arms. After linking the JSON output and removing the staging name, `publish_json` calls `fsync` on the already-open parent directory descriptor and tolerates platforms that reject directory sync. The targeted tests also exercise journal identity checks and held-out preflight.
+**M1, M2, and L5.** Output preflight now enforces the 4,095-byte limit on the raw and normalized absolute output paths and the worst-case staging sibling. It scans the staging path’s prefixes with `lstat` and reports invalid filesystem encodings, including unpaired surrogates in output and pinned-lock paths, as validation errors. The API and CLI regressions cover staging overflow from a 4,095-byte output path, staging `ENAMETOOLONG`, and surrogate rejection before any lock, directory, or temporary file is created. The CLI exits with status 2. A committed causality test perturbs bytes `[104:112]` in a 112-byte sequence and checks for an exact `0.0` change in `logits[:, :104, :]` for all four arms. After linking the JSON output and removing the staging name, `publish_json` calls `fsync` on the already-open parent directory descriptor and tolerates errors that indicate directory sync is unsupported. Other sync errors are reported after the output has been linked, as verified by an injected I/O error. The targeted tests also exercise journal identity checks and held-out preflight.
 
-Host R WSL1 Ubuntu ran only `test/runtime/test_w38b_kg.py` using the gated venv Python with `PYTHONDONTWRITEBYTECODE=1` and `PYTHONPATH="$PWD/src"`. The result was **35 passed in 12.16s**. The held-out benchmark was not rerun. Full-suite verification (1,488+ tests) is deferred to the cross-family re-audit and will run natively on Linux VPS.
+Host R WSL1 Ubuntu ran only `test/runtime/test_w38b_kg.py` using the gated venv Python with `PYTHONDONTWRITEBYTECODE=1` and `PYTHONPATH="$PWD/src"`. The result was **36 passed in 8.95s**. The held-out benchmark was not rerun. Full-suite verification (1,488+ tests) is deferred to the cross-family re-audit and will run natively on Linux VPS.
 
 **L3 (recipe scope).** The near-chance `gdn_salience_kv` scores (`0.22/0.23/0.25` for 1-hop, 2-hop, and revised recall) and the null PPR+KV versus PPR contrast apply to the undertrained 96-update recipe.
 
@@ -170,6 +170,6 @@ The LF SHA-256 of lines 1–148 is `6fd25e8067c7e41c525a30213268303ba3b646cd3ba1
 | `scripts/run_w38b_report.py` | `8b965a7b8bb0747925cc1731783696282ba6c7d30649e757154960fac3249f2d` |
 | `src/tmt/model/w38b_kg_ppr.py` | `b0627cff85e5c7e6feb32165726da74f4f2185b02558b0a75e9bd04a8bb6d710` |
 | `src/tmt/runtime/w38b_kg_benchmark.py` | `3d0d8f53b687d988634e96f99f87a093a4a6c2a50b533b044ddde6ae4ddb18eb` |
-| `src/tmt/runtime/w38b_kg_publication.py` | `f09be3de99407ff5aaaaa96c458d93363c0a600faafece6abe48ac78a6bf3a8a` |
+| `src/tmt/runtime/w38b_kg_publication.py` | `03593de3c49fe93315c083800527e9b8a14d938a34ca673f63556914a31b1993` |
 | `src/tmt/runtime/w38b_kg_task.py` | `96652511495d62176de1996155fd20d9af6d48e2522319f1e469e98bda5e728c` |
-| `test/runtime/test_w38b_kg.py` | `339c27124d42b4a72d209df3a4146dd5f149263dd05ca3925e8602ce9f785198` |
+| `test/runtime/test_w38b_kg.py` | `397463a500195275fc8425830763b8446c5d9cea0dae7e9cd392d3687777a4cd` |

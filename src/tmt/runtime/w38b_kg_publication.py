@@ -152,9 +152,10 @@ def publish_json(path, payload):
             os.unlink(temp, dir_fd=parent)
         try:
             os.fsync(parent)
-        except OSError:
+        except OSError as exc:
             # Some platforms do not support syncing directory descriptors.
-            pass
+            if exc.errno not in (errno.EINVAL, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP):
+                raise
 
 
 def _no_duplicates(fields):

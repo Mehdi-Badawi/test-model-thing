@@ -138,8 +138,8 @@ def test_symlink_guards_and_exclusive_publication(paths):
     assert not list(paths.glob('.w38b-*'))
 
 
-@pytest.mark.parametrize('unsupported', (False, True), ids=('directory-sync', 'unsupported'))
-def test_publish_syncs_directory_after_link(paths, monkeypatch, unsupported):
+@pytest.mark.parametrize('sync_error', (None, errno.EINVAL, errno.EIO), ids=('directory-sync', 'unsupported', 'io-error'))
+def test_publish_syncs_directory_after_link(paths, monkeypatch, sync_error):
     dest = publication.reject_unsafe_out_path(paths / 'nested' / 'out')
     fsync = os.fsync
     directory_syncs = []
@@ -150,12 +150,17 @@ def test_publish_syncs_directory_after_link(paths, monkeypatch, unsupported):
             assert os.path.samestat(os.fstat(fd), dest.parent.stat())
             assert not list(dest.parent.glob('.w38b-*'))
             directory_syncs.append(fd)
-            if unsupported:
-                raise OSError(errno.EINVAL, os.strerror(errno.EINVAL))
+            if sync_error is not None:
+                raise OSError(sync_error, os.strerror(sync_error))
         fsync(fd)
 
     monkeypatch.setattr(os, 'fsync', sync)
-    publication.publish_json(dest, {'value': 1})
+    if sync_error == errno.EIO:
+        with pytest.raises(OSError) as exc:
+            publication.publish_json(dest, {'value': 1})
+        assert exc.value.errno == errno.EIO
+    else:
+        publication.publish_json(dest, {'value': 1})
     assert len(directory_syncs) == 1
 
 
