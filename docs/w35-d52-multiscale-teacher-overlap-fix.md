@@ -602,3 +602,149 @@ Frozen commit `2129449ef39b0b1e1f6b56904abe36b37723ab4c`, parent `87e984bcb43b57
 | `scripts/run_w35_d52_multiscale_fix.py` | `6638b20df1071ba97e18a9f6add7456638253dc106311ed837a81d26ba2f7553` |
 | `test/runtime/test_w35_multiscale_layout.py` | `da91f6b5c4fda81a00fdfc6856c635641a76397745da0e04b7d9c6b844a755e2` |
 | `docs/w35-d52-multiscale-teacher-overlap-fix-prereg.md` | `ab5037e38b6706afd436c9de1a6afcb64a72f144ff7853178b6d6a657a5299d9` |
+
+## Post-Audit Remediation Note 1
+
+This note answers `VPS-AUDIT-CODEX-W35-D52-MULTISCALE-TEACHER-FIX` (4 Medium, 4 Low). It appends to the report and changes none of the tables above. No held-out seed (`521001..521078`) was rerun, `docs/w35-d52-multiscale-teacher-overlap-fix-prereg.md` has 0 bytes of diff against `2129449e` and `2632cf89`, and `upstream` was not touched. The frozen held-out run (`2129449e`) predates every code change below; its published numbers stand as the registered result. Where a fix could have changed what that run measured, the effect is stated and not estimated by a rerun.
+
+### M1. Equal-span mean recall given a hit
+
+The preregistration says Holm uses the within-seed mean of equal-sized span cells. The published `acc_given_hit` contrasts above used a hit-weighted pool inside each seed (`sum(hit_correct) / sum(hits)` over the three spans). Both are now computed and named:
+
+- `acc_given_hit` is the seed-level unweighted mean over spans with at least one hit of `hit_correct / hits`. A seed is undefined only when no span has a hit.
+- `acc_given_hit_pooled` is the previous hit-weighted ratio, kept for audit. `disclosure` carries `seed_mean_acc_given_hit` and `seed_mean_acc_given_hit_pooled`, and `conditional_reconciliation(rows)` returns both 72-test Holm families and every decision that differs.
+
+The computation read only the Host R journal `/var/tmp/tmt-w35-d52-multiscale-fix/held_out.rows.jsonl` (opened read-only; SHA-256 `30cc4b96c7ce1bd42959151712a7c83ba86cdf7e3495c713575544001cb902ce` verified before reading; no training or evaluation ran). The hit-weighted family reproduces the published `acc_given_hit` contrasts exactly (every `mean_diff`, `p_raw` and `p_holm`). The recall, unrestricted recall, retention and code-write families are byte-for-byte equal to the published ones, so only this family has a changed statistic.
+
+**Result: no Holm decision changes.** Under both aggregations 0 of 72 conditional tests reject at Holm 0.05, 33 tests are unavailable (the carried arm retains no probe on the broken layouts, and the context arm has none at adjacent K8 and K16) and sit last at placeholder raw p 1.0, and the 12 load-0.40 K16 and revised decision rows stay `improved = false`. The 39 available tests move a little: the largest change in a mean difference is 0.0022, in a raw p 0.149, and in a Holm p 0.095. In the decision table four conditional rows move numerically, all against the context baseline: multi-byte K16 0.0065 to 0.0062 (Holm p 1.0 to 1.0), multi-byte revised 0.0211 to 0.0210 (0.434 to 0.485), lexical-overlap K16 0.0130 to 0.0129 (1.0 to 1.0) and lexical-overlap revised 0.0005 to 0.0001 (1.0 to 1.0). The smallest equal-span Holm p is 0.178 (lexical-overlap K8 at load 0.00 against context; raw p 0.0025).
+
+The complete equal-span Holm family follows, with the hit-weighted values beside it.
+
+| Regime | Load | Cell | Baseline | Usable seeds | Equal-span mean diff | 95% CI | Raw p | Holm p | Holm reject | Hit-weighted mean diff | Hit-weighted Holm p |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| adjacent | 0.00 | K8 | carried | 8/8 | 0.0000 | [0.0000, 0.0000] | 1 | 1 | no | 0.0000 | 1 |
+| adjacent | 0.00 | K8 | context | 0/8 | unavailable | — | — | — | no | unavailable | — |
+| adjacent | 0.00 | K16 | carried | 8/8 | 0.0000 | [0.0000, 0.0000] | 1 | 1 | no | 0.0000 | 1 |
+| adjacent | 0.00 | K16 | context | 0/8 | unavailable | — | — | — | no | unavailable | — |
+| adjacent | 0.00 | revised | carried | 8/8 | 0.0000 | [0.0000, 0.0000] | 1 | 1 | no | 0.0000 | 1 |
+| adjacent | 0.00 | revised | context | 8/8 | 0.0000 | [0.0000, 0.0000] | 1 | 1 | no | 0.0000 | 1 |
+| adjacent | 0.00 | unrevised | carried | 8/8 | 0.0000 | [0.0000, 0.0000] | 1 | 1 | no | 0.0000 | 1 |
+| adjacent | 0.00 | unrevised | context | 0/8 | unavailable | — | — | — | no | unavailable | — |
+| adjacent | 0.15 | K8 | carried | 8/8 | 0.0000 | [0.0000, 0.0000] | 1 | 1 | no | 0.0000 | 1 |
+| adjacent | 0.15 | K8 | context | 0/8 | unavailable | — | — | — | no | unavailable | — |
+| adjacent | 0.15 | K16 | carried | 8/8 | 0.0000 | [0.0000, 0.0000] | 1 | 1 | no | 0.0000 | 1 |
+| adjacent | 0.15 | K16 | context | 0/8 | unavailable | — | — | — | no | unavailable | — |
+| adjacent | 0.15 | revised | carried | 8/8 | 0.0000 | [0.0000, 0.0000] | 1 | 1 | no | 0.0000 | 1 |
+| adjacent | 0.15 | revised | context | 8/8 | 0.0000 | [0.0000, 0.0000] | 1 | 1 | no | 0.0000 | 1 |
+| adjacent | 0.15 | unrevised | carried | 8/8 | 0.0000 | [0.0000, 0.0000] | 1 | 1 | no | 0.0000 | 1 |
+| adjacent | 0.15 | unrevised | context | 0/8 | unavailable | — | — | — | no | unavailable | — |
+| adjacent | 0.40 | K8 | carried | 8/8 | 0.0000 | [0.0000, 0.0000] | 1 | 1 | no | 0.0000 | 1 |
+| adjacent | 0.40 | K8 | context | 0/8 | unavailable | — | — | — | no | unavailable | — |
+| adjacent | 0.40 | K16 | carried | 8/8 | 0.0000 | [0.0000, 0.0000] | 1 | 1 | no | 0.0000 | 1 |
+| adjacent | 0.40 | K16 | context | 0/8 | unavailable | — | — | — | no | unavailable | — |
+| adjacent | 0.40 | revised | carried | 8/8 | 0.0000 | [0.0000, 0.0000] | 1 | 1 | no | 0.0000 | 1 |
+| adjacent | 0.40 | revised | context | 8/8 | 0.0000 | [0.0000, 0.0000] | 1 | 1 | no | 0.0000 | 1 |
+| adjacent | 0.40 | unrevised | carried | 8/8 | 0.0000 | [0.0000, 0.0000] | 1 | 1 | no | 0.0000 | 1 |
+| adjacent | 0.40 | unrevised | context | 0/8 | unavailable | — | — | — | no | unavailable | — |
+| nonadjacent_multibyte | 0.00 | K8 | carried | 0/8 | unavailable | — | — | — | no | unavailable | — |
+| nonadjacent_multibyte | 0.00 | K8 | context | 8/8 | 0.0341 | [0.0137, 0.0546] | 0.00554 | 0.382 | no | 0.0320 | 0.471 |
+| nonadjacent_multibyte | 0.00 | K16 | carried | 0/8 | unavailable | — | — | — | no | unavailable | — |
+| nonadjacent_multibyte | 0.00 | K16 | context | 8/8 | 0.0062 | [-0.0011, 0.0135] | 0.0827 | 1 | no | 0.0065 | 1 |
+| nonadjacent_multibyte | 0.00 | revised | carried | 0/8 | unavailable | — | — | — | no | unavailable | — |
+| nonadjacent_multibyte | 0.00 | revised | context | 8/8 | 0.0204 | [0.0086, 0.0323] | 0.00475 | 0.335 | no | 0.0213 | 0.298 |
+| nonadjacent_multibyte | 0.00 | unrevised | carried | 0/8 | unavailable | — | — | — | no | unavailable | — |
+| nonadjacent_multibyte | 0.00 | unrevised | context | 8/8 | 0.0031 | [-0.0017, 0.0079] | 0.174 | 1 | no | 0.0030 | 1 |
+| nonadjacent_multibyte | 0.15 | K8 | carried | 0/8 | unavailable | — | — | — | no | unavailable | — |
+| nonadjacent_multibyte | 0.15 | K8 | context | 8/8 | 0.0341 | [0.0137, 0.0546] | 0.00554 | 0.382 | no | 0.0320 | 0.471 |
+| nonadjacent_multibyte | 0.15 | K16 | carried | 0/8 | unavailable | — | — | — | no | unavailable | — |
+| nonadjacent_multibyte | 0.15 | K16 | context | 8/8 | 0.0062 | [-0.0011, 0.0135] | 0.0827 | 1 | no | 0.0065 | 1 |
+| nonadjacent_multibyte | 0.15 | revised | carried | 0/8 | unavailable | — | — | — | no | unavailable | — |
+| nonadjacent_multibyte | 0.15 | revised | context | 8/8 | 0.0232 | [0.0093, 0.0371] | 0.00553 | 0.382 | no | 0.0237 | 0.329 |
+| nonadjacent_multibyte | 0.15 | unrevised | carried | 0/8 | unavailable | — | — | — | no | unavailable | — |
+| nonadjacent_multibyte | 0.15 | unrevised | context | 8/8 | 0.0018 | [-0.0025, 0.0061] | 0.351 | 1 | no | 0.0017 | 1 |
+| nonadjacent_multibyte | 0.40 | K8 | carried | 0/8 | unavailable | — | — | — | no | unavailable | — |
+| nonadjacent_multibyte | 0.40 | K8 | context | 8/8 | 0.0341 | [0.0137, 0.0546] | 0.00554 | 0.382 | no | 0.0320 | 0.471 |
+| nonadjacent_multibyte | 0.40 | K16 | carried | 0/8 | unavailable | — | — | — | no | unavailable | — |
+| nonadjacent_multibyte | 0.40 | K16 | context | 8/8 | 0.0062 | [-0.0011, 0.0135] | 0.0827 | 1 | no | 0.0065 | 1 |
+| nonadjacent_multibyte | 0.40 | revised | carried | 0/8 | unavailable | — | — | — | no | unavailable | — |
+| nonadjacent_multibyte | 0.40 | revised | context | 8/8 | 0.0210 | [0.0077, 0.0344] | 0.00746 | 0.485 | no | 0.0211 | 0.434 |
+| nonadjacent_multibyte | 0.40 | unrevised | carried | 0/8 | unavailable | — | — | — | no | unavailable | — |
+| nonadjacent_multibyte | 0.40 | unrevised | context | 8/8 | 0.0035 | [-0.0021, 0.0092] | 0.184 | 1 | no | 0.0038 | 1 |
+| nonadjacent_lexical_overlap | 0.00 | K8 | carried | 0/8 | unavailable | — | — | — | no | unavailable | — |
+| nonadjacent_lexical_overlap | 0.00 | K8 | context | 8/8 | 0.0252 | [0.0123, 0.0382] | 0.00248 | 0.178 | no | 0.0249 | 0.163 |
+| nonadjacent_lexical_overlap | 0.00 | K16 | carried | 0/8 | unavailable | — | — | — | no | unavailable | — |
+| nonadjacent_lexical_overlap | 0.00 | K16 | context | 8/8 | 0.0000 | [0.0000, 0.0000] | 1 | 1 | no | 0.0000 | 1 |
+| nonadjacent_lexical_overlap | 0.00 | revised | carried | 0/8 | unavailable | — | — | — | no | unavailable | — |
+| nonadjacent_lexical_overlap | 0.00 | revised | context | 8/8 | 0.0114 | [0.0007, 0.0220] | 0.0398 | 1 | no | 0.0123 | 1 |
+| nonadjacent_lexical_overlap | 0.00 | unrevised | carried | 0/8 | unavailable | — | — | — | no | unavailable | — |
+| nonadjacent_lexical_overlap | 0.00 | unrevised | context | 8/8 | 0.0049 | [-0.0028, 0.0126] | 0.179 | 1 | no | 0.0048 | 1 |
+| nonadjacent_lexical_overlap | 0.15 | K8 | carried | 0/8 | unavailable | — | — | — | no | unavailable | — |
+| nonadjacent_lexical_overlap | 0.15 | K8 | context | 8/8 | 0.0189 | [0.0079, 0.0299] | 0.00471 | 0.335 | no | 0.0194 | 0.24 |
+| nonadjacent_lexical_overlap | 0.15 | K16 | carried | 0/8 | unavailable | — | — | — | no | unavailable | — |
+| nonadjacent_lexical_overlap | 0.15 | K16 | context | 8/8 | 0.0000 | [0.0000, 0.0000] | 1 | 1 | no | 0.0000 | 1 |
+| nonadjacent_lexical_overlap | 0.15 | revised | carried | 0/8 | unavailable | — | — | — | no | unavailable | — |
+| nonadjacent_lexical_overlap | 0.15 | revised | context | 8/8 | 0.0051 | [-0.0031, 0.0133] | 0.187 | 1 | no | 0.0060 | 1 |
+| nonadjacent_lexical_overlap | 0.15 | unrevised | carried | 0/8 | unavailable | — | — | — | no | unavailable | — |
+| nonadjacent_lexical_overlap | 0.15 | unrevised | context | 8/8 | 0.0007 | [-0.0048, 0.0061] | 0.785 | 1 | no | 0.0002 | 1 |
+| nonadjacent_lexical_overlap | 0.40 | K8 | carried | 0/8 | unavailable | — | — | — | no | unavailable | — |
+| nonadjacent_lexical_overlap | 0.40 | K8 | context | 8/8 | 0.0169 | [-0.0010, 0.0348] | 0.061 | 1 | no | 0.0174 | 1 |
+| nonadjacent_lexical_overlap | 0.40 | K16 | carried | 0/8 | unavailable | — | — | — | no | unavailable | — |
+| nonadjacent_lexical_overlap | 0.40 | K16 | context | 8/8 | 0.0129 | [-0.0098, 0.0355] | 0.221 | 1 | no | 0.0130 | 1 |
+| nonadjacent_lexical_overlap | 0.40 | revised | carried | 0/8 | unavailable | — | — | — | no | unavailable | — |
+| nonadjacent_lexical_overlap | 0.40 | revised | context | 8/8 | 0.0001 | [-0.0112, 0.0114] | 0.978 | 1 | no | 0.0005 | 1 |
+| nonadjacent_lexical_overlap | 0.40 | unrevised | carried | 0/8 | unavailable | — | — | — | no | unavailable | — |
+| nonadjacent_lexical_overlap | 0.40 | unrevised | context | 8/8 | -0.0028 | [-0.0095, 0.0039] | 0.356 | 1 | no | -0.0028 | 1 |
+
+### M2. Invalid slots are masked before the exact-predecessor test
+
+`MultiScaleReader.attention_logits` computed `exact = predecessor == query_byte` on every slot, and an invalid or null slot reads the placeholder predecessor at position 0. When that byte equalled the query byte, `any(exact)` suppressed every valid positive-overlap match and the reader fell to the null slot while the identity teacher chose the valid match. The exact test now uses `valid & (slot > 0)` first. `teacher_index` already did. A regression test builds the case (invalid slot 0 with a placeholder predecessor equal to the query byte, a valid overlap slot) and requires the attention argmax to equal the teacher for the identity and the bag variants. The same case run on the audited reader (`2632cf89`) chooses the null slot for the identity variant.
+
+Development-seed audit over the 48 distillation batches per seed (`DEV_SEEDS = (11, 22, 33)`, the tied bank, every real next-byte position; teacher versus argmax of the attention logits):
+
+| Seed | Positions | Positions with a teacher slot | Identity mismatches, audited reader | Identity mismatches, fixed reader | Bag mismatches (both) |
+| --- | --- | --- | --- | --- | --- |
+| 11 | 35806 | 5292 | 458 | 0 | 0 |
+| 22 | 35195 | 5133 | 421 | 0 | 0 |
+| 33 | 34884 | 4955 | 395 | 0 | 0 |
+
+In the first distillation batch of seed 11 the audited reader mismatches 11 times: 11 of 815 real positions, or 11 of the 116 that have a teacher slot. The audit quoted 11/820, and this count of the same 11 mismatches uses 815 positions. The fixed reader has 0. Scope: these are training-batch positions, where every position is a query. At the frozen final-query layout (the 6912 probes per dev seed, with the reader's window masking, identity attention) the audited and the fixed readers both show 0 teacher-attention mismatches on all three dev seeds. The held-out run trained the multi-scale reader with the audited attention, so its distillation saw those mismatches. The size of any effect on the held-out numbers is not measured, because held-out seeds were not rerun.
+
+### M3. Journal schema and consistency validation
+
+`--publish-from-journal` now rejects, with `ValidationError` mapped to exit code 2 and no traceback: non-object rows, missing or extra row, grid and metric keys (only `old_hit` and `obsolete` are optional), bools or non-integers on count fields, `hits < 0`, `hits > n`, `correct < 0`, `hit_correct > hits`, `miss_correct > misses`, `correct != hit_correct + miss_correct`, writes above offers, non-finite constants, malformed JSON, and any cached rate (`bank_hit`, `recall`, `acc_given_hit`, `acc_given_miss`) that differs from its count ratio by more than 1e-9 (an undefined ratio must be `null`). `KeyError`, `TypeError`, `ValueError`, `AttributeError`, `IndexError` and arithmetic errors raised while rebuilding are converted to `ValidationError`. The real held-out journal passes the new validation unchanged. A parametrized test covers 15 corruptions and the 1e-12 tolerance case.
+
+### M4. Non-overwriting publication
+
+`os.replace` is gone. The publisher writes a complete file to a fixed-length sibling (`.w35-<16 hex>.tmp`), `os.link`s it to the destination, and unlinks the staging file in `finally`. An existing destination, including a dangling symlink, raises `ValidationError` (exit 2) and is never overwritten. The held-out lock uses the same `write_json_excl`, so it is complete when it appears. Tests call this publisher directly: sequential collision, a dangling symlink, eight concurrent writers to a 235-character name (exactly one wins and its bytes survive), staging cleanup when the link fails, and a guard that `os.replace` is never called.
+
+### L1. Lock and output preflight
+
+`preflight_new_path` and the lock check `os.lstat` every raw prefix component through the leaf without stopping at the first missing one. They reject `..`, symlinks (including dangling and cyclic), an existing leaf, a non-directory parent, `ELOOP`, `ENOTDIR` and `ENAMETOOLONG`, convert the path once to a `Path`, and accept only exact `tuple` or `list` containers with `type(x) is`. `run_benchmark` runs the same preflight on `out` and the journal, and the CLI maps `ValidationError`, `ValueError` and pre-run `OSError` to exit 2.
+
+### L2. Dev teacher diagnostic
+
+The diagnostic now counts `selected != reference` (`*_mismatch`) in addition to the older-choice count, so a null selection where a match exists, or any selection where none does, is counted. On seeds 11, 22 and 33 every one of the nine regime-and-load rows has 2304 probes, 2304 reference matches, 0 older choices and 0 mismatches for both the bag and the identity teacher.
+
+### L3. Conditional accuracy range
+
+The `99.48–100.00%` headline covers the primary broken-layout cells (K16 and revised at load 0.40). Across every broken-layout cell, including K8, all loads and all four cells, the multi-scale range is `99.28–100.00%`; the minimum is lexical-overlap K8 at load 0.40 (99.28%, 1519/1530).
+
+### L4. Auxiliary reconstruction
+
+The representation objective's reconstruction term embeds the successor byte through its own value row and asks the decoder to recover it. The successor is a training target there, so the statement that no loss reads a future token applies to predictive inputs and to memory reads: the query, the slot predecessors, the windows, and the stored values all come from positions at or before the query. The preregistration is unchanged.
+
+### Verification and digests
+
+Targeted W35 tests: 62 passed. Full Host R WSL1 suite (`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/src"`, the gated venv Python): 495 passed, 0 failed, 0 skipped. LF-normalized SHA-256 (`tr -d '\r' < FILE | sha256sum`):
+
+| File | SHA-256 |
+| --- | --- |
+| `src/tmt/model/w35_multiscale_kv.py` | `66a50f0b7c01155374b473f66a849b43e9c41fbe752790f196692f9e00217d81` |
+| `src/tmt/runtime/w35_multiscale_layout.py` | `d05cd7926db64074490c98efc879542f18db98d581423db4682e850c0c2abd11` |
+| `scripts/run_w35_d52_multiscale_fix.py` | `10bebc6431c704fdbc3e01a81154484f08c5f8f1a533f869dd2982665d9b9726` |
+| `test/runtime/test_w35_multiscale_layout.py` | `84c56188e66f485fa4d76f3f90ea71f4d43701dbbc913ed0c1fd313ff7102868` |
+| `docs/w35-d52-multiscale-teacher-overlap-fix-prereg.md` (unchanged) | `ab5037e38b6706afd436c9de1a6afcb64a72f144ff7853178b6d6a657a5299d9` |
+| `docs/w35-d52-multiscale-teacher-overlap-fix.md` at parent `2632cf89` | `33eff909e1dd58c27162ab1366b65d0d91b92ced407673238dbcd5c51958f273` |
+| this report before this note (byte-identical prefix, 60003 bytes) | `33eff909e1dd58c27162ab1366b65d0d91b92ced407673238dbcd5c51958f273` |
+
+The digest of this report after this note cannot sit inside it; the remediation commit message records it.

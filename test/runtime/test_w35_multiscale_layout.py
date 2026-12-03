@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from tmt.model.w32b_retention_neural import NeuralReader
 from tmt.model.w33_generalized_kv import ContextReader, ContextSurprise
 from tmt.model.w35_multiscale_kv import (
-    CONTEXT, BranchProfile, MultiScaleReader, teacher_index,
+    CONTEXT, BranchProfile, MultiScaleReader, ending_windows, teacher_index,
 )
 from tmt.runtime import w35_multiscale_layout as bench
 
@@ -345,7 +345,13 @@ def _journal_rows(seeds, per_cell=64, spans=(48, 80, 128)):
                  for load in bench.w31.RATIOS}
         for regime in bench.REGIMES
     }
-    return [dict(seed=seed, params={'base': 1}, cells=cells, seconds=0.0) for seed in seeds]
+    return [
+        dict(
+            seed=seed, losses={'w32': 0.5}, cells=cells, train_sec=0.0, seconds=0.0, params={'base': 1},
+            cutoff={'multi_bank': 0.5}, carried_contexts=1,
+        )
+        for seed in seeds
+    ]
 
 
 @pytest.mark.parametrize(('per_cell', 'spans'), [(8, (48, 80, 128)), (64, (48, 80))])
@@ -421,9 +427,9 @@ def test_lock_is_exclusive_and_publication_is_atomic(tmp_path, monkeypatch):
     with ThreadPoolExecutor(max_workers=4) as pool:
         assert sum(pool.map(attempt, range(4))) == 1
     out = tmp_path / 'published.json'
-    bench.w31.publish_output(out, {'first': True})
-    with pytest.raises(FileExistsError):
-        bench.w31.publish_output(out, {'second': True})
+    bench.publish_payload(out, {'first': True})
+    with pytest.raises(bench.ValidationError):
+        bench.publish_payload(out, {'second': True})
     assert out.read_bytes() == b'{\n  "first": true\n}\n'
 
 
@@ -618,3 +624,239 @@ def test_resolve_pinned_lock_rejects_parent_segments_and_cycles(tmp_path, monkey
     monkeypatch.setattr(bench, 'CANONICAL_LOCK', str(left))
     with pytest.raises(ValueError, match='cycle|symlink'):
         bench.resolve_pinned_lock(str(left))
+
+
+# --- Post-audit remediation (Note 1) ---------------------------------------------------------
+
+
+def _span_row(spans):
+    """A row whose first cell holds the given (hits, hit_correct) pairs for every arm."""
+    def score(hits, hit_correct):
+        return dict(
+            bank=dict(hits=hits, n=64), reader=dict(hit_correct=hit_correct, n=64),
+        )
+
+    cells = {bench.REGIMES[0]: {'0.0': {'K8': {
+        str(index): {arm: score(hits, correct) for arm in bench.ARMS}
+        for index, (hits, correct) in enumerate(spans)
+    }}}}
+    return dict(seed=1, cells=cells)
+
+
+def test_conditional_accuracy_is_the_equal_span_mean_and_pooled_is_kept():
+    row = _span_row([(1, 1), (3, 0), (0, 0)])
+    args = (row, bench.REGIMES[0], 0.0, 'K8', bench.MULTI)
+    assert bench.seed_metric(*args, 'acc_given_hit') == pytest.approx(0.5)
+    assert bench.seed_metric(*args, 'acc_given_hit_pooled') == pytest.approx(0.25)
+    undefined = _span_row([(0, 0), (0, 0)])
+    args = (undefined, bench.REGIMES[0], 0.0, 'K8', bench.MULTI)
+    assert bench.seed_metric(*args, 'acc_given_hit') is None
+    assert bench.seed_metric(*args, 'acc_given_hit_pooled') is None
+
+
+def test_conditional_reconciliation_reports_every_changed_decision(monkeypatch):
+    def metric(row, regime, ratio, cell, arm, outcome):
+        if outcome == 'acc_given_hit_pooled':
+            return 0.01 * (row % 2) if arm == bench.MULTI else 0.01 * ((row + 1) % 2)
+        return 0.5 + 0.001 * (row % 3) if arm == bench.MULTI else 0.0
+
+    monkeypatch.setattr(bench, 'seed_metric', metric)
+    result = bench.conditional_reconciliation(list(range(8)))
+    assert {name: len(family) for name, family in result['families'].items()} == {
+        'equal_span': 72, 'hit_weighted': 72,
+    }
+    assert result['decision_changes']
+    for change in result['decision_changes']:
+        assert change['equal_span_rejects'] != change['hit_weighted_rejects']
+
+
+def test_invalid_slot_placeholder_predecessor_cannot_suppress_a_valid_overlap_match():
+    mx.random.seed(3)
+    reader = MultiScaleReader(32, 8)
+    # Slot 0 is invalid and its placeholder predecessor is tokens[0] == 7, the query byte.
+    tokens = mx.array([[7, 1, 3, 2, 5, 1, 1, 1, 3, 1, 1, 7]])
+    positions = mx.array([[11]])
+    slots = mx.array([[[0, 4]]], dtype=mx.int32)
+    valid = mx.array([[[False, True]]])
+    rarity = mx.array([0.0] * 3 + [1.0] + [0.0] * 28)
+    windows = ending_windows(tokens)
+    rows = mx.arange(1)[:, None]
+    slot_rows = mx.arange(1)[:, None, None]
+    pred_at = mx.maximum(slots.astype(mx.int64) - 1, 0)
+    for identity in (True, False):
+        teacher = teacher_index(
+            windows[rows, positions], windows[slot_rows, pred_at], tokens[rows, positions],
+            tokens[slot_rows, pred_at], slots, valid, rarity, identity=identity,
+        )
+        logits = reader.attention_logits(tokens, positions, slots, valid, rarity, identity=identity)
+        assert teacher.tolist() == [[1]]
+        assert mx.argmax(logits, axis=-1).tolist() == teacher.tolist()
+        assert logits[0, 0, 0].item() == -1e9
+
+
+def test_dev_distillation_audit_has_no_teacher_attention_mismatch_and_refuses_held_out():
+    with pytest.raises(ValueError, match='development'):
+        bench.dev_distillation_audit(bench.HELDOUT_SEEDS[0])
+    with pytest.raises(ValueError, match='development'):
+        bench.dev_final_query_audit(bench.HELDOUT_SEEDS[0])
+    result = bench.dev_distillation_audit(11)
+    assert result['positions'] > 0
+    assert result['bag_mismatch'] == result['identity_mismatch'] == 0
+
+
+def _write_rows(tmp_path, rows, name='recorded.rows.jsonl'):
+    journal = tmp_path / name
+    journal.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+    return journal
+
+
+def _leaf(rows, kind):
+    return rows[0]['cells'][bench.REGIMES[0]]['0.0']['K8']['48'][bench.ARMS[0]][kind]
+
+
+def _corrupt(change):
+    rows = json.loads(json.dumps(_journal_rows(bench.HELDOUT_SEEDS)))
+    bank, reader = _leaf(rows, 'bank'), _leaf(rows, 'reader')
+    if change == 'extra_row_key':
+        rows[0]['extra'] = 1
+    elif change == 'missing_row_key':
+        del rows[0]['losses']
+    elif change == 'extra_metric_key':
+        bank['surprise'] = 1
+    elif change == 'bool_hits':
+        bank['hits'] = True
+    elif change == 'float_hits':
+        bank['hits'] = 64.0
+    elif change == 'negative_hits':
+        bank['hits'], bank['misses'] = -1, 65
+    elif change == 'hits_above_n':
+        bank['hits'], bank['misses'] = 65, -1
+    elif change == 'negative_correct':
+        reader['correct'] = -1
+    elif change == 'hit_correct_above_hits':
+        reader['hit_correct'], reader['correct'] = 65, 65
+    elif change == 'rate_disagrees':
+        bank['bank_hit'] = 1.0 - 1e-6
+    elif change == 'conditional_rate_disagrees':
+        reader['acc_given_hit'] = 0.5
+    elif change == 'undefined_rate_not_none':
+        reader['acc_given_miss'] = 0.0
+    elif change == 'nan_rate':
+        bank['bank_hit'] = float('nan')
+    elif change == 'string_count':
+        reader['n'] = '64'
+    elif change == 'non_object_row':
+        rows[0] = [1, 2, 3]
+    return rows
+
+
+@pytest.mark.parametrize('change', [
+    'extra_row_key', 'missing_row_key', 'extra_metric_key', 'bool_hits', 'float_hits', 'negative_hits',
+    'hits_above_n', 'negative_correct', 'hit_correct_above_hits', 'rate_disagrees',
+    'conditional_rate_disagrees', 'undefined_rate_not_none', 'nan_rate', 'string_count', 'non_object_row',
+])
+def test_journal_validation_exits_two_without_a_traceback_or_output(tmp_path, capsys, change):
+    journal = _write_rows(tmp_path, _corrupt(change))
+    out = tmp_path / 'recovered.json'
+    with pytest.raises(SystemExit) as rejected:
+        _main()(['--publish-from-journal', str(journal), '--out', str(out)])
+    assert rejected.value.code == 2
+    assert 'Traceback' not in capsys.readouterr().err
+    assert set(tmp_path.iterdir()) == {journal}
+
+
+def test_journal_validation_accepts_a_rate_within_tolerance_and_rejects_bad_lines(tmp_path, capsys):
+    rows = _journal_rows(bench.HELDOUT_SEEDS)
+    rows = json.loads(json.dumps(rows))
+    _leaf(rows, 'bank')['bank_hit'] = 1.0 - 1e-12
+    journal = _write_rows(tmp_path, rows)
+    _main()(['--publish-from-journal', str(journal), '--out', str(tmp_path / 'ok.json')])
+    for name, text in (('bad.jsonl', '{not json}\n'), ('nan.jsonl', '{"seed": NaN}\n'), ('list.jsonl', '[1]\n')):
+        bad = tmp_path / name
+        bad.write_text(text, encoding='utf-8')
+        with pytest.raises(SystemExit) as rejected:
+            _main()(['--publish-from-journal', str(bad), '--out', str(tmp_path / f'{name}.json')])
+        assert rejected.value.code == 2
+    assert 'Traceback' not in capsys.readouterr().err
+    assert not list(tmp_path.glob('*.json.json'))
+
+
+def test_publisher_never_overwrites_and_never_calls_replace(tmp_path, monkeypatch):
+    monkeypatch.setattr(bench.os, 'replace', lambda *_args: pytest.fail('publisher used os.replace'))
+    out = tmp_path / 'published.json'
+    bench.publish_payload(out, {'first': True})
+    with pytest.raises(bench.ValidationError, match='File exists'):
+        bench.publish_payload(out, {'second': True})
+    assert out.read_bytes() == b'{\n  "first": true\n}\n'
+    dangling = tmp_path / 'dangling.json'
+    dangling.symlink_to(tmp_path / 'nowhere.json')
+    with pytest.raises(bench.ValidationError):
+        bench.publish_payload(dangling, {'third': True})
+    assert not (tmp_path / 'nowhere.json').exists()
+    assert sorted(path.name for path in tmp_path.iterdir()) == ['dangling.json', 'published.json']
+
+
+def test_concurrent_publishers_keep_exactly_the_first_result(tmp_path):
+    out = tmp_path / ('x' * 230 + '.json')
+
+    def attempt(index):
+        try:
+            bench.publish_payload(out, {'writer': index})
+            return index
+        except bench.ValidationError:
+            return None
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        winners = [value for value in pool.map(attempt, range(8)) if value is not None]
+    assert len(winners) == 1
+    assert json.loads(out.read_bytes()) == {'writer': winners[0]}
+    assert [path.name for path in tmp_path.iterdir()] == [out.name]
+
+
+def test_publisher_cleans_its_staging_file_when_the_link_fails(tmp_path, monkeypatch):
+    def broken(*_args):
+        raise OSError('link failed')
+
+    monkeypatch.setattr(bench.os, 'link', broken)
+    with pytest.raises(OSError, match='link failed'):
+        bench.publish_payload(tmp_path / 'out.json', {'a': 1})
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_preflight_inspects_every_prefix_and_rejects_unsafe_destinations(tmp_path, monkeypatch):
+    target = tmp_path / 'dir'
+    target.mkdir()
+    (target / 'file').write_text('x')
+    (tmp_path / 'link').symlink_to(target)
+    (tmp_path / 'dangling').symlink_to(tmp_path / 'nowhere')
+    (tmp_path / 'loop_a').symlink_to(tmp_path / 'loop_b')
+    (tmp_path / 'loop_b').symlink_to(tmp_path / 'loop_a')
+    for bad, match in (
+        (tmp_path / 'dir' / 'file', 'File exists'),
+        (tmp_path / 'link' / 'new.json', 'symlink'),
+        (tmp_path / 'dangling', 'symlink'),
+        (tmp_path / 'loop_a', 'symlink'),
+        (tmp_path / 'dir' / 'file' / 'new.json', 'non-directory'),
+        (f'{tmp_path}/dir/../new.json', 'parent'),
+        (tmp_path / ('n' * 300), 'too long'),
+    ):
+        with pytest.raises(bench.ValidationError, match=match):
+            bench.preflight_new_path(bad)
+    assert bench.preflight_new_path(tmp_path / 'missing' / 'deeper' / 'new.json').name == 'new.json'
+    seen = []
+    real = bench.os.lstat
+    monkeypatch.setattr(bench.os, 'lstat', lambda path: (seen.append(Path(path)), real(path))[1])
+    bench.preflight_new_path(tmp_path / 'a' / 'b' / 'c')
+    assert [path.name for path in seen][-3:] == ['a', 'b', 'c']
+
+
+def test_cli_rejects_an_output_behind_a_symlink_before_publishing(tmp_path, capsys):
+    real = tmp_path / 'real'
+    real.mkdir()
+    (tmp_path / 'alias').symlink_to(real)
+    journal = _write_rows(tmp_path, _journal_rows(bench.HELDOUT_SEEDS))
+    with pytest.raises(SystemExit) as rejected:
+        _main()(['--publish-from-journal', str(journal), '--out', str(tmp_path / 'alias' / 'out.json')])
+    assert rejected.value.code == 2
+    assert 'symlink' in capsys.readouterr().err
+    assert list(real.iterdir()) == []

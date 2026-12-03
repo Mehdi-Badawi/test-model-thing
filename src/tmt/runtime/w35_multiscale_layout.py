@@ -13,6 +13,8 @@ import math
 import multiprocessing
 import os
 import random
+import secrets
+import stat
 import statistics
 import subprocess
 import time
@@ -26,6 +28,7 @@ import mlx.optimizers as optim
 from mlx.utils import tree_flatten
 
 from tmt.model.w31_unsup_salience_sparse import sparse_selection
+from tmt.util.validation import ValidationError
 from tmt.model.w32b_retention_neural import NeuralReader, TransitionUtility
 from tmt.model.w33_generalized_kv import ContextReader, ContextSurprise
 from tmt.model.w35_multiscale_kv import BranchProfile, MultiScaleReader, ending_windows, overlap_scores, teacher_index
@@ -72,35 +75,80 @@ DISTILL_STEPS = w33.DISTILL_STEPS
 make_episode = w33.make_episode
 
 
+class W35ValidationError(ValidationError, ValueError):
+    """Validation failure that the CLI maps to exit 2 and older callers still catch as ValueError."""
+
+
 def _as_tuple(values, label):
     """Accept only an exact list or tuple, then keep an immutable snapshot."""
-    if type(values) not in (tuple, list):
+    if not (type(values) is tuple or type(values) is list):
         raise ValueError(f'{label} must be a tuple or list')
     return tuple(values)
+
+
+_PATH_ERRORS = {
+    errno.ELOOP: 'symlink cycle',
+    errno.ENOTDIR: 'a non-directory component',
+    errno.ENAMETOOLONG: 'a component or path that is too long',
+}
+
+
+def _prefix_states(raw, label):
+    """lstat every raw prefix component through the leaf. Nothing stops early on ENOENT.
+
+    Returns one entry per component: True when it exists as a real entry and
+    False when it is absent. A symlink at any level, dangling or not, is rejected.
+    """
+    if not isinstance(raw, Path):
+        raise W35ValidationError(f'{label} must be a path')
+    if any(part == '..' for part in raw.parts):
+        raise W35ValidationError(f'{label} contains a parent segment')
+    states = []
+    cursor = Path(raw.anchor) if raw.anchor else Path()
+    parts = raw.parts[1:] if raw.anchor else raw.parts
+    for part in parts:
+        cursor = cursor / part
+        try:
+            info = os.lstat(cursor)
+        except FileNotFoundError:
+            states.append(False)
+            continue
+        except OSError as exc:
+            reason = _PATH_ERRORS.get(exc.errno)
+            if reason is None:
+                raise W35ValidationError(f'{label} cannot be inspected: {exc}') from exc
+            raise W35ValidationError(f'{label} contains {reason}') from exc
+        if stat.S_ISLNK(info.st_mode):
+            raise W35ValidationError(f'{label} contains a symlink')
+        states.append(True)
+        if len(states) < len(parts) and not stat.S_ISDIR(info.st_mode):
+            raise W35ValidationError(f'{label} contains a non-directory component')
+    return states
+
+
+def preflight_new_path(text, label='output'):
+    """Return a Path for a destination that must not exist yet, or raise W35ValidationError."""
+    if type(text) is not str and not isinstance(text, os.PathLike):
+        raise W35ValidationError(f'{label} must be a path')
+    raw = Path(text)
+    states = _prefix_states(raw, label)
+    if states and states[-1]:
+        raise W35ValidationError(f'File exists: {raw}')
+    return raw
 
 
 def resolve_pinned_lock(text):
     """Return the canonical lock path, or reject aliases, parent segments, and symlink cycles."""
     if type(text) is not str:
-        raise ValueError('held-out mode requires the canonical lock path')
+        raise W35ValidationError('held-out mode requires the canonical lock path')
     raw = Path(text)
     if any(part == '..' for part in raw.parts):
-        raise ValueError('lock path contains a parent segment')
+        raise W35ValidationError('lock path contains a parent segment')
     if text != CANONICAL_LOCK:
-        raise ValueError('held-out mode requires the canonical lock path')
+        raise W35ValidationError('held-out mode requires the canonical lock path')
     if not raw.is_absolute():
-        raise ValueError('lock path must be absolute')
-    cursor = Path(raw.anchor)
-    for part in raw.parts[1:]:
-        cursor = cursor / part
-        try:
-            linked = cursor.is_symlink()
-        except OSError as exc:
-            if exc.errno == errno.ELOOP:
-                raise ValueError('lock path contains a symlink cycle') from exc
-            raise
-        if linked:
-            raise ValueError('lock path contains a symlink')
+        raise W35ValidationError('lock path must be absolute')
+    _prefix_states(raw, 'lock path')
     try:
         resolved = raw.resolve(strict=False)
     except RuntimeError as exc:
@@ -148,7 +196,7 @@ def conflicts_with_lock(out, lock):
 
 def _reject_nonfinite(value):
     if type(value) is float and not math.isfinite(value):
-        raise ValueError('non-finite JSON value')
+        raise W35ValidationError('non-finite JSON value')
     if isinstance(value, dict):
         for item in value.values():
             _reject_nonfinite(item)
@@ -349,7 +397,10 @@ def dev_teacher_diagnostic(seed):
     result = {}
     for regime in REGIMES:
         for ratio in w31.RATIOS:
-            counts = dict(probes=0, bag_matches=0, bag_older=0, identity_matches=0, identity_older=0)
+            counts = dict(
+                probes=0, bag_matches=0, bag_older=0, bag_mismatch=0,
+                identity_matches=0, identity_older=0, identity_mismatch=0,
+            )
             for cell in w31.CELLS:
                 for span in w31.SPANS:
                     episodes = _probe_episodes(seed, regime, ratio, cell, span, HP.per_cell)
@@ -378,8 +429,104 @@ def dev_teacher_diagnostic(seed):
                         selected = mx.take_along_axis(padded, choice[..., None], axis=-1)[..., 0]
                         counts[f'{name}_matches'] += int((latest > 0).sum().item())
                         counts[f'{name}_older'] += int(((selected > 0) & (selected < latest)).sum().item())
+                        # Exact inequality against the reference also counts a null choice when a
+                        # match exists and a non-null choice when none does.
+                        counts[f'{name}_mismatch'] += int((selected != latest).sum().item())
             result[regime, ratio] = counts
     return result
+
+
+def dev_distillation_audit(seed, logits_fn=None):
+    """Count teacher versus attention-argmax disagreements on a dev seed's distillation batches.
+
+    Uses the same last ``DISTILL_STEPS`` batches, tied bank, and positions as calibration. Only
+    development seeds are accepted. ``logits_fn(reader, inputs, positions, slots, valid, rarity,
+    identity, witness)`` replaces the reader's attention to audit an older implementation.
+    """
+    if type(seed) is not int or seed not in DEV_SEEDS:
+        raise ValueError('distillation audit accepts only development seeds')
+    batches = list(w31.train_batches(seed, HP))
+    writer = BranchProfile(stream for batch in batches for stream in batch)
+    vocab = w32.build_model(seed, HP).encoder.embed.weight.shape[0]
+    mx.random.seed(seed + 30000)
+    reader = MultiScaleReader(vocab, READER_WIDTH)
+    rarity = _rarity(writer, vocab)
+    witness = _witness(writer, vocab)
+    _fit_multi_representation(reader, rarity, batches)
+    bank = replace(BANK, cutoff=TIED_CUTOFF)
+    if logits_fn is None:
+        def logits_fn(module, inputs, positions, slots, valid, rate, identity, gate):
+            return module.attention_logits(inputs, positions, slots, valid, rate, identity=identity, witness=gate)
+    counts = dict(
+        positions=0, selected=0, bag_mismatch=0, identity_mismatch=0,
+        first_batch_positions=0, first_batch_selected=0, first_batch_mismatch=0,
+    )
+    for index, raw in enumerate(batches[-DISTILL_STEPS:]):
+        tokens = w31.pad_tokens(raw)
+        inputs, successors = tokens[:, :-1], tokens[:, 1:]
+        positions = mx.broadcast_to(mx.arange(inputs.shape[1]), inputs.shape)
+        trace = bank_trace(MULTI, writer, reader, bank, raw, inputs, rarity)
+        slots, valid = trace['index'], trace['valid']
+        bag, identity = reader.teachers(inputs, positions, slots, valid, rarity, witness)
+        real = successors != 0
+        counts['positions'] += int(real.sum().item())
+        counts['selected'] += int((real & (identity < slots.shape[-1])).sum().item())
+        if index == 0:
+            counts['first_batch_positions'] = int(real.sum().item())
+            counts['first_batch_selected'] = int((real & (identity < slots.shape[-1])).sum().item())
+        for name, teacher, flag in (('bag', bag, False), ('identity', identity, True)):
+            logits = logits_fn(reader, inputs, positions, slots, valid, rarity, flag, witness)
+            miss = int((real & (mx.argmax(logits, axis=-1) != teacher)).sum().item())
+            counts[f'{name}_mismatch'] += miss
+            if index == 0:
+                counts['first_batch_mismatch'] += miss
+    return counts
+
+
+def dev_final_query_audit(seed, logits_fn=None):
+    """Teacher versus attention-argmax disagreements at the final queries of a dev seed's probes.
+
+    Slots are masked as ``MultiScaleReader.__call__`` masks them (inside the causal window, at or
+    after the query, or marked invalid are replaced by the null placeholder). Only development
+    seeds are accepted. ``logits_fn`` replaces the attention, as in ``dev_distillation_audit``.
+    """
+    if type(seed) is not int or seed not in DEV_SEEDS:
+        raise ValueError('final-query audit accepts only development seeds')
+    batches = list(w31.train_batches(seed, HP))
+    writer = BranchProfile(stream for batch in batches for stream in batch)
+    vocab = w32.build_model(seed, HP).encoder.embed.weight.shape[0]
+    mx.random.seed(seed + 30000)
+    reader = MultiScaleReader(vocab, READER_WIDTH)
+    rarity = _rarity(writer, vocab)
+    witness = _witness(writer, vocab)
+    _fit_multi_representation(reader, rarity, batches)
+    bank = replace(BANK, cutoff=TIED_CUTOFF)
+    if logits_fn is None:
+        def logits_fn(module, inputs, positions, slots, valid, rate, identity, gate):
+            return module.attention_logits(inputs, positions, slots, valid, rate, identity=identity, witness=gate)
+    counts = dict(probes=0, selected=0, mismatch=0)
+    for regime in REGIMES:
+        for ratio in w31.RATIOS:
+            for cell in w31.CELLS:
+                for span in w31.SPANS:
+                    episodes = _probe_episodes(seed, regime, ratio, cell, span, HP.per_cell)
+                    prefixes = [ep.text[:-1] for ep in episodes]
+                    tokens = w31.pad_tokens(prefixes)
+                    positions = mx.array([len(prefix) - 1 for prefix in prefixes])[:, None]
+                    rows = mx.arange(len(prefixes))[:, None]
+                    trace = bank_trace(MULTI, writer, reader, bank, prefixes, tokens, rarity)
+                    slots = trace['index'][rows, positions].astype(mx.int64)
+                    valid = trace['valid'][rows, positions]
+                    live = valid & (slots > 0) & (slots <= positions[..., None] - bank.window) & (
+                        slots < tokens.shape[1]
+                    )
+                    safe = mx.where(live, slots, mx.zeros((), dtype=mx.int64))
+                    _bag, teacher = reader.teachers(tokens, positions, safe, live, rarity, witness)
+                    logits = logits_fn(reader, tokens, positions, safe, live, rarity, True, witness)
+                    counts['probes'] += len(prefixes)
+                    counts['selected'] += int((teacher < safe.shape[-1]).sum().item())
+                    counts['mismatch'] += int((mx.argmax(logits, axis=-1) != teacher).sum().item())
+    return counts
 
 
 def _default_cell_pairs():
@@ -450,6 +597,15 @@ def seed_metric(row, regime, ratio, cell, arm, metric):
     if metric == 'bank_hit':
         return statistics.mean(span[arm]['bank'][metric] for span in spans)
     if metric == 'acc_given_hit':
+        # Preregistered: the within-seed mean of equal-sized span cells. A span with no hit is undefined
+        # and is left out, so a seed is undefined only when no span has a hit.
+        rates = [
+            span[arm]['reader']['hit_correct'] / span[arm]['bank']['hits']
+            for span in spans if span[arm]['bank']['hits']
+        ]
+        return statistics.mean(rates) if rates else None
+    if metric == 'acc_given_hit_pooled':
+        # Hit-weighted pooling over the seed's spans. This is the pre-remediation statistic, kept for audit.
         hits = sum(span[arm]['bank']['hits'] for span in spans)
         return sum(span[arm]['reader']['hit_correct'] for span in spans) / hits if hits else None
     return statistics.mean(span[arm]['reader'][metric] for span in spans)
@@ -490,6 +646,36 @@ def paired_results(rows):
     return results
 
 
+def conditional_reconciliation(rows):
+    """Holm for recall given a hit under both aggregations, plus every decision that differs.
+
+    ``equal_span`` is the preregistered within-seed mean of per-span rates. ``hit_weighted`` pools
+    hit_correct over hits inside a seed. Both use the same 72-test family and the same Holm routine.
+    """
+    families = {}
+    for name, metric in (('equal_span', 'acc_given_hit'), ('hit_weighted', 'acc_given_hit_pooled')):
+        family = [
+            _comparison(rows, metric, regime, ratio, cell, baseline)
+            for regime in REGIMES for ratio in w31.RATIOS for cell in w31.CELLS for baseline in BASELINES
+        ]
+        w31.holm_p_values([
+            entry if entry['p_raw'] is not None else
+            dict(p_raw=1.0, se_diff=0.0, mean_diff=0.0, df=len(rows) - 1)
+            for entry in family
+        ])
+        families[name] = family
+    changes = []
+    for left, right in zip(families['equal_span'], families['hit_weighted']):
+        def rejects(item):
+            return item['p_holm'] is not None and item['p_holm'] < 0.05
+        if rejects(left) != rejects(right) or (left['mean_diff'] is None) != (right['mean_diff'] is None):
+            changes.append(dict(
+                regime=left['regime'], ratio=left['ratio'], cell=left['cell'], baseline=left['arm_b'],
+                equal_span_rejects=rejects(left), hit_weighted_rejects=rejects(right),
+            ))
+    return dict(families=families, decision_changes=changes)
+
+
 def pooled_disclosure(rows):
     """Seed-mean rates are the Holm statistics. Pooled ratios are reported beside them."""
     disclosed = []
@@ -505,6 +691,9 @@ def pooled_disclosure(rows):
                     given = [
                         seed_metric(row, regime, ratio, cell, arm, 'acc_given_hit') for row in rows
                     ]
+                    pooled_given = [
+                        seed_metric(row, regime, ratio, cell, arm, 'acc_given_hit_pooled') for row in rows
+                    ]
                     disclosed.append(dict(
                         regime=regime, ratio=ratio, cell=cell, arm=arm, probes=probes, hits=hits,
                         seed_mean_recall=statistics.mean(
@@ -517,6 +706,9 @@ def pooled_disclosure(rows):
                         pooled_bank_hit=hits / probes if probes else None,
                         seed_mean_acc_given_hit=statistics.mean(value for value in given if value is not None)
                         if any(value is not None for value in given) else None,
+                        seed_mean_acc_given_hit_pooled=statistics.mean(
+                            value for value in pooled_given if value is not None
+                        ) if any(value is not None for value in pooled_given) else None,
                         pooled_acc_given_hit=hit_correct / hits if hits else None,
                         unrestricted_recall=statistics.mean(
                             seed_metric(row, regime, ratio, cell, arm, 'unrestricted_recall') for row in rows
@@ -622,16 +814,30 @@ def frozen_identity(commit):
 def acquire_lock(identity, pinned=None, seeds=None):
     pinned = HELDOUT_LOCK if pinned is None else Path(pinned)
     seeds = _as_tuple(HELDOUT_SEEDS if seeds is None else seeds, 'seeds')
-    with w31.exclusive_file(pinned) as handle:
-        w31.write_json(handle, dict(
-            lock=CANONICAL_LOCK, freeze=identity, seeds=seeds, pid=os.getpid(),
-            started_unix=time.time(), host=os.uname().nodename, distro=os.environ.get('WSL_DISTRO_NAME'),
-        ))
+    write_json_excl(pinned, dict(
+        lock=CANONICAL_LOCK, freeze=identity, seeds=seeds, pid=os.getpid(),
+        started_unix=time.time(), host=os.uname().nodename, distro=os.environ.get('WSL_DISTRO_NAME'),
+    ))
 
 
 def load_journal(path):
     """Reload a worker journal and order it by seed, not by completion."""
-    rows = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines() if line]
+    def refuse(token):
+        raise W35ValidationError(f'journal contains the non-finite constant {token}')
+
+    rows = []
+    for number, line in enumerate(Path(path).read_text(encoding='utf-8').splitlines(), start=1):
+        if not line:
+            continue
+        try:
+            row = json.loads(line, parse_constant=refuse)
+        except json.JSONDecodeError as exc:
+            raise W35ValidationError(f'journal line {number} is not valid JSON: {exc}') from exc
+        if type(row) is not dict:
+            raise W35ValidationError(f'journal line {number} is not a JSON object')
+        if type(row.get('seed')) is not int:
+            raise W35ValidationError(f'journal line {number} has no integer seed')
+        rows.append(row)
     rows.sort(key=lambda row: row['seed'])
     return rows
 
@@ -670,9 +876,72 @@ def _require_held_out_grid(hp, bank, workers, seeds):
         raise ValueError('held-out mode requires four workers')
 
 
+ROW_KEYS = frozenset(('seed', 'losses', 'cells', 'train_sec', 'seconds', 'params', 'cutoff', 'carried_contexts'))
+OPTIONAL_BANK_KEYS = frozenset(('old_hit',))
+OPTIONAL_READER_KEYS = frozenset(('obsolete',))
+RATE_TOLERANCE = 1e-9
+
+
+def _is_count(value):
+    return type(value) is int and value >= 0
+
+
+def _is_number(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def _rate_matches(cached, numerator, denominator):
+    if denominator == 0:
+        return cached is None
+    return _is_number(cached) and abs(cached - numerator / denominator) <= RATE_TOLERANCE
+
+
+def _check_scores(bank, reader, location):
+    """Reject impossible counts and cached rates that disagree with the counts."""
+    for key in ('n', 'hits', 'misses', 'code_offers', 'code_writes', 'code_displaced_defs',
+                'definition_offers', 'definition_writes'):
+        if not _is_count(bank[key]):
+            raise W35ValidationError(f'bank count {key} is not a non-negative integer at {location}')
+    for key in ('n', 'correct', 'hit_correct', 'miss_correct'):
+        if not _is_count(reader[key]):
+            raise W35ValidationError(f'reader count {key} is not a non-negative integer at {location}')
+    n, hits, misses = bank['n'], bank['hits'], bank['misses']
+    if hits > n or misses != n - hits:
+        raise W35ValidationError(f'hits and misses are not a partition of n at {location}')
+    if reader['n'] != n:
+        raise W35ValidationError(f'reader and bank disagree on n at {location}')
+    hit_correct, miss_correct = reader['hit_correct'], reader['miss_correct']
+    if hit_correct > hits or miss_correct > misses or reader['correct'] != hit_correct + miss_correct:
+        raise W35ValidationError(f'correct counts are out of range at {location}')
+    if bank['code_writes'] > bank['code_offers'] or bank['definition_writes'] > bank['definition_offers']:
+        raise W35ValidationError(f'writes exceed offers at {location}')
+    if not _rate_matches(bank['bank_hit'], hits, n):
+        raise W35ValidationError(f'bank_hit disagrees with hits/n at {location}')
+    if not _rate_matches(reader['recall'], reader['correct'], n):
+        raise W35ValidationError(f'recall disagrees with correct/n at {location}')
+    if not _rate_matches(reader['acc_given_hit'], hit_correct, hits):
+        raise W35ValidationError(f'acc_given_hit disagrees with hit_correct/hits at {location}')
+    if not _rate_matches(reader['acc_given_miss'], miss_correct, misses):
+        raise W35ValidationError(f'acc_given_miss disagrees with miss_correct/misses at {location}')
+    if not _is_number(reader['unrestricted_recall']) or not 0.0 <= reader['unrestricted_recall'] <= 1.0:
+        raise W35ValidationError(f'unrestricted_recall is not a rate at {location}')
+    for key in OPTIONAL_BANK_KEYS & bank.keys():
+        if not _is_number(bank[key]) or not 0.0 <= bank[key] <= 1.0:
+            raise W35ValidationError(f'{key} is not a rate at {location}')
+    for key in OPTIONAL_READER_KEYS & reader.keys():
+        if not _is_number(reader[key]) or not 0.0 <= reader[key] <= 1.0:
+            raise W35ValidationError(f'{key} is not a rate at {location}')
+
+
 def _require_complete_rows(rows, seeds, per_cell, cell_pairs):
+    if any(type(row) is not dict for row in rows):
+        raise W35ValidationError('journal rows must be JSON objects')
     if not _same_grid(tuple(row.get('seed') for row in rows), seeds):
         raise ValueError('incomplete grid or invalid seed identities')
+    for row in rows:
+        if row.keys() != ROW_KEYS:
+            missing, extra = sorted(ROW_KEYS - row.keys()), sorted(row.keys() - ROW_KEYS)
+            raise W35ValidationError(f'row {row["seed"]} keys differ: missing {missing}, extra {extra}')
     params = rows[0].get('params')
     if not isinstance(params, dict) or any(row.get('params') != params for row in rows):
         raise ValueError('parameter counts differ across seeds')
@@ -695,15 +964,28 @@ def _require_complete_rows(rows, seeds, per_cell, cell_pairs):
                 check_grid(child, axes[1:], (*location, key))
         else:
             require_keys(node, ('bank', 'reader'), location)
+            optional = dict(bank=OPTIONAL_BANK_KEYS, reader=OPTIONAL_READER_KEYS)
             for kind, scores in node.items():
                 if not isinstance(scores, dict) or not set(metric_keys[kind]) <= set(scores):
-                    raise ValueError(f'missing metric keys at {location}, {kind}')
+                    raise W35ValidationError(f'missing metric keys at {location}, {kind}')
+                unknown = set(scores) - set(metric_keys[kind]) - optional[kind]
+                if unknown:
+                    raise W35ValidationError(f'unexpected metric keys {sorted(unknown)} at {location}, {kind}')
                 count = scores.get('n')
                 if type(count) is not int or count != per_cell:
-                    raise ValueError(f'incomplete probe count at {location}, {kind}')
+                    raise W35ValidationError(f'incomplete probe count at {location}, {kind}')
+            _check_scores(node['bank'], node['reader'], location)
 
     for row in rows:
         check_grid(row.get('cells'), dimensions, (row['seed'],))
+        for name in ('losses', 'params', 'cutoff'):
+            if not isinstance(row[name], dict):
+                raise W35ValidationError(f'row {row["seed"]} field {name} must be an object')
+        for name in ('train_sec', 'seconds'):
+            if not _is_number(row[name]):
+                raise W35ValidationError(f'row {row["seed"]} field {name} must be a finite number')
+        if not _is_count(row['carried_contexts']):
+            raise W35ValidationError(f'row {row["seed"]} carried_contexts must be a non-negative integer')
 
 
 def _build_payload(rows, mode, seeds, hp, bank, workers, cell_pairs, *, niceness=None, freeze=None, wall_sec=None):
@@ -718,15 +1000,16 @@ def _build_payload(rows, mode, seeds, hp, bank, workers, cell_pairs, *, niceness
         statistic=(
             'Holm uses paired within-seed rates of w35_multiscale_kv minus each baseline. '
             'An unavailable conditional contrast stays in the family through a placeholder '
-            'p_raw of 1.0 and therefore ranks last. disclosure.pooled_* is the count ratio '
-            'and is not the test statistic.'
+            'p_raw of 1.0 and therefore ranks last. Recall given a hit is the within-seed mean of '
+            'per-span rates (acc_given_hit); acc_given_hit_pooled is the hit-weighted ratio kept for '
+            'audit. disclosure.pooled_* is the count ratio and is not the test statistic.'
         ),
     )
 
 
 def _guard_publish_path(out, lock=CANONICAL_LOCK):
     if conflicts_with_lock(out, lock):
-        raise ValueError(f'output collides with the held-out lock: {out}')
+        raise W35ValidationError(f'output collides with the held-out lock: {out}')
 
 
 def rebuild_from_journal(journal, cell_pairs=None):
@@ -740,31 +1023,50 @@ def rebuild_from_journal(journal, cell_pairs=None):
     return _build_payload(load_journal(Path(journal)), 'held_out', seeds, HP, BANK, _FROZEN_WORKERS, cell_pairs)
 
 
-def publish_payload(out, payload):
-    """Serialize without NaN or Inf, then publish by an exclusive temp rename."""
+def write_json_excl(path, payload):
+    """Write complete JSON to a short sibling staging file, then link it into place.
+
+    ``os.link`` never replaces an existing entry, so the first writer wins and a reader never sees a
+    partial file. The staging name has a fixed length, so a long destination name cannot overflow it.
+    Raises FileExistsError when ``path`` already exists, even as a dangling symlink.
+    """
     _reject_nonfinite(payload)
     text = json.dumps(payload, indent=2, allow_nan=False) + '\n'
-    out = Path(out)
-    if out.exists() or out.is_symlink():
-        raise FileExistsError(f'File exists: {out}')
-    temporary = out.with_name(f'.{out.name}.{os.getpid()}.tmp')
-    fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+    path = Path(path)
+    staging = path.with_name(f'.w35-{secrets.token_hex(8)}.tmp')
+    fd = os.open(staging, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
     try:
         with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as handle:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary, out)
-    except Exception:
-        if temporary.exists() or temporary.is_symlink():
-            temporary.unlink()
-        raise
-    return out
+        os.link(staging, path)
+    finally:
+        try:
+            os.unlink(staging)
+        except FileNotFoundError:
+            pass
+    return path
+
+
+def publish_payload(out, payload):
+    """Publish a payload without NaN or Inf and never overwrite an existing destination."""
+    out = preflight_new_path(out, 'output')
+    try:
+        return write_json_excl(out, payload)
+    except FileExistsError as exc:
+        raise W35ValidationError(f'File exists: {out}') from exc
 
 
 def publish_from_journal(journal, out):
     _guard_publish_path(out)
-    payload = rebuild_from_journal(journal)
+    try:
+        payload = rebuild_from_journal(journal)
+    except ValidationError:
+        raise
+    except (KeyError, TypeError, ValueError, AttributeError, IndexError, ArithmeticError,
+            statistics.StatisticsError) as exc:
+        raise W35ValidationError(f'journal is not a valid held-out journal: {type(exc).__name__}: {exc}') from exc
     publish_payload(out, payload)
     return payload
 
@@ -817,8 +1119,13 @@ def run_benchmark(mode, workers, *, hp=HP, bank=BANK, freeze=None, dev_name='dev
         for path in (out, journal):
             if conflicts_with_lock(path, pinned):
                 raise SystemExit(2)
-    if any(path.exists() or path.is_symlink() for path in (out, journal)):
-        raise FileExistsError('output or journal already exists')
+    for path in (out, journal):
+        try:
+            preflight_new_path(path, 'output or journal')
+        except W35ValidationError as exc:
+            if 'File exists' in str(exc):
+                raise FileExistsError('output or journal already exists') from exc
+            raise
     identity = frozen_identity(freeze) if mode == 'held_out' else None
     if mode == 'held_out':
         acquire_lock(identity, pinned, seeds)

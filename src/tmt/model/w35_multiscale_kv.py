@@ -218,7 +218,10 @@ class MultiScaleReader(nn.Module):
         slot_windows = windows[slot_rows, pred_at]
         key_bag = _bag(self.key, slot_windows, rarity)
         bag = mx.sum(query_bag[..., None, :] * key_bag, axis=-1)
-        exact = predecessor == query_byte[..., None]
+        # Invalid and null slots carry a placeholder predecessor (position 0). They must
+        # not count as an exact match, or one could suppress every valid overlap match.
+        eligible = valid & (slot_i > 0)
+        exact = eligible & (predecessor == query_byte[..., None])
         cosine = mx.where(exact, one, bag) if identity else bag
         scale = mx.exp(mx.clip(self.log_scale, 2.0, 4.0))
         # A one-step newer match beats any cosine gap inside the clipped scale.
@@ -229,13 +232,13 @@ class MultiScaleReader(nn.Module):
             matched = mx.where(mx.any(exact, axis=-1, keepdims=True), exact, positive)
         else:
             matched = positive
-        live = valid & (slot_i > 0) & matched
+        live = eligible & matched
         memory = mx.where(live, ranked, -1e9)
         null = mx.broadcast_to(scale * mx.clip(self.null_cosine, 0.0, 1.0), (*positions.shape, 1))
         return mx.concatenate([memory, null], axis=-1)
 
-    def distillation_loss(self, tokens, positions, slots, valid, rarity, witness=None):
-        inputs, successors = tokens[:, :-1], tokens[:, 1:]
+    def teachers(self, inputs, positions, slots, valid, rarity, witness=None):
+        """The bag and identity teacher choices over ``inputs`` (null slot index is the last)."""
         windows, rarity, gate = self._prepared(inputs, rarity, witness)
         rows = mx.arange(inputs.shape[0])[:, None]
         slot_rows = mx.arange(inputs.shape[0])[:, None, None]
@@ -251,6 +254,12 @@ class MultiScaleReader(nn.Module):
         identity_teacher = mx.stop_gradient(teacher_index(
             query_windows, slot_windows, query_byte, predecessor, slots, valid, gate, identity=True,
         ))
+        return bag_teacher, identity_teacher
+
+    def distillation_loss(self, tokens, positions, slots, valid, rarity, witness=None):
+        inputs, successors = tokens[:, :-1], tokens[:, 1:]
+        bag_teacher, identity_teacher = self.teachers(inputs, positions, slots, valid, rarity, witness)
+        rarity = mx.stop_gradient(rarity)
         bag_logits = self.attention_logits(
             inputs, positions, slots, valid, rarity, identity=False, witness=witness,
         )

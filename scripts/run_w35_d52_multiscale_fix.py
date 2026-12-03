@@ -3,6 +3,7 @@
 import argparse
 from dataclasses import replace
 
+from tmt.util.validation import ValidationError
 from tmt.runtime.w35_multiscale_layout import BANK, HP, lock_is_canonical, publish_from_journal, run_benchmark
 
 
@@ -25,7 +26,7 @@ def main(argv=None):
             parser.error('--publish-from-journal requires --out and takes no run options')
         try:
             publish_from_journal(args.publish_from_journal, args.out)
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, ValidationError) as exc:
             parser.error(str(exc))
         return
     if args.out is not None:
@@ -44,7 +45,7 @@ def main(argv=None):
             args.mode, args.workers or 4, hp=hp, bank=BANK, freeze=args.freeze,
             dev_name=args.dev_name or 'dev', lock=args.lock,
         )
-    except (FileExistsError, ValueError) as exc:
+    except (OSError, ValueError, ValidationError) as exc:
         parser.error(str(exc))
 
 
