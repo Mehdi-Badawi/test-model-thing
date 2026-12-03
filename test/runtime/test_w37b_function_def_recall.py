@@ -450,12 +450,12 @@ QUALITY = {bench.RECURRENT: 0.1, bench.SWA: 0.1, bench.SUMMARY: 0.5, bench.ROBIN
 def _probe(arm, per_cell, index, load):
     exact = min(per_cell, round(per_cell * QUALITY[arm]) + index % 3)
     probe = dict(
-        n=per_cell, exact=exact, ast=per_cell - index % 2, semantic=exact, obsolete=0,
+        n=per_cell, exact=exact, ast=max(exact, per_cell - index % 2), semantic=exact, obsolete=0,
         ubits=round((8.0 - 4.0 * QUALITY[arm] + 0.01 * index) * per_cell * bench.GENERATED * bench.MICRO), terminated=exact, generated=['+1\n'],
     )
     if arm in bench.BANK_ARMS:
         probe['bank'] = dict(
-            hits=exact, hit_correct=max(0, exact - 1), valid_slots=16 * per_cell, pointer_ok=exact,
+            hits=exact, hit_correct=exact if exact == per_cell else max(0, exact - 1), valid_slots=16 * per_cell, pointer_ok=exact,
             code_slots=0 if load == 0.0 else per_cell * (3 if arm == bench.SUMMARY else 1) + index % 2,
         )
     return probe
@@ -809,6 +809,119 @@ def test_recovery_reads_the_freeze_only_from_a_complete_lock(tmp_path):
         bench.recover_freeze(lock)
     with pytest.raises(ValidationError):
         bench.recover_freeze(tmp_path / 'missing')
+
+
+def _set(rows, seed_index, **fields):
+    rows[seed_index]['cells']['0.0']['revised']['48'][bench.ROBIN].update(fields)
+    return rows[seed_index]['cells']['0.0']['revised']['48'][bench.ROBIN]
+
+
+def _unrevised(rows, **fields):
+    node = rows[1]['cells']['0.0']['unrevised']['48'][bench.SWA]
+    node.update(fields)
+
+
+def _impossible_exact_hit(rows):
+    _set(rows, 0, exact=0, semantic=0, hit_correct=1, hits=1)['bank'].update(hit_correct=1, hits=1)
+
+
+def _impossible_semantic(rows):
+    _set(rows, 0, exact=3, semantic=2, ast=4)
+
+
+def _impossible_ast(rows):
+    _set(rows, 0, exact=2, semantic=4, ast=3)
+
+
+def _impossible_unrevised_obsolete(rows):
+    _unrevised(rows, obsolete=1)
+
+
+def _impossible_obsolete_sum(rows):
+    _set(rows, 0, exact=bench.HP.per_cell, semantic=bench.HP.per_cell, ast=bench.HP.per_cell, obsolete=1)
+
+
+def _impossible_nonhit_exact(rows):
+    node = _set(rows, 0, exact=bench.HP.per_cell, semantic=bench.HP.per_cell, ast=bench.HP.per_cell)
+    node['bank'].update(hits=bench.HP.per_cell, hit_correct=bench.HP.per_cell - 1)
+
+
+def _float_param_later_seed(rows):
+    rows[3]['params'][bench.SUMMARY] = float(rows[3]['params'][bench.SUMMARY])
+
+
+def _huge_ubits(rows):
+    _set(rows, 2, ubits=10 ** 400)
+
+
+IMPOSSIBLE = [
+    _impossible_exact_hit, _impossible_semantic, _impossible_ast, _impossible_unrevised_obsolete,
+    _impossible_obsolete_sum, _impossible_nonhit_exact, _float_param_later_seed, _huge_ubits,
+]
+
+
+@pytest.mark.parametrize('mutate', IMPOSSIBLE, ids=lambda f: f.__name__.lstrip('_'))
+def test_impossible_scorer_counts_params_and_ubits_are_validation_errors(mutate):
+    rows = _rows(bench.HELDOUT_SEEDS)
+    bench._require_complete_rows(rows, bench.HELDOUT_SEEDS, bench.HP.per_cell)
+    mutate(rows)
+    with pytest.raises(bench.JournalError):
+        bench._require_complete_rows(rows, bench.HELDOUT_SEEDS, bench.HP.per_cell)
+
+
+@pytest.mark.parametrize('mutate', IMPOSSIBLE, ids=lambda f: f.__name__.lstrip('_'))
+def test_cli_exits_two_cleanly_for_impossible_journal_counts(tmp_path, monkeypatch, capsys, mutate):
+    root, lock = _patched_lock(monkeypatch, tmp_path)
+    _secure_root(root)
+    _write_lock(lock)
+    rows = _rows(bench.HELDOUT_SEEDS)
+    mutate(rows)
+    journal = tmp_path / 'recorded.rows.jsonl'
+    _write_journal(journal, rows)
+    out = root / 'held_out.json'
+    with pytest.raises(SystemExit) as rejected:
+        _main()(['--publish-from-journal', str(journal), '--out', str(out)])
+    assert rejected.value.code == 2
+    stderr = capsys.readouterr().err
+    assert 'Traceback' not in stderr and 'OverflowError' not in stderr and stderr.strip()
+    assert not out.exists()
+
+
+def test_malformed_journal_json_raises_a_journal_error(tmp_path):
+    journal = tmp_path / 'j'
+    journal.write_text('{not json\n')
+    with pytest.raises(bench.JournalError, match = 'unreadable journal') as caught:
+        bench.load_journal(journal)
+    assert isinstance(caught.value, ValidationError)
+
+
+BAD_FREEZES = [
+    {**FREEZE, 'commit': 'g' * 40}, {**FREEZE, 'commit': 'C' * 40},
+    {**FREEZE, 'lf_sha256': {**FREEZE['lf_sha256'], bench.FROZEN_FILES[0]: 'z' * 64}},
+    {**FREEZE, 'lf_sha256': {**FREEZE['lf_sha256'], bench.FROZEN_FILES[1]: 'D' * 64}},
+]
+
+
+@pytest.mark.parametrize('freeze', BAD_FREEZES, ids = range(len(BAD_FREEZES)))
+def test_non_hex_freeze_identities_are_refused_in_recovery_payload_and_cli(tmp_path, monkeypatch, capsys, freeze):
+    lock = tmp_path / 'lock'
+    _write_lock(lock, freeze=freeze)
+    with pytest.raises(ValidationError, match = 'freeze identity'):
+        bench.recover_freeze(lock)
+    with pytest.raises(ValidationError, match = 'freeze identity'):
+        bench._build_payload(
+            _rows(bench.HELDOUT_SEEDS), 'held_out', bench.HELDOUT_SEEDS, bench.HP, bench.BANK, 4, freeze=freeze,
+        )
+    root, run_lock = _patched_lock(monkeypatch, tmp_path)
+    _secure_root(root)
+    _write_lock(run_lock, freeze=freeze)
+    journal = tmp_path / 'recorded.rows.jsonl'
+    _write_journal(journal, _rows(bench.HELDOUT_SEEDS))
+    out = root / 'held_out.json'
+    with pytest.raises(SystemExit) as rejected:
+        _main()(['--publish-from-journal', str(journal), '--out', str(out)])
+    assert rejected.value.code == 2
+    assert 'Traceback' not in capsys.readouterr().err and not out.exists()
 
 
 def test_cli_exits_two_cleanly_for_a_null_bank_record(tmp_path, monkeypatch, capsys):
@@ -1229,7 +1342,7 @@ def test_dev_run_publishes_and_the_held_out_lock_is_single_use(tmp_path, monkeyp
     dev_rows = {row['seed']: row for row in _rows(bench.DEV_SEEDS, bench.HP.per_cell)}
     held_rows = {row['seed']: row for row in _rows(bench.HELDOUT_SEEDS, bench.HP.per_cell)}
     monkeypatch.setattr(bench, 'run_job', lambda seed, *_args: {**dev_rows, **held_rows}[seed])
-    monkeypatch.setattr(bench, 'frozen_identity', lambda freeze: {'commit': freeze, 'lf_sha256': {}})
+    monkeypatch.setattr(bench, 'frozen_identity', lambda freeze: {'commit': 'a' * 40, 'lf_sha256': {n: 'b' * 64 for n in bench.FROZEN_FILES}})
     dev = bench.run_benchmark('dev', 1)
     assert dev['mode'] == 'dev' and dev['seeds'] == list(bench.DEV_SEEDS)
     assert json.loads((root / 'dev.json').read_bytes())['rows'] == json.loads(json.dumps(dev['rows']))
@@ -1242,7 +1355,7 @@ def test_dev_run_publishes_and_the_held_out_lock_is_single_use(tmp_path, monkeyp
     )
     assert payload['status'] == 'complete' and payload['seeds'] == list(bench.HELDOUT_SEEDS)
     record = json.loads(lock.read_bytes())
-    assert record['freeze'] == {'commit': 'fixture', 'lf_sha256': {}}
+    assert record['freeze'] == {'commit': 'a' * 40, 'lf_sha256': {n: 'b' * 64 for n in bench.FROZEN_FILES}}
     published = (root / 'held_out.json').read_bytes()
     assert json.loads(published)['contrasts'] == json.loads(json.dumps(payload['contrasts']))
     with pytest.raises(ERRORS, match='already exists'):

@@ -21,6 +21,7 @@ import math
 import multiprocessing
 import os
 import random
+import re
 import secrets
 import stat
 import statistics
@@ -1054,7 +1055,7 @@ def load_journal(path):
         rows = [json.loads(line) for line in text.splitlines() if line]
         rows.sort(key=lambda row: row['seed'])
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise ValueError(f'unreadable journal: {exc}') from exc
+        raise JournalError(f'unreadable journal: {exc}') from exc
     return rows
 
 
@@ -1093,7 +1094,10 @@ def _require_complete_rows(rows, seeds, per_cell):
     if not _same_grid(tuple(row.get('seed') for row in rows), tuple(seeds)):
         raise JournalError('incomplete grid or invalid seed identities')
     params = rows[0].get('params')
-    if not isinstance(params, dict) or any(row.get('params') != params for row in rows):
+    if not isinstance(params, dict) or any(
+        type(row.get('params')) is not dict or row['params'] != params
+        or any(type(row['params'][key]) is not type(params[key]) for key in params) for row in rows
+    ):
         raise JournalError('parameter counts differ across seeds')
     if params.keys() != {*ARMS, 'base', 'reader', 'spread'}:
         raise JournalError('parameter record is incomplete or has unregistered keys')
@@ -1124,6 +1128,16 @@ def _require_complete_rows(rows, seeds, per_cell):
                     raise JournalError(f'invalid {field} count at {location}')
             if type(node.get('ubits')) is not int or node['ubits'] < 0:
                 raise JournalError(f'invalid ubits at {location}')
+            try:
+                finite = math.isfinite(float(node['ubits']))
+            except OverflowError as exc:
+                raise JournalError(f'ubits is not finite at {location}') from exc
+            if not finite:
+                raise JournalError(f'ubits is not finite at {location}')
+            if not node['exact'] <= node['semantic'] <= node['ast'] <= count:
+                raise JournalError(f'inconsistent scorer counts at {location}')
+            if node['exact'] + node['obsolete'] > count or (location[2] == 'unrevised' and node['obsolete']):
+                raise JournalError(f'inconsistent obsolete count at {location}')
             if ('bank' in node) != (location[-1] in BANK_ARMS):
                 raise JournalError(f'bank record mismatch at {location}')
             if 'bank' in node:
@@ -1140,15 +1154,29 @@ def _require_complete_rows(rows, seeds, per_cell):
                     raise JournalError(f'bank valid_slots exceed capacity at {location}')
                 if bank['hit_correct'] > bank['hits'] or bank['code_slots'] > bank['valid_slots']:
                     raise JournalError(f'inconsistent bank counts at {location}')
+                if bank['hit_correct'] > node['exact'] or node['exact'] - bank['hit_correct'] > count - bank['hits']:
+                    raise JournalError(f'inconsistent bank counts at {location}')
 
     for row in rows:
         check(row.get('cells'), 0, (row['seed'],))
 
 
+_HEX40, _HEX64 = re.compile(r'[0-9a-f]{40}'), re.compile(r'[0-9a-f]{64}')
+
+
+def _require_freeze(freeze):
+    digests = freeze.get('lf_sha256') if isinstance(freeze, dict) else None
+    if (not isinstance(freeze, dict) or freeze.keys() != {'commit', 'lf_sha256'} or type(freeze['commit']) is not str
+            or not _HEX40.fullmatch(freeze['commit']) or not isinstance(digests, dict)
+            or digests.keys() != set(FROZEN_FILES)
+            or any(type(value) is not str or not _HEX64.fullmatch(value) for value in digests.values())):
+        raise JournalError('the held-out lock holds no complete freeze identity')
+
+
 def _build_payload(rows, mode, seeds, hp, bank, workers, *, niceness=None, freeze=None, wall_sec=None):
     _require_complete_rows(rows, seeds, hp.per_cell)
-    if mode == 'held_out' and (not isinstance(freeze, dict) or not freeze.get('commit')):
-        raise JournalError('a complete held-out payload requires its freeze identity')
+    if mode == 'held_out':
+        _require_freeze(freeze)
     if mode == 'dev' and freeze is not None:
         raise JournalError('a development payload carries no freeze identity')
     contrasts = paired_results(rows)
@@ -1173,11 +1201,7 @@ def recover_freeze(lock):
     except (OSError, ValueError) as exc:
         raise JournalError(f'unreadable held-out lock: {exc}') from exc
     freeze = record.get('freeze') if isinstance(record, dict) else None
-    digests = freeze.get('lf_sha256') if isinstance(freeze, dict) else None
-    if (not isinstance(freeze, dict) or freeze.keys() != {'commit', 'lf_sha256'} or type(freeze['commit']) is not str
-            or len(freeze['commit']) != 40 or not isinstance(digests, dict) or digests.keys() != set(FROZEN_FILES)
-            or any(type(value) is not str or len(value) != 64 for value in digests.values())):
-        raise JournalError('the held-out lock holds no complete freeze identity')
+    _require_freeze(freeze)
     if record.get('seeds') != list(HELDOUT_SEEDS):
         raise JournalError('the held-out lock names other seeds')
     return freeze
