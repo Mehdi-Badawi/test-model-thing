@@ -43,6 +43,7 @@ import multiprocessing
 import os
 import time
 from concurrent.futures import ProcessPoolExecutor
+import dataclasses
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal, Sequence
@@ -496,7 +497,7 @@ def verify_zero_cross_stage_gradient(
     rear_h0_norm: bool = False,
     rms_norm_eps: float = 1e-5,
 ) -> float:
-    """Return max upstream-stage gradient sq-norm from final stage's loss under `detach_boundaries=True`.
+    """Return max upstream-stage elementwise gradient magnitude `max(|g|)` from final stage's loss under `detach_boundaries=True`.
 
     Must be exact `0.0` for every decoupled `K >= 2` regime.
     """
@@ -712,7 +713,7 @@ def _run_decoupled_zero_grad(
             cross_stage_leak_steps += 1
         validation.require(
             g_leak == 0.0,
-            f'cross-stage gradient invariant violated at step {step_idx}: max upstream sq-norm = {g_leak}',
+            f'cross-stage gradient invariant violated at step {step_idx}: max upstream |g| = {g_leak}',
         )
         cross_stage_grad_max_sq_norm = max(cross_stage_grad_max_sq_norm, g_leak)
 
@@ -1363,7 +1364,20 @@ def run_benchmark(
     if mode == 'held_out':
         # Frozen-protocol guards; all must pass BEFORE any lock is created.
         resolve_pinned_lock(lock_path)
-        validation.require(hp == W32Hyperparams(), 'held_out requires the frozen default W32Hyperparams()')
+        validation.require(type(hp) is W32Hyperparams, 'held_out requires an exact W32Hyperparams instance')
+        default_hp = W32Hyperparams()
+        for f in dataclasses.fields(W32Hyperparams):
+            got, want = getattr(hp, f.name), getattr(default_hp, f.name)
+            validation.require(
+                type(got) is type(want) and got == want,
+                f'held_out requires the frozen default W32Hyperparams(): field {f.name!r} '
+                f'is {got!r} ({type(got).__name__}), expected {want!r} ({type(want).__name__})',
+            )
+        validation.require(
+            all(type(s) is int for s in checked_seeds),
+            'held_out requires exact int seeds',
+        )
+        validation.require(type(workers) is int, 'held_out requires an exact int workers')
         validation.require(
             tuple(checked_seeds) == HELDOUT_SEEDS,
             f'held_out requires the exact frozen seeds {HELDOUT_SEEDS}',

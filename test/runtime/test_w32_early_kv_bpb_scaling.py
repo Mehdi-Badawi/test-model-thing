@@ -391,6 +391,34 @@ def test_run_benchmark_held_out_rejects_nonfrozen_inputs_before_any_lock(tmp_pat
     assert not canon.exists() and not canon.parent.exists()
 
 
+@pytest.mark.parametrize(
+    'override',
+    [{'updates': 200.0}, {'updates': True}, {'lr': 1}, {'base_dim': 32.0}, {'eval_spans': list(w32.SPANS)}],
+)
+def test_run_benchmark_held_out_rejects_equal_but_wrong_typed_hp_before_any_lock(
+    tmp_path: Path, monkeypatch, override
+):
+    canon = tmp_path / 'canon' / w32.DEFAULT_HELDOUT_LOCK.name
+    monkeypatch.setattr(w32, 'DEFAULT_HELDOUT_LOCK', canon)
+    bad_hp = w32.W32Hyperparams(**override)
+    with pytest.raises(validation.ValidationError, match = 'W32Hyperparams'):
+        w32.run_benchmark(mode = 'held_out', hp = bad_hp, lock_path = canon, verbose = False)
+    assert not canon.exists() and not canon.parent.exists()
+
+
+def test_run_benchmark_held_out_rejects_non_int_workers_before_any_lock(
+    tmp_path: Path, monkeypatch
+):
+    canon = tmp_path / 'canon' / w32.DEFAULT_HELDOUT_LOCK.name
+    monkeypatch.setattr(w32, 'DEFAULT_HELDOUT_LOCK', canon)
+    for workers in (1.0, True):
+        with pytest.raises(validation.ValidationError, match = 'workers'):
+            w32.run_benchmark(
+                mode = 'held_out', workers = workers, lock_path = canon, verbose = False
+            )
+    assert not canon.exists() and not canon.parent.exists()
+
+
 def test_resolve_pinned_lock_cyclic_symlink_and_symlink_dotdot(tmp_path: Path, monkeypatch):
     canon_dir = tmp_path / 'canon'
     canon_dir.mkdir()

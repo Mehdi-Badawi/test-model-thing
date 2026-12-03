@@ -199,3 +199,23 @@ LF SHA-256 (CRLF stripped):
 | `src/tmt/runtime/w32_early_kv_bpb_scaling.py` | `4ceaf90287033a8a6de60883a9652c63a43fb18b4e627e9bbf4f88faf9a00456` |
 | `scripts/run_w32_early_kv_bpb_scaling.py` | `bb72208ec1d3dddf9070eae94fc81d4c3fd83629b720bde877ce853eecce37dc` |
 | `test/runtime/test_w32_early_kv_bpb_scaling.py` | `e4e9f4d3f24cabfafbf020be07b8a0000a14073d5a8e1704e0420b5c9f03a740` |
+
+## Post-Audit Remediation Note 2 (`VPS-REAUDIT-CODEX-W32-D51-D52-EARLY-KV-BPB`, `f106371b`)
+
+Closes `1 Medium / 1 Low` finding **without re-running any held-out experiment**. Note 1 is unchanged. Held-out numbers, every table row, the prereg (`0B` diff vs `fdbeb56d`) and the freeze are unchanged.
+
+- **M1:** `run_benchmark(mode='held_out')` now enforces exact Python types AND values on every `W32Hyperparams` field (`type(got) is type(default)` and equal), plus `type(hp) is W32Hyperparams`, `type(s) is int` for every checked seed and `type(workers) is int`, all **before** `acquire_heldout_lock`. `W32Hyperparams(updates=200.0)` (equal but `float`), `updates=True` and similar now raise `ValidationError` without creating any lock file. Regression tests added.
+- **L1:** the verifier docstring and the leak error message now say `max upstream |g|` instead of `max upstream sq-norm`. The JSON field `cross_stage_grad_max_sq_norm` **retains its legacy key name for schema compatibility** while recording the elementwise `max(|g|)` (see Note 1, M1), not a squared norm.
+
+No change to model architecture, training step, optimizer, evaluation or statistics code (guardrails, error text, tests and docs only).
+
+Full suite on Host R WSL1 `Ubuntu`: `765 passed` (`0` failed, `0` skipped; `+6` new tests) in `999.27 s`.
+
+LF SHA-256 (CRLF stripped, cut expression `tr -d '\r' < FILE | sha256sum`):
+
+| File | SHA-256 |
+| --- | --- |
+| this doc before this note (`c3b3e98f`) | `08db994cebe5c122c29e275823e1cca3fcdb090fc185438da2ce9d9e63789625` |
+| `src/tmt/runtime/w32_early_kv_bpb_scaling.py` (after) | `91a15eef1b2538ca374032abddf215d70007a9a00e8591a815e653a0cf4302c5` |
+| `scripts/run_w32_early_kv_bpb_scaling.py` (unchanged) | `bb72208ec1d3dddf9070eae94fc81d4c3fd83629b720bde877ce853eecce37dc` |
+| `test/runtime/test_w32_early_kv_bpb_scaling.py` (after) | `08c8cbea346fe20b40d594a9f39537ffb29e08bb330ae4360fb5ebc6678d7edc` |
