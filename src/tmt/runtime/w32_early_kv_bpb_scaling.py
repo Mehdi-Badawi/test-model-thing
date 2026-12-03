@@ -332,8 +332,11 @@ _TMP_HEX_CHARS = 16
 
 def _byte_len(text: str, what: str) -> int:
     try:
+        # Strict UTF-8 first: rejects EVERY surrogate (U+D800..U+DFFF), including the U+DC80..U+DCFF range
+        # that Linux `os.fsencode` would silently accept via `surrogateescape`.
+        text.encode('utf-8', errors = 'strict')
         return len(os.fsencode(text))
-    except UnicodeError as exc:  # unpaired surrogate etc.
+    except UnicodeError as exc:  # any surrogate, unencodable text
         raise validation.ValidationError(f'{what} is not encodable as a filesystem path ({type(exc).__name__})') from exc
 
 
@@ -466,14 +469,18 @@ def write_json_excl(out_path: Path, payload: dict[str, Any]) -> Path:
     """
 
     out_path = _plain_out_path(out_path)
+    if not out_path.name:
+        raise validation.ValidationError(f'held_out out_path {out_path} has no valid file basename')
     out_path.parent.mkdir(parents = True, exist_ok = True)
     if out_path.exists():
         raise validation.ValidationError(f'refusing to overwrite existing output file at {out_path}')
     # Short fixed-length sibling temp name, independent of `out_path.name` (a valid 255-byte leaf must
     # not hit ENAMETOOLONG on the temp file).
     tmp_path = out_path.with_name(f'{_TMP_PREFIX}{secrets.token_hex(_TMP_HEX_CHARS // 2)}')
+    created_tmp = False
     try:
         fd = os.open(str(tmp_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        created_tmp = True  # only after O_EXCL succeeded: a FileExistsError collision never unlinks a foreign file
         with os.fdopen(fd, 'w', encoding = 'utf-8') as handle:
             json.dump(payload, handle, indent = 2, allow_nan = False)
             handle.write('\n')
@@ -486,10 +493,11 @@ def write_json_excl(out_path: Path, payload: dict[str, Any]) -> Path:
                 f'refusing to overwrite existing output file at {out_path}'
             ) from exc
     finally:
-        try:
-            os.unlink(str(tmp_path))
-        except FileNotFoundError:
-            pass
+        if created_tmp:
+            try:
+                os.unlink(str(tmp_path))
+            except FileNotFoundError:
+                pass
     return out_path
 
 

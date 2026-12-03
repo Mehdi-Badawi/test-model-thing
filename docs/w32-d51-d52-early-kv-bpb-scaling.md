@@ -323,3 +323,23 @@ LF SHA-256 (CRLF stripped, `tr -d '\r' < FILE | sha256sum`):
 | `test/runtime/test_w32_early_kv_bpb_scaling.py` (after) | `bed4befe23e2266369d014806d8f27ccef60765ac7aa57f2f273f68ae523924e` |
 | `scripts/run_w32_early_kv_bpb_scaling.py` (unchanged) | `991cc8dcda88f5591994c5661f5c89687eceac67a2a09bfc9f350469b7c0ed03` |
 | `docs/w32-d51-d52-early-kv-bpb-scaling-prereg.md` (unchanged) | `857ddf08adcd1024169f7d646eacfd1fe119429af204239191e05303a656889c` |
+
+## Post-Audit Remediation Note 8 (`VPS-REAUDIT7-CODEX-W32-D51-D52-EARLY-KV-BPB`, `0/0/1/1`)
+
+Closes `1 Medium / 1 Low` findings plus leafless-path handling **without re-running any held-out experiment** (`0` held-out reruns; `docs/w32-d51-d52-early-kv-bpb-scaling-prereg.md` is `0B` diff vs `fdbeb56d`; `0` non-W32 file changes vs `fdbeb56d`; `scripts/run_w32_early_kv_bpb_scaling.py` unchanged; `0` changes to model/training/optimizer/eval/stats code; the `114` original table rows and Notes 1-7, i.e. lines `1..325`, are byte-identical to `cfb11cab`).
+
+- **M1:** `write_json_excl` now tracks `created_tmp = False` and sets it `True` only after `os.open(tmp, O_CREAT | O_EXCL | O_WRONLY)` succeeds; the `finally` unlinks the temp only when `created_tmp` is `True`, so a `FileExistsError` temp collision never unlinks a pre-existing file. A leafless `out_path` (`Path('.')`, `Path('/')`) raises `ValidationError` (never `ValueError`) from both `_reject_unsafe_out_path` / `_plain_out_path` and `write_json_excl`, before `with_name` is reached.
+- **L1:** `_byte_len` first runs `text.encode('utf-8', errors='strict')`, so EVERY surrogate (`U+D800`..`U+DFFF`, including the `U+DC80`..`U+DCFF` range Linux `os.fsencode` accepts via `surrogateescape`) raises `ValidationError`. This covers output preflight, `_reject_out_path_lock_collision`, `write_json_excl`, `resolve_pinned_lock`, `run_benchmark`, and CLI exit `2` without traceback.
+- **Tests:** `+9` collected tests (`83` total, `74` before): `\ud800`/`\udc80`/`\udcff`/`\udfff` x preflight, resolver and CLI (`4`); leafless `Path('.')`/`Path('/')`/`'.'`/`'/'` (`4`); temp-collision test (real `O_EXCL` collision and mocked `os.open` raising `FileExistsError`: `os.unlink` never called, pre-existing file intact) (`1`). No existing assertion was changed.
+
+Verification scope: only `test/runtime/test_w32_early_kv_bpb_scaling.py` was run, on Host R WSL1 `Ubuntu` (gated venv Python, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH="$PWD/src"`): `83 passed in 17.86s`. Full-suite (`810+` tests) verification is deferred to the next re-audit natively on Linux VPS.
+
+LF SHA-256 (CRLF stripped, `tr -d '\r' < FILE | sha256sum`):
+
+| File | SHA-256 |
+| --- | --- |
+| this doc, lines `1..325` (prefix before this note; equals parent doc `cfb11cab`) | `2999afdbf560c138a7163a0f8c6250e5b03241fc16deb0d048e6eb05f22b92d3` |
+| `src/tmt/runtime/w32_early_kv_bpb_scaling.py` (after) | `24b3b65fc916a9b6dbd6d0cb112829456a41c612a6adda345013ce8538b5f946` |
+| `test/runtime/test_w32_early_kv_bpb_scaling.py` (after) | `a72bbaae4e8ab899e1a1d523a40e6119fbbb9647a633fe162d2b9c010e96e40a` |
+| `scripts/run_w32_early_kv_bpb_scaling.py` (unchanged) | `991cc8dcda88f5591994c5661f5c89687eceac67a2a09bfc9f350469b7c0ed03` |
+| `docs/w32-d51-d52-early-kv-bpb-scaling-prereg.md` (unchanged) | `857ddf08adcd1024169f7d646eacfd1fe119429af204239191e05303a656889c` |

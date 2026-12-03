@@ -1215,6 +1215,64 @@ def test_unpaired_surrogate_out_path_and_lock_path_raise_validation_error(tmp_pa
     assert not canon.exists() and not canon.parent.exists()
 
 
+@pytest.mark.parametrize('ch', ['\ud800', '\udc80', '\udcff', '\udfff'])
+def test_every_surrogate_incl_surrogateescape_range_rejected_preflight_resolver_cli(
+    tmp_path: Path, monkeypatch, capsys, ch
+):
+    mod = _load_script()
+    canon = _canon_patch(tmp_path, monkeypatch)
+    monkeypatch.setattr(mod, 'resolve_pinned_lock', w32.resolve_pinned_lock)
+    monkeypatch.setattr(mod, 'run_benchmark', w32.run_benchmark)
+    calls = _count_acquire(monkeypatch)
+    for bad in (ch, 'a/' + ch, 'a/' + ch + 'b.json', Path('a') / ch / 'b.json'):
+        for fn in (
+            lambda: w32._byte_len(str(bad), 'x'),
+            lambda: w32._reject_unsafe_out_path(bad),
+            lambda: w32._reject_out_path_lock_collision(bad, canon),
+            lambda: w32.write_json_excl(bad, {'ok': True}),
+            lambda: w32.resolve_pinned_lock(bad),
+            lambda: w32.run_benchmark(mode = 'held_out', lock_path = bad, verbose = False),
+        ):
+            with pytest.raises(validation.ValidationError):
+                fn()
+        assert mod.main(['held_out', str(tmp_path / 'o.json'), '--lock', str(bad)]) == 2
+        assert mod.main(['held_out', str(bad), '--lock', str(canon)]) == 2
+    assert 'Traceback' not in capsys.readouterr().err
+    assert calls == []
+    assert not canon.exists() and not canon.parent.exists()
+
+
+@pytest.mark.parametrize('leafless', [Path('.'), Path('/'), '.', '/'])
+def test_leafless_out_path_raises_validation_error_not_value_error(leafless):
+    with pytest.raises(validation.ValidationError):
+        w32._reject_unsafe_out_path(leafless)
+    with pytest.raises(validation.ValidationError):
+        w32.write_json_excl(leafless, {'ok': True})  # type: ignore[arg-type]
+
+
+def test_write_json_excl_temp_collision_never_unlinks_preexisting_file(tmp_path: Path, monkeypatch):
+    target = tmp_path / 'out.json'
+    monkeypatch.setattr(w32.secrets, 'token_hex', lambda n: '0123456789abcdef')
+    victim = tmp_path / ('.w32tmp.' + '0123456789abcdef')
+    victim.write_text('precious')
+    unlinked: list[str] = []
+    real_unlink = os.unlink
+    monkeypatch.setattr(os, 'unlink', lambda p, *a, **k: (unlinked.append(str(p)), real_unlink(p, *a, **k))[1])
+    # Real O_EXCL collision on the pre-existing sibling.
+    with pytest.raises(FileExistsError):
+        w32.write_json_excl(target, {'ok': True})
+    assert unlinked == [] and victim.read_text() == 'precious' and not target.exists()
+
+    # Mocked os.open raising FileExistsError for the temp path.
+    def boom(path, *a, **k):
+        raise FileExistsError(17, 'exists', path)
+
+    monkeypatch.setattr(os, 'open', boom)
+    with pytest.raises(FileExistsError):
+        w32.write_json_excl(target, {'ok': True})
+    assert unlinked == [] and victim.read_text() == 'precious' and not target.exists()
+
+
 def test_resolve_pinned_lock_path_max_component_and_scan_limits(tmp_path: Path, monkeypatch):
     import errno
 
