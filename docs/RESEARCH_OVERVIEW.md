@@ -2,17 +2,21 @@
 
 This is the contributor guide to the `mehdi/research-showcase` branch. It is written for Jack (`jrz97619761`) and everyone in the TMT community who wants to check these results, reproduce them, reuse a piece of the code, or tell me where I got something wrong.
 
-The branch is one runnable tree that combines 31 audited topics, including five Wave 30–31 additions from PRs #122–#126. Each topic is available on a `feat/*` branch on the fork. [Standalone branch directory](#standalone-branch-directory)
+The branch is one runnable tree that combines 35 audited topics, including four additions from PRs #127–#130. Each topic is available on a `feat/*` branch on the fork. [Standalone branch directory](#standalone-branch-directory)
 
 **Scale and scope.** Most experiments use small models, byte-level or small BPE vocabularies, synthetic recall tasks and small prose samples, and run on CPU. The depth experiments extend to eight layers. The results describe behavior on these tasks and at these scales.
 
-## Latest Wave 30 and 31 results
+## Latest Wave 30–32b results
 
 - **#122 · Rear SalienceKV in a decoupled pipeline (D#51 × D#52).** End-to-end training (`e2e_k1`) gained `14.27 pp` of beyond-window recall over dense SWA (`p_holm = 0.00676` per metric, about `0.0338` with pooled metrics). The prose BPB difference was `−0.0003` (95% paired CI `[−0.2119, +0.2114]`), leaving equivalence uncertain. The matched `K = 2` and `K = 4` stop-gradient comparisons showed no significant recall advantage. The rear SalienceKV arm fell to near chance, and boundary alignment did not restore its end-to-end recall. Pipeline bubble estimates come from a simulator. [Wave 30 report](w30-d51-d52-salience-kv-pipeline-recall.md)
 - **#123 · High-power partial-vocabulary tying (D#41).** At `n = 8`, prefix-only and gradient-decoupled tying improved BPE hybrid live recall by `42.77 pp` and `30.37 pp` over plain tying (`p_holm = 0.00189` for each). Three of four gates passed. The joint gate failed because the gradient arm's mean `byte:tmt0` prose BPB rose by `0.049` (95% paired CI `[-0.099, +0.196]`). [Wave 31 report](w31-d41-partial-vocab-high-power.md)
 - **#124 · Supervised sparse overwrite under code distractors (D#52).** At 40% code, the sparse arm reached 100% `K = 16` and latest-value recall, writing zero of 194,163 eligible code-origin tokens. The sparse arm used oracle training-layout labels for definition positions and key identity. The study did not isolate the effect of architecture from supervision. Baseline recall showed no significant degradation across 0%, 15% and 40% code (Holm-adjusted `p >= 0.44`), so the advantage was present across ratios. [Wave 31 report](w31-d52-salience-kv-code-distractors.md)
 - **#125 · SalienceKV overload and in-place revision (D#52).** With 16 slots, beyond-window overwrite recall fell from `90.8%` at `K = 16` to `76.1%` at `K = 24`. The revision verdict was `overwrite_wins=NO` at `n = 5`. Against ordinary SalienceKV, the latest-value recall gain (`+19.8 pp`) and obsolete-value intrusion reduction (`−14.3 pp`) both missed Holm significance. [Wave 30 report](w30-d52-salience-kv-overload-multibind.md)
 - **#126 · ZK-bound gradient verification and spot checks (D#47).** At width 256, analytic accounting estimated `78.9 M` constraints for `tmt0` and `86.9 M` for `gdn` on a padded 129-token batch. No real ZK prover or succinct verifier was built. CPU spot checks at `p_audit = 0.10 / 0.25 / 0.50` detected `9.7% / 24.0% / 48.1%` of consistent poison rounds in the modeled setting. [Wave 31 report](w31-d47-zk-bound-vs-spotcheck.md)
+- **#127 · Label-free sparse writes under code distractors (D#52).** Zero explicit labels reached the model or loss. At code ratio `0.40`, the sparse writer admitted `0.32%` of eligible code offers from the closed pool. The unsupervised neural reader reached `27.67%` K16 and `25.78%` revised recall, missing the `90%` goal in both cells. The cache objective assumes adjacent keys and values. [Wave 31 report](w31-d52-unsupervised-code-distractors.md)
+- **#128 · Deterministic adjacent-byte reader (D#52).** Matching `tokens[slot-1] == query` recovered `100.00%` of retained targets in the tested synthetic layout. At code ratio `0.40`, overall recall reached `82.75%` for revised keys and `59.70%` for K16, both below `90%`, while the writer admitted `4.24%` of eligible code offers. [Wave 32 report](w32-d52-unsupervised-reader-alignment.md)
+- **#129 · SalienceKV consolidation under a 25 KB cap (I#48 × D#52).** Uniform replay restored `93.0%` D1–D3 beyond-window recall versus `55.7%` with zero replay (`p_holm = 0.0075`). Both the gate-based KL anchor and frozen gate missed the preregistered criterion for beating uniform replay (protector verdict `NO` for both). [Wave 30 report](w30-i48-d52-salience-kv-cl-consolidation.md)
+- **#130 · Count writer with learned cosine-attention readout (D#52).** At code ratio `0.40`, K16 retention and overall K16 recall both reached `100.00%`. Recall given a bank hit also reached `100.00%`. The writer admitted `0.00%` of eligible code offers from the closed pool and `0.88%` in an audit with unseen snippets, where retention fell to `94%` in one cell. The result requires a one-byte adjacent key and value. Both readers tested on a non-adjacent layout fell to `25%` four-choice chance. [Wave 32b report](w32b-d52-unsupervised-retention-neural.md)
 
 ## Wave 29 and 30 results from #117–#121
 
@@ -201,7 +205,7 @@ pip install -e '.[test]'          # macOS; on Linux/WSL use: bash scripts/instal
 pytest -q -p no:cacheprovider
 ```
 
-The full compiled MLX CPU run on Host R WSL1 `Ubuntu` completed with `965 passed in 486.42 s`, zero failures and zero skips. The suite includes the earlier showcase integration tests and the tests shipped with #122–#126. Separate CPU smoke checks covered `tmt --help`, `tmt train --help`, a two-update batched `tmt train` run and checkpoint inspection, and reduced Wave 31 development runs.
+The previous 31-topic showcase snapshot completed the full compiled MLX CPU suite on Host R WSL1 `Ubuntu` with `965 passed in 486.42 s`, zero failures and zero skips. That run included the earlier showcase integration tests and the tests shipped with #122–#126. Separate CPU smoke checks covered `tmt --help`, `tmt train --help`, a two-update batched `tmt train` run and checkpoint inspection, and reduced Wave 31 development runs.
 
 ### Key benchmarks
 
@@ -282,6 +286,10 @@ Every link below was checked against the fork's branch list. The W26B consolidat
 | #124 · W31 D#52 supervised sparse overwrite with code distractors | [`feat/w31-d52-salience-kv-code-distractors`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w31-d52-salience-kv-code-distractors) | yes |
 | #125 · W30 D#52 overload and in-place revision | [`feat/w30-d52-salience-kv-overload-multibind`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w30-d52-salience-kv-overload-multibind) | yes |
 | #126 · W31 D#47 analytic ZK-bound verification and spot checks | [`feat/w31-d47-zk-bound-vs-spotcheck`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w31-d47-zk-bound-vs-spotcheck) | yes |
+| #127 · W31 D#52 label-free code distractors | [`feat/w31-d52-unsupervised-code-distractors`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w31-d52-unsupervised-code-distractors) | yes |
+| #128 · W32 D#52 deterministic reader alignment | [`feat/w32-d52-unsupervised-reader-alignment`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w32-d52-unsupervised-reader-alignment) | yes |
+| #129 · W30 I#48 × D#52 SalienceKV continual learning | [`feat/w30-i48-d52-salience-kv-cl-consolidation`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w30-i48-d52-salience-kv-cl-consolidation) | yes |
+| #130 · W32b D#52 retention and learned reader | [`feat/w32b-d52-unsupervised-retention-neural`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w32b-d52-unsupervised-retention-neural) | yes |
 | D#41 vectorized MoE for traces | [`feat/mlx-moe-traces-coherence-v2`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/mlx-moe-traces-coherence-v2) | no (standalone) |
 | Sleep consolidation v2 | [`feat/sleep-consolidation-v2`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/sleep-consolidation-v2) | no (standalone) |
 | Titans episodic meta-learning | [`feat/titans-episodic-meta`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/titans-episodic-meta) | no (standalone) |
