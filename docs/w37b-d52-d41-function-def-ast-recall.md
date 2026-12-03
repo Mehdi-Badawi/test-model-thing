@@ -241,3 +241,58 @@ Artifacts under `/var/tmp/tmt-w37b-d52-d41-function-def-ast-recall/`:
 - **Timing.** The held-out run took 13.3 minutes, above the preregistered 9 to 12 minute estimate and below the 15 to 35 minute allowance.
 - **Verification scope on Host R.** Only `test/runtime/test_w37b_function_def_recall.py` was run on Host R (269 passed in 84.6 s on the freeze commit before the held-out run). Full-suite verification is deferred to the native Linux VPS cross-family audit, and no claim is made about the rest of the repository beyond the additive check that every existing file has a zero-byte diff.
 - **Retired Wave 37a.** Its seeds (`3589001` to `3589078`), directory, lock and four partial seeds were not used and are not compared with here.
+
+## Post-Audit Remediation Note 1
+
+Appended after the cross-family audit `VPS-AUDIT-CODEX-W37B-D52-D41-FUNCTION-DEF-AST` (0 Critical, 0 High, 3 Medium, 4 Low). Lines 1 to 243 above are byte-identical to the reported commit `223f908a3830965a16ed68190a203c48c67a2378`. The held-out benchmark was not rerun, the preregistration and `src/tmt/model/w37b_function_ast.py` are unchanged, and no number above was recomputed. This note corrects wording and records two code hardenings.
+
+### M1. "Equal budget" means equal backbone updates, not an equal recipe
+
+"Equal training budget" above means that every arm takes the same 100 backbone updates on the same four streams. It does not mean an identical recipe. The two bank arms (`summary_tree_kv`, `internal_robin_kv`) add a 16-slot sparse backbone and a separate 16-slot reader. The reader receives 25 representation updates and 24 distillation updates beyond the 100 backbone updates. The dense arms (`base_recurrent`, `context_swa`) receive none of these. The parameter counts are matched within 0.36%, but training compute and recipe are not.
+
+Two controls are missing, and the comparison does not support a claim that the retrieval mechanism, rather than the added recipe, produces the gap:
+
+- there is no sparse-backbone-only control (the 16-slot backbone without the trained reader);
+- there is no untrained deterministic exact-prefix copy control. In a read-only development check on seed `11` (not a held-out seed), such a copy scored 384 of 384 semantic matches across loads, cells and lags. That shows the task is solvable by exact retrieval and says the bank arms' 0.83 to 0.97 is a trained approximation of a copy, not a ceiling that only a learned bank can reach.
+
+### L4. Retracted parsing and newline claims
+
+The first summary bullet says both bank arms "recall and parse far above the dense arms". The parsing half is retracted. Both dense arms also have AST validity 1.000, so parsing does not separate the bank arms from the dense arms; only recall, semantic equivalence and bits per byte do. The scorer also accepts a valid expression followed by a space with no newline, so a high termination, recall or semantic rate does not show that the model wrote the stop byte. The aggregate termination, recall and semantic rates do not establish per-probe causal attribution of the stop byte (including the Wave 37a fix described above), because no probe-level ablation of the stop byte was run.
+
+### L5. Pointer diagnostics
+
+`pointer_ok` is not one measurement across arms. For `summary_tree_kv`, 768 of 768 counts block hits (the latest body is in the retrieved block), not that the first query's attention selected it. For `internal_robin_kv`, a null argmax disables the follow-up pointer chain, while the step-1 prediction still uses the soft attention mixture, so a probe can be correct without a valid pointer and a pointer miss does not by itself force a recall miss. The Disclosures bullet "Different bank-hit definitions" is amended accordingly.
+
+### L6. Executable protocol differs from the preregistration in two ways
+
+- **Lag.** The registered lags 48, 72 and 96 are measured from the operator, two bytes before the terminating newline. The actual distances to the newline are 46, 70 and 94 bytes. All remain beyond the 40-byte sliding-window attention of `context_swa`.
+- **Teacher-forced BPB.** The executable scores bits per byte over 257 logits, including the reserved stop ID 256. The preregistration (line 75) specifies a 256-way next-byte distribution. The reported `bpb` values are therefore not on exactly the registered 256-way scale, and they are comparable across arms but not to a 256-way figure.
+
+The preregistration was not edited to match.
+
+### L7. Pooled code occupancy denominators
+
+Equal probe counts weight seeds equally for fixed-denominator metrics such as recall, so a pooled recall difference equals the seed-mean difference. Pooled code occupancy is different: its denominator is the number of valid slots, which varies across seeds for `internal_robin_kv`. The pooled rate therefore weights seeds by valid slot count, and agreement with the seed-mean rate to three decimal places does not establish exact equality. The "Pooled sensitivity" bullet above holds exactly only for the fixed-denominator metrics.
+
+### M2. Journal recovery and malformed records
+
+After the audit, journal validation and recovery were tightened. Impossible records now raise `ValidationError` and the command line exits 2 with a stderr message, never an unhandled `AttributeError`:
+
+- a `complete` payload on `mode="held_out"` without a freeze identity is rejected; `--publish-from-journal` now recovers the identity from the single-use lock and rejects a lock without a complete identity (40-character commit, all registered file digests, held-out seeds);
+- `params` must carry exactly the four arm counts, `base`, `reader` and `spread` as positive integers and a float spread that equals the spread of the arm counts and is within tolerance;
+- each `bank` record must be a mapping with exactly the five registered counts (so `"bank": null` is rejected), and `valid_slots` may not exceed 16 slots per probe.
+
+The held-out artifacts were not regenerated. The published `held_out.json` records its own freeze identity, and no recorded value changes.
+
+### M3. Artifact root ownership
+
+A missing artifact root is now created with mode `0700`. Any existing root must be a real directory (not a symlink), owned by the effective user, and not writable by group or others, or the run (or journal publication) stops with `ValidationError` and exit 2.
+
+### Changed files and verification scope
+
+Only `src/tmt/runtime/w37b_function_def_recall.py`, `test/runtime/test_w37b_function_def_recall.py` and this report changed. The Digests section above lists the freeze-time digests and stays as recorded. Post-remediation LF SHA-256:
+
+- `src/tmt/runtime/w37b_function_def_recall.py` `9b3f2df762fdc229414788cec521e5d6a27ae8dcd44776cd565892481c32e45b`
+- `test/runtime/test_w37b_function_def_recall.py` `529eca36e946632be681a34a8eeef98ef1ba47ce1243b4635696a81c0e2add49`
+
+Only `test/runtime/test_w37b_function_def_recall.py` was run on Host R WSL1 (310 passed). Full-suite verification (1,731 or more tests) is deferred to the native Linux VPS cross-family re-audit.

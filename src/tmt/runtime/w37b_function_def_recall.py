@@ -1020,6 +1020,34 @@ def acquire_lock(identity, lock=None):
         ))
 
 
+class JournalError(ValidationError, ValueError):
+    """An impossible journal or payload record; a ValueError too, so older callers keep working."""
+
+
+def verify_artifact_root(root):
+    """Require a real directory owned by this user that neither group nor world can write."""
+    try:
+        info = os.lstat(root)
+    except OSError as exc:
+        raise ValidationError(f'cannot inspect the artifact root: {errno.errorcode.get(exc.errno, exc.errno)}') from exc
+    if not stat.S_ISDIR(info.st_mode):
+        raise ValidationError('the artifact root must be a real directory, not a symlink or file')
+    if info.st_uid != os.geteuid():
+        raise ValidationError('the artifact root must be owned by the running user')
+    if info.st_mode & 0o022:
+        raise ValidationError('the artifact root must not be group or world writable')
+
+
+def ensure_artifact_root(root):
+    """Create a missing root with mode 0700, then verify it as for any existing root."""
+    root = Path(root)
+    try:
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ValidationError(f'cannot create the artifact root: {errno.errorcode.get(exc.errno, exc.errno)}') from exc
+    verify_artifact_root(root)
+
+
 def load_journal(path):
     try:
         text = Path(path).read_text(encoding='utf-8')
@@ -1056,20 +1084,29 @@ def _require_held_out_grid(hp, bank, workers):
         raise ValueError('held-out mode requires four workers')
 
 
+BANK_FIELDS = ('hits', 'hit_correct', 'valid_slots', 'code_slots', 'pointer_ok')
+
+
 def _require_complete_rows(rows, seeds, per_cell):
     if type(rows) is not list or not rows or any(not isinstance(row, dict) for row in rows):
-        raise ValueError('journal rows are missing or malformed')
+        raise JournalError('journal rows are missing or malformed')
     if not _same_grid(tuple(row.get('seed') for row in rows), tuple(seeds)):
-        raise ValueError('incomplete grid or invalid seed identities')
+        raise JournalError('incomplete grid or invalid seed identities')
     params = rows[0].get('params')
     if not isinstance(params, dict) or any(row.get('params') != params for row in rows):
-        raise ValueError('parameter counts differ across seeds')
-    if not isinstance(params.get('spread'), float) or not 0 <= params['spread'] <= PARAM_TOLERANCE:
-        raise ValueError('parameter spread is outside tolerance')
+        raise JournalError('parameter counts differ across seeds')
+    if params.keys() != {*ARMS, 'base', 'reader', 'spread'}:
+        raise JournalError('parameter record is incomplete or has unregistered keys')
+    if any(type(params[key]) is not int or params[key] < 1 for key in (*ARMS, 'base', 'reader')):
+        raise JournalError('parameter counts must be positive integers')
+    if not isinstance(params['spread'], float) or not 0 <= params['spread'] <= PARAM_TOLERANCE:
+        raise JournalError('parameter spread is outside tolerance')
+    if params['spread'] != parameter_spread({arm: params[arm] for arm in ARMS}):
+        raise JournalError('parameter spread disagrees with the arm counts')
 
     def require_keys(mapping, keys, location):
         if not isinstance(mapping, dict) or mapping.keys() != set(keys):
-            raise ValueError(f'incomplete grid at {location}')
+            raise JournalError(f'incomplete grid at {location}')
 
     axes = (tuple(map(str, LOADS)), CELLS, tuple(map(str, LAGS)), ARMS)
 
@@ -1081,24 +1118,28 @@ def _require_complete_rows(rows, seeds, per_cell):
         else:
             count = node.get('n') if isinstance(node, dict) else None
             if type(count) is not int or count != per_cell:
-                raise ValueError(f'incomplete probe count at {location}')
+                raise JournalError(f'incomplete probe count at {location}')
             for field in ('exact', 'ast', 'semantic', 'obsolete', 'terminated'):
                 if type(node.get(field)) is not int or not 0 <= node[field] <= count:
-                    raise ValueError(f'invalid {field} count at {location}')
+                    raise JournalError(f'invalid {field} count at {location}')
             if type(node.get('ubits')) is not int or node['ubits'] < 0:
-                raise ValueError(f'invalid ubits at {location}')
+                raise JournalError(f'invalid ubits at {location}')
             if ('bank' in node) != (location[-1] in BANK_ARMS):
-                raise ValueError(f'bank record mismatch at {location}')
+                raise JournalError(f'bank record mismatch at {location}')
             if 'bank' in node:
                 bank = node['bank']
+                if not isinstance(bank, dict) or bank.keys() != set(BANK_FIELDS):
+                    raise JournalError(f'bank record is not a complete mapping at {location}')
                 for field in ('hits', 'hit_correct', 'pointer_ok'):
                     if type(bank.get(field)) is not int or not 0 <= bank[field] <= count:
-                        raise ValueError(f'invalid bank {field} at {location}')
+                        raise JournalError(f'invalid bank {field} at {location}')
                 for field in ('valid_slots', 'code_slots'):
                     if type(bank.get(field)) is not int or bank[field] < 0:
-                        raise ValueError(f'invalid bank {field} at {location}')
+                        raise JournalError(f'invalid bank {field} at {location}')
+                if bank['valid_slots'] > _FROZEN_BANK.slots * count:
+                    raise JournalError(f'bank valid_slots exceed capacity at {location}')
                 if bank['hit_correct'] > bank['hits'] or bank['code_slots'] > bank['valid_slots']:
-                    raise ValueError(f'inconsistent bank counts at {location}')
+                    raise JournalError(f'inconsistent bank counts at {location}')
 
     for row in rows:
         check(row.get('cells'), 0, (row['seed'],))
@@ -1106,6 +1147,10 @@ def _require_complete_rows(rows, seeds, per_cell):
 
 def _build_payload(rows, mode, seeds, hp, bank, workers, *, niceness=None, freeze=None, wall_sec=None):
     _require_complete_rows(rows, seeds, hp.per_cell)
+    if mode == 'held_out' and (not isinstance(freeze, dict) or not freeze.get('commit')):
+        raise JournalError('a complete held-out payload requires its freeze identity')
+    if mode == 'dev' and freeze is not None:
+        raise JournalError('a development payload carries no freeze identity')
     contrasts = paired_results(rows)
     return dict(
         status='complete', mode=mode, seeds=list(seeds), arms=ARMS, loads=LOADS, cells=CELLS, lags=LAGS,
@@ -1121,14 +1166,35 @@ def _build_payload(rows, mode, seeds, hp, bank, workers, *, niceness=None, freez
     )
 
 
-def rebuild_from_journal(journal):
+def recover_freeze(lock):
+    """The freeze identity the run recorded in its single-use lock; nothing else holds it."""
+    try:
+        record = json.loads(Path(lock).read_text(encoding='utf-8'))
+    except (OSError, ValueError) as exc:
+        raise JournalError(f'unreadable held-out lock: {exc}') from exc
+    freeze = record.get('freeze') if isinstance(record, dict) else None
+    digests = freeze.get('lf_sha256') if isinstance(freeze, dict) else None
+    if (not isinstance(freeze, dict) or freeze.keys() != {'commit', 'lf_sha256'} or type(freeze['commit']) is not str
+            or len(freeze['commit']) != 40 or not isinstance(digests, dict) or digests.keys() != set(FROZEN_FILES)
+            or any(type(value) is not str or len(value) != 64 for value in digests.values())):
+        raise JournalError('the held-out lock holds no complete freeze identity')
+    if record.get('seeds') != list(HELDOUT_SEEDS):
+        raise JournalError('the held-out lock names other seeds')
+    return freeze
+
+
+def rebuild_from_journal(journal, freeze):
     _require_held_out_grid(HP, BANK, _FROZEN_WORKERS)
-    return _build_payload(load_journal(journal), 'held_out', HELDOUT_SEEDS, HP, BANK, _FROZEN_WORKERS)
+    return _build_payload(load_journal(journal), 'held_out', HELDOUT_SEEDS, HP, BANK, _FROZEN_WORKERS, freeze=freeze)
 
 
 def publish_from_journal(journal, out, lock=None, root=None):
+    lock = CANONICAL_LOCK if lock is None else lock
+    root = RUN_ROOT if root is None else Path(root)
     reject_unsafe_out_path(str(out), lock, root)
-    payload = rebuild_from_journal(journal)
+    if os.path.lexists(root):
+        verify_artifact_root(root)
+    payload = rebuild_from_journal(journal, recover_freeze(lock))
     publish_json(Path(out), json.loads(json.dumps(payload, allow_nan=False)))
     return payload
 
@@ -1162,7 +1228,7 @@ def run_benchmark(mode, workers, *, hp=HP, bank=BANK, freeze=None, dev_name='dev
     journal = journal_path(out)
     reject_unsafe_out_path(str(journal), lock, root)
     identity = frozen_identity(freeze) if mode == 'held_out' else None
-    root.mkdir(parents=True, exist_ok=True)
+    ensure_artifact_root(root)
     if root.resolve() != root:
         raise ValueError('run root must resolve to its canonical path')
     if mode == 'held_out':

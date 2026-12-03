@@ -473,8 +473,9 @@ def _rows(seeds, per_cell=bench.HP.per_cell, lags=bench.LAGS):
         }
         params = {
             bench.RECURRENT: 37487, bench.SWA: 37354, bench.SUMMARY: 37426, bench.ROBIN: 37426,
-            'base': 20976, 'reader': 16450, 'spread': 0.0036,
+            'base': 20976, 'reader': 16450,
         }
+        params['spread'] = bench.parameter_spread({arm: params[arm] for arm in bench.ARMS})
         rows.append(dict(seed=seed, params=params, cells=cells, seconds=0.0, losses={}, dense_dims={}))
     return rows
 
@@ -608,9 +609,22 @@ def _patched_lock(monkeypatch, tmp_path):
     return root, lock
 
 
+FREEZE = {'commit': 'c' * 40, 'lf_sha256': {name: 'd' * 64 for name in bench.FROZEN_FILES}}
+
+
+def _write_lock(lock, freeze=FREEZE, seeds=bench.HELDOUT_SEEDS):
+    lock.write_text(json.dumps(dict(lock=str(lock), freeze=freeze, seeds=list(seeds))), encoding='utf-8')
+
+
+def _secure_root(root):
+    root.mkdir(mode=0o700)
+    root.chmod(0o700)
+
+
 def test_publish_from_journal_rebuilds_sorted_payload_and_refuses_a_collision(tmp_path, monkeypatch, capsys):
-    root, _lock = _patched_lock(monkeypatch, tmp_path)
-    root.mkdir()
+    root, lock = _patched_lock(monkeypatch, tmp_path)
+    _secure_root(root)
+    _write_lock(lock)
 
     def forbidden(*args, **kwargs):
         pytest.fail('journal publication used workers or the lock')
@@ -629,7 +643,7 @@ def test_publish_from_journal_rebuilds_sorted_payload_and_refuses_a_collision(tm
     assert payload['status'] == 'complete' and payload['mode'] == 'held_out'
     assert payload['rows'] == json.loads(json.dumps(rows))
     assert payload['contrasts'] == json.loads(json.dumps(bench.paired_results(rows)))
-    assert payload['freeze'] is None and payload['wall_sec'] is None
+    assert payload['freeze'] == FREEZE and payload['wall_sec'] is None
     assert b'NaN' not in published and b'Infinity' not in published
     with pytest.raises(SystemExit) as collision:
         _main()(args)
@@ -637,16 +651,19 @@ def test_publish_from_journal_rebuilds_sorted_payload_and_refuses_a_collision(tm
     stderr = capsys.readouterr().err
     assert 'Traceback' not in stderr
     assert out.read_bytes() == published and journal.read_bytes() == raw
-    assert sorted(path.name for path in root.iterdir()) == ['held_out.json']
+    assert sorted(path.name for path in root.iterdir()) == ['held_out.json', lock.name]
 
 
 @pytest.mark.parametrize('kind', [
     'missing', 'empty', 'garbage', 'no_seed', 'short', 'wrong_seeds', 'dev_seeds', 'missing_span', 'wrong_n', 'duplicate',
-    'bad_params', 'nan_bits', 'list_rows',
+    'bad_params', 'nan_bits', 'list_rows', 'bank_null', 'bank_list', 'bank_partial', 'bank_extra_key', 'slots_over_capacity',
+    'params_missing', 'params_null', 'params_wrong_spread', 'params_zero_count', 'params_bool_count', 'no_lock',
+    'lock_without_freeze', 'lock_short_commit', 'lock_other_seeds', 'lock_garbage',
 ])
 def test_publish_from_journal_exits_two_on_invalid_or_incomplete_journals(tmp_path, monkeypatch, capsys, kind):
-    root, _lock = _patched_lock(monkeypatch, tmp_path)
-    root.mkdir()
+    root, lock = _patched_lock(monkeypatch, tmp_path)
+    _secure_root(root)
+    _write_lock(lock)
     journal = tmp_path / 'recorded.rows.jsonl'
     rows = _rows(bench.HELDOUT_SEEDS, bench.HP.per_cell)
     if kind == 'empty':
@@ -676,12 +693,208 @@ def test_publish_from_journal_exits_two_on_invalid_or_incomplete_journals(tmp_pa
         journal.write_text(''.join(json.dumps(row).replace('"ubits": ', '"ubits": NaN, "was": ', 1) + '\n' for row in rows[:1]))
     elif kind == 'list_rows':
         journal.write_text('[1, 2]\n')
+    elif kind in ('bank_null', 'bank_list', 'bank_partial', 'bank_extra_key', 'slots_over_capacity'):
+        bank = rows[2]['cells']['0.4']['revised']['72'][bench.ROBIN]
+        if kind == 'bank_null':
+            bank['bank'] = None
+        elif kind == 'bank_list':
+            bank['bank'] = []
+        elif kind == 'bank_partial':
+            bank['bank'].pop('pointer_ok')
+        elif kind == 'bank_extra_key':
+            bank['bank']['extra'] = 1
+        else:
+            bank['bank']['valid_slots'] = bench.BANK.slots * bench.HP.per_cell + 1
+        _write_journal(journal, rows)
+    elif kind in ('params_missing', 'params_null', 'params_wrong_spread', 'params_zero_count', 'params_bool_count'):
+        for row in rows:
+            if kind == 'params_missing':
+                row['params'].pop('reader')
+            elif kind == 'params_null':
+                row['params'] = None
+            elif kind == 'params_wrong_spread':
+                row['params']['spread'] = 0.0001
+            elif kind == 'params_zero_count':
+                row['params']['base'] = 0
+            else:
+                row['params']['reader'] = True
+        _write_journal(journal, rows)
+    elif kind == 'no_lock':
+        _write_journal(journal, rows)
+        lock.unlink()
+    elif kind == 'lock_garbage':
+        _write_journal(journal, rows)
+        lock.write_text('not json')
+    elif kind in ('lock_without_freeze', 'lock_short_commit', 'lock_other_seeds'):
+        _write_journal(journal, rows)
+        if kind == 'lock_without_freeze':
+            _write_lock(lock, freeze=None)
+        elif kind == 'lock_short_commit':
+            _write_lock(lock, freeze={**FREEZE, 'commit': 'abc'})
+        else:
+            _write_lock(lock, seeds=bench.DEV_SEEDS)
     out = root / 'held_out.json'
     with pytest.raises(SystemExit) as rejected:
         _main()(['--publish-from-journal', str(journal), '--out', str(out)])
     assert rejected.value.code == 2
     assert 'Traceback' not in capsys.readouterr().err
-    assert not out.exists() and _tree(root) == []
+    assert not out.exists() and _tree(root) == ([] if kind == 'no_lock' else [str(lock)])
+
+
+def test_held_out_payload_requires_a_freeze_identity_and_dev_payload_forbids_one():
+    rows = _rows(bench.HELDOUT_SEEDS)
+    for freeze in (None, {}, {'commit': ''}, 'abc'):
+        with pytest.raises(ValidationError, match = 'freeze identity'):
+            bench._build_payload(rows, 'held_out', bench.HELDOUT_SEEDS, bench.HP, bench.BANK, 4, freeze=freeze)
+    with pytest.raises(ValidationError, match = 'no freeze'):
+        bench._build_payload(
+            _rows(bench.DEV_SEEDS), 'dev', bench.DEV_SEEDS, bench.HP, bench.BANK, 4, freeze=FREEZE,
+        )
+    payload = bench._build_payload(rows, 'held_out', bench.HELDOUT_SEEDS, bench.HP, bench.BANK, 4, freeze=FREEZE)
+    assert payload['status'] == 'complete' and payload['freeze'] == FREEZE
+
+
+@pytest.mark.parametrize('bank', [None, [], 'x', 3, {}, {'hits': 1}])
+def test_impossible_bank_records_raise_validation_errors_not_attribute_errors(bank):
+    rows = _rows(bench.DEV_SEEDS, 8)
+    rows[0]['cells']['0.4']['revised']['48'][bench.SUMMARY]['bank'] = bank
+    with pytest.raises(ValidationError, match = 'bank'):
+        bench._require_complete_rows(rows, bench.DEV_SEEDS, 8)
+
+
+def test_bank_slot_counts_are_bounded_by_capacity():
+    rows = _rows(bench.DEV_SEEDS, 8)
+    node = rows[1]['cells']['0.0']['unrevised']['96'][bench.ROBIN]['bank']
+    node['valid_slots'] = bench.BANK.slots * 8
+    bench._require_complete_rows(rows, bench.DEV_SEEDS, 8)
+    node['valid_slots'] += 1
+    with pytest.raises(ValidationError, match = 'capacity'):
+        bench._require_complete_rows(rows, bench.DEV_SEEDS, 8)
+
+
+@pytest.mark.parametrize('change', ['missing_key', 'extra_key', 'zero', 'bool', 'float', 'spread_int', 'spread_lie'])
+def test_parameter_records_must_be_complete_and_self_consistent(change):
+    rows = _rows(bench.DEV_SEEDS, 8)
+    for row in rows:
+        params = row['params']
+        if change == 'missing_key':
+            del params['base']
+        elif change == 'extra_key':
+            params['extra'] = 1
+        elif change == 'zero':
+            params[bench.SWA] = 0
+        elif change == 'bool':
+            params['reader'] = True
+        elif change == 'float':
+            params[bench.SUMMARY] = 37426.0
+        elif change == 'spread_int':
+            params['spread'] = 0
+        else:
+            params['spread'] = 0.0001
+    with pytest.raises(ValidationError):
+        bench._require_complete_rows(rows, bench.DEV_SEEDS, 8)
+
+
+def test_recovery_reads_the_freeze_only_from_a_complete_lock(tmp_path):
+    lock = tmp_path / 'lock'
+    _write_lock(lock)
+    assert bench.recover_freeze(lock) == FREEZE
+    for bad in (None, {}, {'commit': 'c' * 40}, {**FREEZE, 'commit': 7}, {**FREEZE, 'extra': 1},
+                {'commit': 'c' * 40, 'lf_sha256': {}}, {'commit': 'c' * 40, 'lf_sha256': {n: 1 for n in bench.FROZEN_FILES}}):
+        _write_lock(lock, freeze=bad)
+        with pytest.raises(ValidationError):
+            bench.recover_freeze(lock)
+    lock.write_text('[1]')
+    with pytest.raises(ValidationError):
+        bench.recover_freeze(lock)
+    with pytest.raises(ValidationError):
+        bench.recover_freeze(tmp_path / 'missing')
+
+
+def test_cli_exits_two_cleanly_for_a_null_bank_record(tmp_path, monkeypatch, capsys):
+    root, lock = _patched_lock(monkeypatch, tmp_path)
+    _secure_root(root)
+    _write_lock(lock)
+    rows = _rows(bench.HELDOUT_SEEDS)
+    rows[4]['cells']['0.0']['unrevised']['48'][bench.ROBIN]['bank'] = None
+    journal = tmp_path / 'recorded.rows.jsonl'
+    _write_journal(journal, rows)
+    out = root / 'held_out.json'
+    with pytest.raises(SystemExit) as rejected:
+        _main()(['--publish-from-journal', str(journal), '--out', str(out)])
+    assert rejected.value.code == 2
+    stderr = capsys.readouterr().err
+    assert 'Traceback' not in stderr and 'AttributeError' not in stderr and 'bank' in stderr
+    assert not out.exists()
+
+
+# ---- artifact root ownership ----------------------------------------------
+
+def test_missing_artifact_root_is_created_private(tmp_path):
+    root = tmp_path / 'a' / 'root'
+    bench.ensure_artifact_root(root)
+    assert root.is_dir() and (root.stat().st_mode & 0o777) == 0o700
+    bench.ensure_artifact_root(root)
+
+
+@pytest.mark.parametrize('kind', ['group_writable', 'world_writable', 'symlink', 'file', 'foreign_owner'])
+def test_existing_artifact_root_must_be_private_real_and_owned(tmp_path, monkeypatch, kind):
+    root = tmp_path / 'root'
+    if kind in ('group_writable', 'world_writable', 'foreign_owner'):
+        root.mkdir()
+        root.chmod({'group_writable': 0o770, 'world_writable': 0o707, 'foreign_owner': 0o700}[kind])
+        if kind == 'foreign_owner':
+            monkeypatch.setattr(os, 'geteuid', lambda: os.stat(root).st_uid + 1)
+    elif kind == 'symlink':
+        (tmp_path / 'real').mkdir(mode=0o700)
+        root.symlink_to(tmp_path / 'real')
+    else:
+        root.write_text('x')
+    with pytest.raises(ValidationError, match = 'artifact root'):
+        bench.ensure_artifact_root(root)
+    with pytest.raises(ValidationError, match = 'artifact root'):
+        bench.verify_artifact_root(root)
+
+
+def test_read_only_group_or_world_access_is_allowed(tmp_path):
+    root = tmp_path / 'root'
+    root.mkdir()
+    root.chmod(0o755)
+    bench.ensure_artifact_root(root)
+
+
+def test_publish_from_journal_refuses_an_insecure_root_with_exit_two(tmp_path, monkeypatch, capsys):
+    root, lock = _patched_lock(monkeypatch, tmp_path)
+    root.mkdir()
+    root.chmod(0o777)
+    _write_lock(lock)
+    journal = tmp_path / 'recorded.rows.jsonl'
+    _write_journal(journal, _rows(bench.HELDOUT_SEEDS))
+    out = root / 'held_out.json'
+    with pytest.raises(SystemExit) as rejected:
+        _main()(['--publish-from-journal', str(journal), '--out', str(out)])
+    assert rejected.value.code == 2
+    stderr = capsys.readouterr().err
+    assert 'Traceback' not in stderr and 'artifact root' in stderr
+    assert not out.exists()
+
+
+def test_runner_creates_a_private_root_and_refuses_a_loose_one(tmp_path, monkeypatch):
+    root, lock = _patched_lock(monkeypatch, tmp_path)
+    monkeypatch.setattr(bench.os, 'nice', lambda _inc=0: 10)
+    monkeypatch.setattr(bench.os, 'uname', lambda: SimpleNamespace(nodename='DESKTOP-RQ4U46R', release='x-Microsoft'))
+    monkeypatch.setenv('WSL_DISTRO_NAME', 'Ubuntu')
+
+    def stop(*_args, **_kwargs):
+        raise RuntimeError('stop after the root check')
+
+    monkeypatch.setattr(bench.w31, 'exclusive_file', stop)
+    with pytest.raises(RuntimeError, match = 'stop after'):
+        bench.run_benchmark('dev', 1, hp=replace(bench.HP, updates=1, per_cell=4), lock=str(lock), root=root)
+    assert (root.stat().st_mode & 0o777) == 0o700
+    root.chmod(0o777)
+    with pytest.raises(ValidationError, match = 'artifact root'):
+        bench.run_benchmark('dev', 1, hp=replace(bench.HP, updates=1, per_cell=4), lock=str(lock), root=root)
 
 
 def test_publication_serializes_without_nan_and_is_atomic(tmp_path):
