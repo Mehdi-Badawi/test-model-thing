@@ -126,12 +126,51 @@ def _prefix_states(raw, label):
     return states
 
 
+PATH_MAX_BYTES = 4095
+NAME_MAX_BYTES = 255
+STAGING_NAME = '.w35-0000000000000000.tmp'
+
+
+def _check_path_budget(path, label, probe=True):
+    """Reject a destination whose fixed-width staging sibling could not be created."""
+    path = Path(path)
+    sibling = path.with_name(STAGING_NAME)
+    for candidate in (path, sibling):
+        if len(os.fsencode(candidate)) > PATH_MAX_BYTES:
+            raise W35ValidationError(f'{label} contains a component or path that is too long')
+        if any(len(os.fsencode(part)) > NAME_MAX_BYTES for part in candidate.parts):
+            raise W35ValidationError(f'{label} contains a component or path that is too long')
+    if not probe:
+        return
+    try:
+        os.lstat(sibling)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        if exc.errno == errno.ENAMETOOLONG:
+            raise W35ValidationError(f'{label} contains a component or path that is too long') from exc
+        if exc.errno not in (errno.ENOTDIR, errno.ELOOP):
+            raise W35ValidationError(f'{label} cannot be inspected: {exc}') from exc
+
+
 def preflight_new_path(text, label='output'):
     """Return a Path for a destination that must not exist yet, or raise W35ValidationError."""
     if type(text) is not str and not isinstance(text, os.PathLike):
         raise W35ValidationError(f'{label} must be a path')
-    raw = Path(text)
-    states = _prefix_states(raw, label)
+    try:
+        raw = Path(text)
+        _check_path_budget(raw, label)
+        try:
+            resolved = raw.resolve(strict=False)
+        except (RuntimeError, OSError):
+            resolved = None  # symlink cycles and the like are reported by the prefix walk below
+        states = _prefix_states(raw, label)
+        if resolved is not None:
+            _check_path_budget(resolved, label, probe=False)
+    except UnicodeError as exc:
+        raise W35ValidationError(f'{label} is not encodable as a filesystem path') from exc
+    except (RuntimeError, OSError) as exc:
+        raise W35ValidationError(f'{label} cannot be resolved: {exc}') from exc
     if states and states[-1]:
         raise W35ValidationError(f'File exists: {raw}')
     return raw
@@ -141,7 +180,11 @@ def resolve_pinned_lock(text):
     """Return the canonical lock path, or reject aliases, parent segments, and symlink cycles."""
     if type(text) is not str:
         raise W35ValidationError('held-out mode requires the canonical lock path')
-    raw = Path(text)
+    try:
+        raw = Path(text)
+        os.fsencode(raw)
+    except UnicodeError as exc:
+        raise W35ValidationError('lock path is not encodable as a filesystem path') from exc
     if any(part == '..' for part in raw.parts):
         raise W35ValidationError('lock path contains a parent segment')
     if text != CANONICAL_LOCK:
@@ -588,6 +631,10 @@ def _spans(row, regime, ratio, cell):
     return row['cells'][regime][str(ratio)][cell].values()
 
 
+def _count_rate(numerator, denominator):
+    return numerator / denominator if denominator else None
+
+
 def seed_metric(row, regime, ratio, cell, arm, metric):
     if metric == 'code_write_rate':
         banks = [span[arm]['bank'] for cell_name in w31.CELLS for span in _spans(row, regime, ratio, cell_name)]
@@ -595,7 +642,12 @@ def seed_metric(row, regime, ratio, cell, arm, metric):
         return sum(item['code_writes'] for item in banks) / offers if offers else None
     spans = _spans(row, regime, ratio, cell)
     if metric == 'bank_hit':
-        return statistics.mean(span[arm]['bank'][metric] for span in spans)
+        # Derived from the validated integer counts, never from the cached float rate.
+        return statistics.mean(_count_rate(span[arm]['bank']['hits'], span[arm]['bank']['n']) for span in spans)
+    if metric == 'recall':
+        return statistics.mean(
+            _count_rate(span[arm]['reader']['correct'], span[arm]['reader']['n']) for span in spans
+        )
     if metric == 'acc_given_hit':
         # Preregistered: the within-seed mean of equal-sized span cells. A span with no hit is undefined
         # and is left out, so a seed is undefined only when no span has a hit.

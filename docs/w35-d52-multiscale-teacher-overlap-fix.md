@@ -748,3 +748,38 @@ Targeted W35 tests: 62 passed. Full Host R WSL1 suite (`PYTHONDONTWRITEBYTECODE=
 | this report before this note (byte-identical prefix, 60003 bytes) | `33eff909e1dd58c27162ab1366b65d0d91b92ced407673238dbcd5c51958f273` |
 
 The digest of this report after this note cannot sit inside it; the remediation commit message records it.
+
+## Post-Audit Remediation Note 2
+
+This note was appended after the `VPS-REAUDIT-CODEX-W35` re-audit of `cdd4066a`. Lines 1–750 above are byte-identical to `cdd4066a` (LF SHA-256 of that prefix: `88b7a9ccbb214ae744dd8cec91af257c25295403c6b9015a5f3a2c20794203dc`). The preregistration, the Wave 34 and earlier files, the model code, the runner script and the held-out benchmark are untouched, and the benchmark was not rerun.
+
+### M3. Per-seed metrics read integer counts, not cached rates
+
+`_check_scores` still requires every cached `bank_hit`, `recall`, `acc_given_hit` and `acc_given_miss` to match its counts within `RATE_TOLERANCE = 1e-9`, so a corrupted journal still fails loudly. A rate that passes that check could still shift a per-seed value by up to `1e-9`, and a degenerate contrast (identical counts in both arms) could then show a spurious non-zero `mean_diff` and a tiny `p_raw`. `seed_metric` now computes `bank_hit` as `hits / n` and `recall` as `correct / n` from the validated integer counts, as `acc_given_hit`, `acc_given_hit_pooled` and `code_write_rate` already did. No cached float rate reaches any per-seed metric, contrast, p-value, Holm decision or disclosure row (`pooled_disclosure` and `_build_payload` read them only through `seed_metric` or from counts). `unrestricted_recall` is not validated against counts and is unchanged.
+
+Reconciliation against the immutable Host R journal `/var/tmp/tmt-w35-d52-multiscale-fix/held_out.rows.jsonl` (opened read-only; SHA-256 `30cc4b96c7ce1bd42959151712a7c83ba86cdf7e3495c713575544001cb902ce` verified first; 1001065 bytes). The payload rebuilt by `rebuild_from_journal` under `cdd4066a` and under this change is byte-identical as sorted JSON (SHA-256 `b598414207bba1b623f99d39ca37aee502b6c69932666f99c32dc6b870c28da2` for both). That gives 0 changes in the 72 conditional (`acc_given_hit`) contrasts and 0 changes in all 300 contrasts (72 each for `recall`, `unrestricted_recall`, `acc_given_hit` and `bank_hit`, plus 12 `code_write_rate`), so every `mean_diff`, interval, `p_raw` and `p_holm`, and every table number in this report, is unchanged. The `bank_hit`, `recall`, `unrestricted_recall` and `code_write_rate` families also equal the originally published `held_out.json` entry for entry (0 differences). The real journal's cached rates equal their counts to floating-point precision, so nothing was expected to move.
+
+The new regression `test_cached_rates_within_tolerance_cannot_move_any_contrast` reproduces the audit's counterexample: an eight-seed journal in which both arms have identical counts and 100% recall, and one arm's cached `recall` and `bank_hit` are `1.0 - 1e-12` (accepted by `load_journal`). The rebuilt payload equals the unperturbed one, and every `bank_hit` and `recall` contrast has `mean_diff == 0.0`, `p_raw == 1.0`, `p_holm == 1.0` and `improved is False`.
+
+### L1. Note 1 unavailable-row breakdown
+
+Note 1's table has 33 unavailable conditional rows. They are 24 carried-arm rows and 9 context-arm rows. The 9 context-arm rows are 3 loads (`0.00`, `0.15`, `0.40`) × 3 adjacent cells (K8, K16, unrevised): 3 + 3 + 3 = 9. The carried-arm rows (24) and the context-arm rows (9) together are the 33 unavailable rows.
+
+### Preemptive PATH_MAX and surrogate hardening
+
+`preflight_new_path` now checks the raw path and its resolved form, plus the worst-case fixed-width staging sibling `.w35-0000000000000000.tmp` (`write_json_excl` names its staging file `.w35-<16 hex>.tmp`). It rejects any of them above 4095 bytes (`os.fsencode`) or with a component above 255 bytes, and it probes the sibling with `os.lstat`, before any lock is taken. A `UnicodeError` (for example an unpaired surrogate) in `preflight_new_path` or `resolve_pinned_lock` now raises `W35ValidationError` instead of leaking `UnicodeEncodeError`; `lock_is_canonical` therefore returns `False` for such a path. `run_benchmark` calls `preflight_new_path` for validation only and does not forward its return value, so there is no forwarded `Path` whose identity could be asserted. New tests: `test_preflight_rejects_a_staging_sibling_beyond_path_max` (a 4095-byte destination whose sibling is longer) and `test_unpaired_surrogate_paths_raise_a_clean_validation_error` (2 cases, covering `preflight_new_path`, `publish_payload` and `resolve_pinned_lock`).
+
+### Verification and digests
+
+Targeted W35 tests: 66 passed (62 before this note, plus 4 new), run as `test/runtime/test_w35_multiscale_layout.py` on Host R WSL1 (`Ubuntu`, gated venv Python, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONPATH="$PWD/src"`, `nice -n 10`). Host R was kept light for its active long experiments, so the full 495+ test suite was not rerun here; it will run natively on the Linux VPS in the next re-audit. LF-normalized SHA-256 (`tr -d '\r' < FILE | sha256sum`):
+
+| File | SHA-256 |
+| --- | --- |
+| `src/tmt/model/w35_multiscale_kv.py` (unchanged) | `66a50f0b7c01155374b473f66a849b43e9c41fbe752790f196692f9e00217d81` |
+| `src/tmt/runtime/w35_multiscale_layout.py` | `f34dec9351896b2b6d498d265d684dc775455687cbddb7e3a9de24fed5dac786` |
+| `scripts/run_w35_d52_multiscale_fix.py` (unchanged) | `10bebc6431c704fdbc3e01a81154484f08c5f8f1a533f869dd2982665d9b9726` |
+| `test/runtime/test_w35_multiscale_layout.py` | `5a9fc9d936dc548f03390159ef137e37aec2d9025149a57afd80fa348d0a738f` |
+| `docs/w35-d52-multiscale-teacher-overlap-fix-prereg.md` (unchanged) | `ab5037e38b6706afd436c9de1a6afcb64a72f144ff7853178b6d6a657a5299d9` |
+| this report, lines 1–750 (byte-identical prefix of `cdd4066a`) | `88b7a9ccbb214ae744dd8cec91af257c25295403c6b9015a5f3a2c20794203dc` |
+
+The digest of this report after this note cannot sit inside it; the remediation commit message records it.

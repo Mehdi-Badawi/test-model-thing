@@ -860,3 +860,76 @@ def test_cli_rejects_an_output_behind_a_symlink_before_publishing(tmp_path, caps
     assert rejected.value.code == 2
     assert 'symlink' in capsys.readouterr().err
     assert list(real.iterdir()) == []
+
+
+# --- Post-audit remediation (Note 2) ---------------------------------------------------------
+
+
+def _perturb_arm(rows, arm, delta):
+    for row in rows:
+        for regime in row['cells'].values():
+            for load in regime.values():
+                for cell in load.values():
+                    for span in cell.values():
+                        span[arm]['bank']['bank_hit'] -= delta
+                        span[arm]['reader']['recall'] -= delta
+
+
+def test_cached_rates_within_tolerance_cannot_move_any_contrast(tmp_path):
+    clean = json.loads(json.dumps(_journal_rows(bench.HELDOUT_SEEDS)))
+    rows = json.loads(json.dumps(clean))
+    _perturb_arm(rows, bench.MULTI, 1e-12)  # 1.0 - 1e-12 passes the 1e-9 consistency check
+    baseline = bench.rebuild_from_journal(_write_rows(tmp_path, clean, 'clean.rows.jsonl'))
+    perturbed = bench.rebuild_from_journal(_write_rows(tmp_path, rows, 'perturbed.rows.jsonl'))
+    assert perturbed['contrasts'] == baseline['contrasts']
+    assert perturbed['decisions'] == baseline['decisions']
+    assert perturbed['disclosure'] == baseline['disclosure']
+    for metric in ('bank_hit', 'recall'):
+        assert perturbed['contrasts'][metric]
+        for item in perturbed['contrasts'][metric]:
+            assert item['mean_diff'] == 0.0
+            assert item['p_raw'] == 1.0 and item['p_holm'] == 1.0
+    published = [
+        item for item in perturbed['decisions']['multi_minus_baseline'] if item['metric'] in ('bank_hit', 'recall')
+    ]
+    assert published
+    for item in published:
+        assert item['mean_diff'] == 0.0 and item['p_raw'] == 1.0 and item['p_holm'] == 1.0
+        assert item['improved'] is False
+    for regime in bench.REGIMES:
+        for cell in bench.PRIMARY_CELLS:
+            row = rows[0]
+            assert bench.seed_metric(row, regime, 0.0, cell, bench.MULTI, 'recall') == 1.0
+            assert bench.seed_metric(row, regime, 0.0, cell, bench.MULTI, 'bank_hit') == 1.0
+
+
+def _path_with_sibling_overflow(tmp_path, name='o.json'):
+    """A destination of exactly PATH_MAX - 0 bytes whose fixed-width staging sibling is longer."""
+    target = 4095 - len(name) - 1
+    parent = str(tmp_path)
+    while target - len(parent) > 201:
+        parent += '/' + 'd' * 200
+    parent += '/' + 'p' * (target - len(parent) - 1)
+    out = f'{parent}/{name}'
+    assert len(out.encode()) == 4095
+    return out
+
+
+def test_preflight_rejects_a_staging_sibling_beyond_path_max(tmp_path):
+    out = _path_with_sibling_overflow(tmp_path)
+    with pytest.raises(bench.W35ValidationError, match='too long'):
+        bench.preflight_new_path(out)
+    assert not Path(out).parent.exists()
+
+
+@pytest.mark.parametrize('text', ['/tmp/\ud800/out.json', '/tmp/ok/\udfff.json'])
+def test_unpaired_surrogate_paths_raise_a_clean_validation_error(tmp_path, monkeypatch, text):
+    monkeypatch.setattr(bench, 'acquire_lock', lambda *args, **kwargs: pytest.fail('lock acquired'))
+    with pytest.raises(bench.W35ValidationError, match='encodable'):
+        bench.preflight_new_path(text)
+    with pytest.raises(bench.W35ValidationError):
+        bench.publish_payload(text, {})
+    monkeypatch.setattr(bench, 'CANONICAL_LOCK', text)
+    with pytest.raises(bench.W35ValidationError, match='encodable'):
+        bench.resolve_pinned_lock(text)
+    assert not bench.lock_is_canonical(text)
