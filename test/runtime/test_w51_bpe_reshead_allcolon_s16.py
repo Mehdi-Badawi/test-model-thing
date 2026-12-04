@@ -1450,9 +1450,11 @@ def test_verify_freeze_commit_reads_git(monkeypatch, defect, message):
 
 def test_real_freeze_commit_verifies_in_git_when_present():
     freeze = 'df4d45b1cd9f2f9af64191e60e3fed079302fa99'
-    if bench.subprocess.run(['git', 'cat-file', '-e', f'{freeze}^{{commit}}'], cwd=bench.REPO,
-                            capture_output=True).returncode:
-        pytest.skip('freeze commit is not in this clone')
+    if (bench.subprocess.run(['git', 'cat-file', '-e', f'{freeze}^{{commit}}'], cwd=bench.REPO,
+                             capture_output=True).returncode
+            or bench.subprocess.run(['git', 'merge-base', '--is-ancestor', freeze, 'HEAD'], cwd=bench.REPO,
+                                    capture_output=True).returncode):
+        pytest.skip('freeze commit is not in this branch history')
     prereg = bench._git('show', f'{freeze}:{bench.PREREG}')
     bench.verify_freeze_commit(freeze, '17bffdce8aa2b881e30052ee2e7b2ed07a4d1c9f1fd0aa10687515ce8f474ade',
                                prereg.split('Dev LF SHA-256 `')[1].split('`')[0])
