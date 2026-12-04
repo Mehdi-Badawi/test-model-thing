@@ -155,7 +155,7 @@ def _incomplete_beta_t_tail(statistic, df):
 
 
 def _audit_exact_payload(*, verify_published=True):
-    if not isinstance(verify_published, bool):
+    if type(verify_published) is not bool:
         raise TypeError('verify_published must be a bool')
     ordered, published = audit_journal(evidence=True, verify_published=verify_published)
     summary = independent_summary(ordered)

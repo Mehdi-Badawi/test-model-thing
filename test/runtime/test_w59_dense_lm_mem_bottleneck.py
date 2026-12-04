@@ -343,6 +343,26 @@ def test_verify_published_must_be_an_explicit_bool(bad):
         _runner()['_audit_exact_payload'](verify_published=bad)
 
 
+class _FalseyBoolImpersonator:
+    def __bool__(self):
+        return False
+
+    @property
+    def __class__(self):
+        return bool
+
+
+def test_verify_published_rejects_bool_class_impersonation():
+    proxy = _FalseyBoolImpersonator()
+    assert isinstance(proxy, bool) and not proxy
+    with pytest.raises(TypeError, match='verify_published'):
+        wave.audit_journal(evidence=True, verify_published=proxy)
+    with pytest.raises(TypeError, match='verify_published'):
+        wave._audit_journal(evidence=True, verify_published=proxy)
+    with pytest.raises(TypeError, match='verify_published'):
+        _runner()['_audit_exact_payload'](verify_published=proxy)
+
+
 def test_default_audit_rejects_rehashed_evidence(monkeypatch, artifact_workspace):
     root = artifact_workspace / 'private'
     _artifact_paths(monkeypatch, root)
@@ -378,8 +398,9 @@ def test_default_audit_rejects_rehashed_evidence(monkeypatch, artifact_workspace
     journal_pin, payload_pin = write_pair(1.0)
     git = {
         ('rev-parse', 'HEAD'): head,
-        ('rev-list', '--parents', '-n', '1', head): f'{head} {freeze}',
-        ('diff', '--name-status', '--no-renames', freeze, head): f'A\t{wave.REPORT}',
+        ('merge-base', '--is-ancestor', freeze, head): '',
+        ('diff', '--name-only', freeze, head, '--', wave.PREREG, wave.MODEL): '',
+        ('diff', '--name-only', '--no-renames', freeze, head): wave.REPORT,
         ('show', f'{head}:{wave.REPORT}'): f'- journal_sha256 `{journal_pin}`\n- payload_sha256 `{payload_pin}`',
     }
     monkeypatch.setattr(wave, '_git', lambda *args: git[args])
@@ -399,9 +420,54 @@ def test_default_audit_rejects_rehashed_evidence(monkeypatch, artifact_workspace
         wave.audit_journal(evidence=True)
 
     git[('rev-parse', 'HEAD')] = freeze
-    git[('rev-list', '--parents', '-n', '1', freeze)] = f'{freeze} {wave.BASE}'
-    with pytest.raises(wave.JournalError, match='report-only commit'):
+    git[('merge-base', '--is-ancestor', freeze, freeze)] = ''
+    git[('diff', '--name-only', freeze, freeze, '--', wave.PREREG, wave.MODEL)] = ''
+    git[('diff', '--name-only', '--no-renames', freeze, freeze)] = ''
+    with pytest.raises(wave.JournalError, match='published evidence requires a report commit'):
         wave.audit_journal(evidence=True)
+
+
+_FREEZE, _HEAD = 'a' * 40, 'd' * 40
+_JOURNAL_PIN, _PAYLOAD_PIN = 'e' * 64, 'f' * 64
+_CLOSURE = (wave.REPORT, wave.RUNNER, wave.RUNTIME, wave.TEST)
+
+
+def _closure_git(changed, *, ancestor=True):
+    def git(*args):
+        if args == ('rev-parse', 'HEAD'):
+            return _HEAD
+        if args == ('merge-base', '--is-ancestor', _FREEZE, _HEAD):
+            if not ancestor:
+                raise ValidationError('git merge-base failed: not an ancestor')
+            return ''
+        if args == ('diff', '--name-only', _FREEZE, _HEAD, '--', wave.PREREG, wave.MODEL):
+            return '\n'.join(path for path in changed if path in (wave.PREREG, wave.MODEL))
+        if args == ('diff', '--name-only', '--no-renames', _FREEZE, _HEAD):
+            return '\n'.join(changed)
+        if args == ('show', f'{_HEAD}:{wave.REPORT}'):
+            return f'- journal_sha256 `{_JOURNAL_PIN}`\n- payload_sha256 `{_PAYLOAD_PIN}`'
+        raise AssertionError(f'unexpected git call {args}')
+    return git
+
+
+@pytest.mark.parametrize('changed', [(wave.REPORT,), _CLOSURE], ids=['report_only', 'four_file_closure'])
+def test_report_digests_accept_the_audited_post_freeze_closure(monkeypatch, changed):
+    monkeypatch.setattr(wave, '_git', _closure_git(changed))
+    wave._verify_report_digests(_FREEZE, _JOURNAL_PIN, _PAYLOAD_PIN)
+
+
+@pytest.mark.parametrize('changed, error, ancestor', [
+    ((wave.RUNTIME, wave.TEST), 'published evidence requires a report commit', True),
+    ((wave.REPORT, wave.PREREG), 'frozen preregistration or model changed', True),
+    ((wave.REPORT, wave.MODEL), 'frozen preregistration or model changed', True),
+    ((wave.REPORT, wave.RUNTIME, 'README.md'), 'post-freeze changes must be limited', True),
+    ((*_CLOSURE, 'docs/extra.md'), 'post-freeze changes must be limited', True),
+    ((wave.REPORT,), 'merge-base', False),
+], ids=['no_report', 'prereg_mutated', 'model_mutated', 'extra_file', 'extra_file_in_closure', 'not_descendant'])
+def test_report_digests_reject_frozen_science_and_extra_files(monkeypatch, changed, error, ancestor):
+    monkeypatch.setattr(wave, '_git', _closure_git(changed, ancestor=ancestor))
+    with pytest.raises(ValidationError, match=error):
+        wave._verify_report_digests(_FREEZE, _JOURNAL_PIN, _PAYLOAD_PIN)
 
 
 def _synthetic_rows(seeds):
@@ -468,12 +534,14 @@ def test_independent_student_t_and_holm_match_runtime_to_1e_12():
     assert all(abs(left[1] - right[1]) <= 1e-12 for left, right in zip(ours, theirs, strict=True))
 
 
-@pytest.mark.parametrize('clock, error, trailer_written', [
-    ((0.0, 0.0, 2400.0 + 1e-6), 'invalid payload wall_seconds', False),
-    ((0.0, 0.0, 2399.9, 2400.0 + 1e-6), 'run exceeded its wall cap', False),
-    ((0.0, 0.0, 2399.9, 2400.0, 2400.0 + 1e-6), 'before output publication', True),
-])
-def test_over_cap_run_cannot_leave_trailer_or_publish(monkeypatch, artifact_workspace, clock, error, trailer_written):
+@pytest.mark.parametrize('clock, error, trailer_written, publishes', [
+    ((0.0, 0.0, 2400.0 + 1e-6), 'invalid payload wall_seconds', False, False),
+    ((0.0, 0.0, 2399.9, 2400.0 + 1e-6), 'run exceeded its wall cap', False, False),
+    ((0.0, 0.0, 2399.9, 2400.0, 2400.0 + 1e-6), 'before output publication', True, False),
+    ((0.0, 0.0, 2399.9, 2400.0, 2400.0, 2400.0 + 1e-6), 'during output publication', True, True),
+], ids=['bad_wall', 'cap_before_trailer', 'cap_before_publish', 'cap_during_publish'])
+def test_over_cap_run_cannot_leave_trailer_or_publish(monkeypatch, artifact_workspace, clock, error, trailer_written,
+                                                      publishes):
     root = artifact_workspace / 'private'
     _artifact_paths(monkeypatch, root)
     wave.ensure_root(root, create=True)
@@ -494,6 +562,10 @@ def test_over_cap_run_cannot_leave_trailer_or_publish(monkeypatch, artifact_work
 
     def forbid(*args, **kwargs):
         pytest.fail('run attempted terminal publication after the wall cap')
+
+    def publish(output, payload, **kwargs):
+        output.write_bytes(wave._json(payload))
+        output.chmod(0o600)
 
     class EmptyPool:
         def __init__(self, **kwargs):
@@ -525,7 +597,7 @@ def test_over_cap_run_cannot_leave_trailer_or_publish(monkeypatch, artifact_work
         'read_journal': lambda _: [],
         'summarize': lambda *args, **kwargs: {},
         '_write_all': capture,
-        'write_json_excl': forbid,
+        'write_json_excl': publish if publishes else forbid,
         'HELDOUT_SEEDS': (),
     }
     for name, value in overrides.items():

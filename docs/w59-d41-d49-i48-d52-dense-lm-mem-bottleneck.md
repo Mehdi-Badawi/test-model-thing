@@ -1,6 +1,6 @@
 # Wave 59 · D#41 × D#49 × I#48 × D#52
 
-The dense causal-LM and memory-bottleneck objectives **failed the preregistered joint criterion** on eight new held-out seeds. The primary arm's beyond-window mean was **30.34%** with **7/8** seeds below 40%. Neither isolated factor lifted recall: dense LM alone scored 24.91% and the memory bottleneck alone 30.83%, against 24.91% for the sparse baseline.
+The dense causal-LM and memory-bottleneck objectives **failed the preregistered joint criterion** on eight new held-out seeds. The primary arm's beyond-window mean was **30.34%** with **7/8** seeds below 40%. Neither isolated factor established a statistically significant improvement over the sparse baseline (24.91%): dense LM alone scored 24.91% (-0.00 pp, Holm p = 1) and the memory bottleneck alone scored 30.83% (+5.92 pp, raw p = 0.3366, Holm p = 1; driven by a single seed, 9997034, at 71.71%).
 
 The primary comparisons are paired by seed with seven degrees of freedom. The recall p-values are adjusted across 72 tests. Prose values below are the one-sided paired 90% upper bounds.
 
@@ -277,3 +277,5 @@ Nobody Wave 59 tests, umask 0277
 ................................................                         [100%]
 48 passed in 12.74s
 ~~~
+
+- Cross-family VPS Linux CPU audit (`VPS-AUDIT-CODEX-W59`, commit `b4bbd2ff`): 4808 passed in 1101.89s (0:18:21), 0 failures and 0 skips (with `test_optimizer_traces_once` `1 passed in 0.18s`); `48 passed` under `umask 0077` (17.79s) and `umask 0022` (17.53s). Followed by 4-file closure of `M1` exact-bool audit validation, `L1` post-publish deadline guard, and `L3` report wording.

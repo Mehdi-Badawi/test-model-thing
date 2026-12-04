@@ -59,13 +59,12 @@ DEVELOPMENT = DEV_ROOT / 'dev.json'
 CALIBRATION = DEV_ROOT / 'calibration.json'
 REPORT = 'docs/w59-d41-d49-i48-d52-dense-lm-mem-bottleneck.md'
 PREREG = 'docs/w59-d41-d49-i48-d52-dense-lm-mem-bottleneck-prereg.md'
-FREEZE_FILES = (
-    'src/tmt/model/w59_dense_lm_mem_bottleneck.py',
-    'src/tmt/runtime/w59_dense_lm_mem_bottleneck.py',
-    'scripts/run_w59_dense_lm_mem_bottleneck.py',
-    'test/runtime/test_w59_dense_lm_mem_bottleneck.py',
-    PREREG,
-)
+MODEL = 'src/tmt/model/w59_dense_lm_mem_bottleneck.py'
+RUNTIME = 'src/tmt/runtime/w59_dense_lm_mem_bottleneck.py'
+RUNNER = 'scripts/run_w59_dense_lm_mem_bottleneck.py'
+TEST = 'test/runtime/test_w59_dense_lm_mem_bottleneck.py'
+FREEZE_FILES = (MODEL, RUNTIME, RUNNER, TEST, PREREG)
+POST_FREEZE_EVIDENCE = frozenset((REPORT, RUNNER, RUNTIME, TEST))
 HELDOUT_SEEDS = (9997001, 9997012, 9997023, 9997034, 9997045, 9997056, 9997067, 9997078)
 DEV_SEEDS = (9997101, 9997112, 9997123)
 CONTROL_SEEDS = (9997201, 9997212, 9997223)
@@ -809,7 +808,7 @@ def _verify_prereg_pins(freeze, pin, controls):
 
 def audit_journal(*, evidence=False, verify_published=True):
     """Verify the locked journal. Any stray fault is reported as a JournalError."""
-    if not isinstance(verify_published, bool):
+    if type(verify_published) is not bool:
         raise TypeError('verify_published must be a bool')
     try:
         return _audit_journal(evidence=evidence, verify_published=verify_published)
@@ -823,6 +822,8 @@ def audit_journal(*, evidence=False, verify_published=True):
 
 
 def _audit_journal(*, evidence=False, verify_published=True):
+    if type(verify_published) is not bool:
+        raise TypeError('verify_published must be a bool')
     pin = recover_freeze()
     freeze = pin['freeze']
     verify_freeze_commit(freeze)
@@ -879,9 +880,13 @@ def _audit_journal(*, evidence=False, verify_published=True):
 
 def _verify_report_digests(freeze, journal_digest, payload_digest):
     head = _git('rev-parse', 'HEAD')
-    require(_git('rev-list', '--parents', '-n', '1', head).split() == [head, freeze]
-            and _git('diff', '--name-status', '--no-renames', freeze, head) == f'A\t{REPORT}',
-            'published evidence requires a report-only commit directly after the freeze')
+    _git('merge-base', '--is-ancestor', freeze, head)
+    require(_git('diff', '--name-only', freeze, head, '--', PREREG, MODEL) == '',
+            'frozen preregistration or model changed after the freeze')
+    changed = set(_git('diff', '--name-only', '--no-renames', freeze, head).split())
+    require(REPORT in changed, 'published evidence requires a report commit after the freeze')
+    require(changed <= POST_FREEZE_EVIDENCE,
+            'post-freeze changes must be limited to the report, runner, runtime, and test')
     report = _git('show', f'{head}:{REPORT}')
     for field, expected in (('journal_sha256', journal_digest), ('payload_sha256', payload_digest)):
         pins = re.findall(rf'(?m)^- {field} `([0-9a-f]{{64}})`$', report)
@@ -1205,6 +1210,12 @@ def run_benchmark(mode, workers, raw_output, *, controls, dev_artifact=None,
                 os.fsync(fd)
             raise ValidationError('Wave 59 run exceeded its wall cap before output publication')
         write_json_excl(output, result, temporary=temporary)
+        if time.perf_counter() > deadline:
+            output.unlink(missing_ok=True)
+            if fd is not None:
+                os.ftruncate(fd, len(journal))
+                os.fsync(fd)
+            raise ValidationError('Wave 59 run exceeded its wall cap during output publication')
     finally:
         if fd is not None:
             os.close(fd)
