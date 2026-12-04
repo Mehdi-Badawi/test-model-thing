@@ -1445,6 +1445,63 @@ def test_missing_or_partial_bpe_metadata_is_a_journal_error_not_a_key_error(monk
         _check_evidence(metadata, pin, baseline)
 
 
+REAL_VERIFY_FREEZE_COMMIT = bench.verify_freeze_commit
+
+
+def _mock_audit(monkeypatch, tmp_path):
+    """Drive audit_journal(evidence=True) end to end from synthetic evidence and a canonical published payload."""
+    metadata, pin, baseline = _mock_evidence(monkeypatch)
+    published = tmp_path / 'held_out.json'
+    published.write_bytes(bench._json({}))
+    monkeypatch.setattr(bench, 'OUTPUT', published)
+    monkeypatch.setattr(bench, '_lstat_scan', lambda *args, **kwargs: None)
+    monkeypatch.setattr(bench, 'recover_freeze', lambda: pin)
+    monkeypatch.setattr(bench, '_read_journal_file', lambda: b'')
+    monkeypatch.setattr(bench, 'summarize', lambda *args, **kwargs: {})
+    rows = [{'baselines': baseline, 'seed': bench.HELDOUT_SEEDS[0], 'arm': ARMS[0]}]
+    monkeypatch.setattr(bench, 'read_journal', lambda raw: (*rows, {'run_metadata': metadata}))
+    return metadata, pin
+
+
+def test_the_mocked_audit_reaches_the_evidence_comparison(monkeypatch, tmp_path):
+    _mock_audit(monkeypatch, tmp_path)
+    with pytest.raises(bench.JournalError, match='payload differs'):
+        bench.audit_journal(evidence=True)
+
+
+def test_audit_with_evidence_rejects_a_terminal_record_that_omits_bpe(monkeypatch, tmp_path):
+    metadata, _ = _mock_audit(monkeypatch, tmp_path)
+    del metadata['bpe']
+    with pytest.raises(bench.JournalError, match='run metadata'):
+        bench.audit_journal(evidence=True)
+    with pytest.raises(bench.JournalError, match='BPE metadata'):
+        bench._validate_run_metadata(metadata, {'bytes': 1})
+
+
+@pytest.mark.parametrize('defect, answer', [
+    ('nonexistent', None), ('wrong parent', f'{FREEZE} {"c" * 40}'), ('orphan', FREEZE),
+])
+def test_audit_with_evidence_rejects_a_nonexistent_or_wrong_parent_freeze(monkeypatch, tmp_path, defect, answer):
+    _mock_audit(monkeypatch, tmp_path)
+    monkeypatch.setattr(bench, 'verify_freeze_commit', REAL_VERIFY_FREEZE_COMMIT)
+
+    def git(command, *args):
+        if answer is None:
+            raise ValidationError('git rev-list failed: bad object')
+        return answer
+    monkeypatch.setattr(bench, '_git', git)
+    with pytest.raises(bench.JournalError, match='freeze'):
+        bench.audit_journal(evidence=True)
+
+
+def test_audit_with_evidence_rejects_a_terminal_freeze_that_differs_from_the_lock(monkeypatch, tmp_path):
+    metadata, pin = _mock_audit(monkeypatch, tmp_path)
+    metadata['freeze'] = 'b' * 40
+    assert metadata['freeze'] != pin['freeze']
+    with pytest.raises(bench.JournalError, match='differs from pinned run'):
+        bench.audit_journal(evidence=True)
+
+
 @pytest.mark.parametrize('wall', (0, 0.0, -1.0, False, True, float('nan'), float('inf'), 1e9, 10 ** 400, None, '1.0'))
 def test_terminal_wall_seconds_must_be_positive_finite_and_bounded(monkeypatch, wall):
     metadata, pin, baseline = _mock_evidence(monkeypatch)

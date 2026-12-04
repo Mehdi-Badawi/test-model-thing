@@ -1042,6 +1042,7 @@ def _valid_manifest(manifest):
 
 def _validate_run_metadata(metadata, baseline):
     """Structure and ranges of the terminal record, before any recomputation. Every failure is a JournalError."""
+    _journal_check('bpe' in metadata, 'invalid journal BPE metadata')
     _journal_check(all(_digest(metadata[key]) for key in (
         'training_prose_sha256', 'scoring_prose_sha256', 'controls_sha256', 'dev_sha256')),
         'invalid journal corpus or evidence digests')
@@ -1068,7 +1069,12 @@ def _validate_run_metadata(metadata, baseline):
 def _verify_evidence_inputs(metadata, pin, baseline):
     """Recompute the registered inputs from the documents at the base and compare them with the journal."""
     freeze = pin['freeze']
-    verify_freeze_commit(freeze)
+    try:
+        verify_freeze_commit(freeze)
+    except JournalError:
+        raise
+    except ValidationError as exc:
+        raise JournalError(f'journal freeze is not a verifiable direct child of the pinned base: {exc}') from exc
     prereg = _git('show', f'{freeze}:{PREREG}')
     _journal_check(f"Controls LF SHA-256 `{pin['controls_sha256']}`" in prereg
                    and f"Dev LF SHA-256 `{pin['dev_sha256']}`" in prereg,
@@ -1115,7 +1121,7 @@ def _audit_journal(evidence):
     require(trailer.keys() == {'run_metadata'} and isinstance(trailer['run_metadata'], dict),
             'journal is missing run metadata')
     metadata = trailer['run_metadata']
-    require(metadata.keys() == {
+    _journal_check(metadata.keys() == {
         'baselines', 'training_prose_sha256', 'mode', 'freeze', 'workers', 'seeds', 'settings', 'wall_seconds',
         'scoring_prose_sha256', 'scoring_prose_records', 'overlapping_scoring_records_excluded',
         'controls_sha256', 'dev_sha256', 'training_documents', 'scoring_documents', 'bpe',
@@ -1125,7 +1131,7 @@ def _audit_journal(evidence):
     _validate_run_metadata(metadata, baseline)
     require(all(row.get('baselines') == baseline for row in rows), 'inconsistent journal prose baselines')
     summary = summarize(rows, HELDOUT_SEEDS, SETTINGS, held_out=True, expected_bytes=baseline['bytes'], freeze=freeze)
-    require(metadata['mode'] == 'held_out' and metadata['freeze'] == freeze
+    _journal_check(metadata['mode'] == 'held_out' and metadata['freeze'] == freeze
             and metadata['seeds'] == list(HELDOUT_SEEDS) and metadata['workers'] == HELDOUT_WORKERS
             and metadata['settings'] == _loads(_json(asdict(SETTINGS)), 'invalid settings')
             and metadata['controls_sha256'] == pin['controls_sha256']
@@ -1148,7 +1154,7 @@ def _audit_journal(evidence):
     _verify_evidence_inputs(metadata, pin, baseline)
     ordered = sorted(rows, key=lambda row: (row['seed'], ARMS.index(row['arm'])))
     reconstructed = dict(metadata, rows=ordered, summary=summary, journal_sha256=hashlib.sha256(raw).hexdigest())
-    require(_json(reconstructed) == published_bytes, 'held-out payload differs from pinned journal')
+    _journal_check(_json(reconstructed) == published_bytes, 'held-out payload differs from pinned journal')
     return ordered, published
 
 
