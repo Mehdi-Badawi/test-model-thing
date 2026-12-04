@@ -628,9 +628,9 @@ def test_mock_run_publishes_complete_lock_bound_journal(monkeypatch, tmp_path):
 
     def read_prose(split, *, freeze=None):
         reads.append((split, bench.LOCK.exists()))
-        if split == 'held_out':
+        if split in ('held_out', 'held_out_audit'):
             assert bench.recover_freeze()['freeze'] == freeze == FREEZE
-        return documents[split]
+        return documents['held_out' if split == 'held_out_audit' else split]
 
     def fit(records):
         fits.append(tuple(records))
@@ -748,13 +748,42 @@ def test_mock_run_publishes_complete_lock_bound_journal(monkeypatch, tmp_path):
     bench.JOURNAL.write_bytes(b''.join(bench._json(row) for row in [*forged, metadata]))
     with pytest.raises(ValidationError, match='state byte counts'):
         bench.audit_journal()
-    for offset, message in ((0.0, 'invalid journal parameter'), (1, 'inconsistent parameter counts')):
-        forged = deepcopy(journal)
-        for field in ('params', 'backbone_params'):
-            forged[0][field] += offset
-        bench.JOURNAL.write_bytes(b''.join(bench._json(row) for row in [*forged, metadata]))
-        with pytest.raises(ValidationError, match=message):
+    def forge(mutate, message, *, trailer=None):
+        rows = deepcopy(journal)
+        tail = deepcopy(metadata if trailer is None else trailer)
+        mutate(rows, tail['run_metadata'])
+        bench.JOURNAL.write_bytes(b''.join(bench._json(row) for row in [*rows, tail]))
+        with pytest.raises(bench.JournalError, match=message):
             bench.audit_journal()
+
+    def params(offset):
+        def mutate(rows, _):
+            for row in rows:
+                for field in ('params', 'backbone_params'):
+                    row[field] += offset
+        return mutate
+
+    # Float, off-by-one and enormous counts all differ from the registered TokenModel counts.
+    forge(params(0.0), 'invalid journal parameter')
+    forge(params(1), 'invalid journal parameter')
+    forge(params(10 ** 400), 'invalid journal parameter')
+    # Exactly 64 correct revised probes cannot coexist with zero correct probes at every lag.
+    def impossible(rows, _):
+        for lag in bench.LAGS:
+            rows[0]['counts'][str(lag)] = bench._count(0, bench.SETTINGS.per_lag)
+        rows[0]['counts']['overwrite_latest'] = bench._count(64, 256)
+    forge(impossible, 'revised-probe counts contradict')
+    forge(lambda rows, meta: meta.update(training_prose_sha256='A' * 64), 'invalid journal corpus SHA-256')
+    forge(lambda rows, meta: meta.update(scoring_prose_sha256='0' * 63), 'invalid journal corpus SHA-256')
+    forge(lambda rows, meta: meta['scoring_documents'][next(iter(meta['scoring_documents']))].update(
+        sha256='g' * 64), 'invalid journal corpus SHA-256')
+    forge(lambda rows, meta: meta.update(training_prose_sha256='0' * 64), 'registered corpus')
+    forge(lambda rows, meta: meta['bpe'].update(vocab=1024), 'invalid journal BPE metadata')
+    forge(lambda rows, meta: meta['bpe'].update(scoring_tokens=meta['bpe']['scoring_tokens'] + 1), 'registered corpus')
+    forge(lambda rows, meta: meta['bpe'].update(merges_sha256='f' * 64), 'training-prose refit')
+    forge(lambda rows, meta: meta['bpe'].update(merges_sha256='F' * 64), 'invalid journal corpus SHA-256')
+    # A subnormal stream duration would give infinite throughput.
+    forge(lambda rows, _: rows[0]['stream'].update(seconds=5e-324), 'streaming counts')
     bench.JOURNAL.write_bytes(b''.join(bench._json(row) for row in [*journal[:-1], metadata]))
     with pytest.raises(ValidationError, match='missing or duplicating'):
         bench.audit_journal()
@@ -798,3 +827,59 @@ def test_unreadable_journal_raises_journal_error(monkeypatch, tmp_path):
 def test_prose_baseline_rejects_invalid_unigram_bit_total(bad):
     with pytest.raises(ValidationError, match='prose baselines'):
         bench._validate_baseline({'bytes': 7, 'unigram_nll_nats': 12, 'bigram_nll_nats': 11, 'ubits': bad})
+
+
+@pytest.mark.parametrize('latest,hits,valid', [(64, 0, False), (0, 128, False), (64, 64, True), (0, 64, True),
+                                                (256, 128, True), (255, 128, False), (0, 100, False), (150, 100, True)])
+def test_revised_probe_counts_must_fit_per_lag_counts(latest, hits, valid):
+    width = bench.SETTINGS.per_lag
+    counts = {str(lag): bench._count(hits, width) for lag in bench.LAGS}
+    counts.update({name: bench._count(value, len(bench.LAGS) * width // 2) for name, value in
+                   zip(bench.OVERWRITE_METRICS, (latest, 0, latest), strict=True)})
+    if valid:
+        bench._validate_counts(counts, width)
+    else:
+        with pytest.raises(ValidationError, match='revised-probe counts contradict'):
+            bench._validate_counts(counts, width)
+
+
+def test_revised_hits_cannot_exceed_per_lag_hits_or_revised_total():
+    width = bench.SETTINGS.per_lag
+    counts = {str(lag): bench._count(width // 2 + 1 if lag == 16 else 0, width) for lag in bench.LAGS}
+    counts.update({name: bench._count(value, len(bench.LAGS) * width // 2) for name, value in
+                   zip(bench.OVERWRITE_METRICS, (width // 2 + 2, 0, width // 2 + 2), strict=True)})
+    with pytest.raises(ValidationError, match='revised-probe counts contradict'):
+        bench._validate_counts(counts, width)
+
+
+def test_registered_parameter_counts_are_exact_ints():
+    for arm in ARMS:
+        total, backbone = bench._registered_params(arm)
+        model = TokenModel(arm)
+        assert (total, backbone) == (parameter_count(model), parameter_count(model, backbone_only=True))
+        assert type(total) is int and type(backbone) is int
+
+
+@pytest.mark.parametrize('depth', (10_000, 100_000))
+def test_deeply_nested_json_is_a_journal_error(monkeypatch, tmp_path, depth):
+    nested = b'[' * depth + b']' * depth
+    with pytest.raises(bench.JournalError, match='journal'):
+        bench.read_journal(nested + b'\n')
+    wrapped = b'{"x": ' + nested + b'}\n'
+    try:
+        rows = bench.read_journal(wrapped)
+    except bench.JournalError:
+        pass
+    else:
+        # Shallow enough for the parser: it is still an object row, never a RecursionError.
+        assert len(rows) == 1
+    monkeypatch.setattr(bench, 'ROOT', tmp_path)
+    monkeypatch.setattr(bench, 'LOCK', tmp_path / 'held_out_w47b.lock')
+    tmp_path.chmod(0o700)
+    bench.LOCK.write_bytes(nested)
+    with pytest.raises(bench.JournalError, match='execution lock'):
+        bench.recover_freeze()
+    artifact = tmp_path.parent / f'{tmp_path.name}-evidence.json'
+    artifact.write_bytes(nested)
+    with pytest.raises(bench.JournalError, match='evidence artifact'):
+        bench._read_artifact(str(artifact))

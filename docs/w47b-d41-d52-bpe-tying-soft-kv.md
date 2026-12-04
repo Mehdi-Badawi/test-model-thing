@@ -1,6 +1,6 @@
 # Wave 47B results · D#41 × I#48 × D#52
 
-Soft-KV recall survived tying, but tying did not come free, and reinvesting the saved head parameters into a deeper backbone did not pay off. Over eight fresh seeds, label-free orthogonal soft KV beat the matched pure-GDN arms by **+62.08 percentage points** untied (Holm p = 1.28e-08) and by **+55.24** with the decoupled tied head (Holm p = 0.00126). Every soft-KV arm won on all eight seeds against its pure counterpart.
+Question A recall interference was inconclusive under the registered ±10 pp / Holm rules, and Question B reinvestment met neither registered win condition. Over eight fresh seeds, label-free orthogonal soft KV beat the matched pure-GDN arms by **+62.08 percentage points** untied (Holm p = 1.28e-08) and by **+55.24** with the decoupled tied head (Holm p = 0.00126). The two backbone-matched soft-KV arms won 8–0 against their pure baselines, while the reinvested arm went 7–1 against pure untied (losing on seed 9881045).
 
 **Question A (interference).** Against untied soft KV at 85.94% beyond-window recall, full tying scored 72.98% (−12.96 pp, 95% CI −24.35 to −1.57, raw p = 0.0311, Holm p = 1). Decoupled tying scored 80.86% (−5.08 pp, CI −18.21 to +8.06, Holm p = 1). Neither difference is Holm-significant, and neither interval lies inside the registered ±10 pp band, so the registered rule leaves A **inconclusive** for recall. Both tied arms became seed-unstable (SD 12.80 and 14.71 pp against 2.98 pp untied). On prose, full tying was clearly better than untied (−0.131 BPB, Holm p = 0.0183) and decoupled tying was clearly worse than full (+0.170 BPB, Holm p = 0.0105).
 
@@ -139,7 +139,7 @@ All 66 seed–arm controls passed before freeze, with a maximum of **37.50%** ac
 
 ## Execution and verification
 
-The single execution completed 48 cells in **1747.74 s (29.1 min)** with three workers at nice 10 on Host R Ubuntu WSL1, while a Wave 47 run shared the machine. That exceeds the 1,500 s ceiling that the dev estimate (1,387 s) had to meet. The gate applies to the estimate, and the reinvested arm took 186–210 s per cell, longer than the dev cell's 155 s. Each cell consumed 900 updates of eight 177-token recall episodes and twelve 25-token prose windows, excluding evaluation and streaming.
+The single execution completed 48 cells in **1747.74 s (29.1 min)** with three workers at nice 10 on Host R Ubuntu WSL1, while a Wave 47 run shared the machine. That exceeds the 1,500 s ceiling that the dev estimate (1,387 s) had to meet. The gate applies to the estimate, and the reinvested arm trained for 155.1–251.7 s per cell (mean 209.9 s over its eight cells; 162.7–263.1 s wall, mean 220.1 s), longer than the dev cell's 155 s on average. Each cell consumed 900 updates of eight 177-token recall episodes and twelve 25-token prose windows, excluding evaluation and streaming.
 
 Byte-for-byte reconstruction SHA-256 `4ff861b89934d3b7a4baed8198c77d27c2f543a9eb0435a097b1759a2a757aa8`. Maximum absolute independent Student-t and Holm p-value error 3.17e-13. The audit also refits the BPE merges from the training prose and matched their SHA-256 `7ea85415fbd9650b47b04fd9baa925bd5c6ba2abb9a1da48f18f165fcdb021b0`.
 
@@ -184,3 +184,24 @@ Base `431ee975883915220a5d00706916644236229444`. Freeze `4017e742ea0af67890e4944
 | `held-run.log` | `942ea21a1cff1c7cb08be5217a1bf61508f3aba247b5a543fff064bf0a42fc4a` |
 
 Training corpus LF SHA-256 `e0906720962685e9896a0425a14d6d96cd0f33f18bb80575865964dbab8d46f6`. Held-out corpus LF SHA-256 `838e3107d5324207af0c4d1f57bdf44306f64bb65e48de466038c0a8fc1549ba`.
+
+## Note 1 — Post-Audit Validator & Reporting Remediation
+
+This note answers the `0/0/2/2` findings of `VPS-AUDIT-CODEX-W47B-D41-D52-BPE-TYING-SOFT-KV`. Held-out was **not** re-run, and no recorded metric, contrast or artifact changed. The locked `held_out.json` (`4ff861b8…7aa8`) and `held_out.rows.jsonl` (`f741b951…276a`) still hash to the values in Provenance, and the strengthened audit accepts them (6 arms, 48 cells, byte-identical payload reconstruction).
+
+- **M1, journal validation** (`src/tmt/runtime/w47b_bpe_tying_soft_kv.py`). Each lag holds 64 revised and 64 unrevised probes, so the revised-correct count must lie between the sum of `max(0, hits − 64)` and the sum of `min(64, hits)` over the four lags. Sixty-four correct revised probes with zero correct probes at every lag now raise `JournalError`, as does a stale count above the number of wrong answers. Per-arm `params` and `backbone_params` must be exact `int` values equal to the registered `TokenModel(arm)` counts, which rejects forged counts such as `10**400` in any row. `audit_journal` now checks that every corpus digest is `[0-9a-f]{64}` and recomputes the training and held-out corpus digests, document manifests, record and exclusion counts, baselines and BPE metadata (`vocab` 1025, 768 merges, tokenizer digest, token and byte counts) from the registered documents at the base commit. Any mismatch is rejected even when journal and payload agree. All validation failures from `audit_journal` surface as `JournalError`.
+- **M2, recall framing** (this document). The opening no longer says every soft-KV arm won every seed. The two backbone-matched soft-KV arms won 8–0 against their pure baselines, and the reinvested arm went 7–1 against pure untied. The headline now states the registered decisions: Question A is inconclusive and Question B met neither win condition. No number changed.
+- **L1, robustness.** `RecursionError` from deeply nested JSON in the lock, journal, payload and evidence artifacts becomes a `JournalError`. A stream duration must be at least the smallest normal float and give finite per-row and pooled throughput, so a value such as `5e-324` is rejected.
+- **L2, reinvested timing.** The locked journal, read-only, gives the reinvested arm 155.1 s minimum, 251.7 s maximum and 209.9 s mean training time over eight cells (wall 162.7–263.1 s, mean 220.1 s). The earlier "186–210 s" range was wrong and the table's 209.9 s mean was right. The Execution text is corrected.
+
+Regression tests cover each case above. Targeted `test/runtime/test_w47b_bpe_tying_soft_kv.py` gives 144 passed under both `umask 0077` and `umask 0022` on Host R WSL1. Full-suite re-verification is deferred to the VPS re-audit. The preregistration, model and runner are byte-identical to the freeze.
+
+| File at remediation | LF SHA-256 |
+| --- | --- |
+| `docs/w47b-d41-d52-bpe-tying-soft-kv-prereg.md` | `c435f3c6f7f4adbf0f2fdc2dde7ca10c0b4c380281cbe6fb2942cbd13b366f74` |
+| `scripts/run_w47b_bpe_tying_soft_kv.py` | `2b8b833c765911ce2464a0b464de1b802e70f927e52703fd51118fa4e2b4cffd` |
+| `src/tmt/model/w47b_bpe_tying_soft_kv.py` | `d9d0da7ed9c8be2bdb9a0b223a1630ce0c36c7062fadac460380b22b8d48bec6` |
+| `src/tmt/runtime/w47b_bpe_tying_soft_kv.py` | `77e964bb2fe71d4f972c4c3bdcab89b40edea7a8e5fe65ee77cf37c3e63aec40` |
+| `test/runtime/test_w47b_bpe_tying_soft_kv.py` | `c63fbe5dfd9e96d98cd794993061fdf38229bd73407df8f4270049e4864e4276` |
+
+This report's own digest cannot appear inside it. It is given in the remediation commit report.

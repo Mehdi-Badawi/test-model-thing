@@ -239,8 +239,9 @@ def _read_prose(split, *, freeze=None):
         pin = recover_freeze()
         require(pin['freeze'] == freeze and pin['pid'] == os.getpid(),
                 'held-out prose requires the acquired freeze lock')
+    # The post-run audit re-reads the pinned held-out documents without the execution lock.
     documents = {}
-    for path in PROSE_SOURCES[split]:
+    for path in PROSE_SOURCES['held_out' if split == 'held_out_audit' else split]:
         text = _git('show', f'{BASE}:{path}')
         text = re.sub(r'(?ms)^```[^\n]*\n.*?^```[^\n]*', '', text)
         records = []
@@ -275,8 +276,8 @@ def _check_disjoint(scoring, *seen):
             'prose splits overlap in normalized paragraph or sentence bytes')
 
 
-def _heldout_prose(freeze, train, dev):
-    candidates = _read_prose('held_out', freeze=freeze)
+def _heldout_prose(freeze, train, dev, *, audit=False):
+    candidates = _read_prose('held_out_audit' if audit else 'held_out', freeze=freeze)
     prior = [record.casefold().encode('utf-8') for record in (*_paragraphs(train), *_paragraphs(dev))]
     filtered = {path: tuple(record for record in records if not _prose_overlap(record, prior))
                 for path, records in candidates.items()}
@@ -672,7 +673,7 @@ def recover_freeze():
         _lstat_scan(LOCK, new=False)
         raw = LOCK.read_bytes()
         pin = json.loads(raw)
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, RecursionError) as exc:
         raise JournalError('cannot read the execution lock') from exc
     if not (isinstance(pin, dict) and pin.keys() == {'freeze', 'pid', 'seeds', 'controls_sha256', 'dev_sha256'}
             and _sha(pin['freeze']) and _digest(pin['controls_sha256']) and _digest(pin['dev_sha256'])
@@ -740,6 +741,12 @@ def _validate_counts(counts, per_lag, *, control=False):
     latest, stale, pair = (counts[name]['correct'] for name in OVERWRITE_METRICS)
     require(latest + stale <= expected['overwrite_latest'] and latest <= pair
             and pair + stale <= expected['overwrite_latest'], 'inconsistent overwrite counts')
+    # Each lag holds per_lag // 2 revised probes. Revised hits are a subset of that lag's hits, and
+    # the remaining hits must fit among its per_lag // 2 unrevised probes.
+    half = per_lag // 2
+    hits = [counts[str(lag)]['correct'] for lag in LAGS]
+    require(sum(max(0, hit - half) for hit in hits) <= latest <= sum(min(half, hit) for hit in hits)
+            and stale <= len(LAGS) * per_lag - sum(hits), 'revised-probe counts contradict per-lag counts')
     if control:
         require(all(counts[str(lag)]['rate'] < MAX_CONTROL_RECALL for lag in LAGS),
                 'invalid journal untrained control')
@@ -762,6 +769,17 @@ def _state_budget(arm):
     return 0, recurrent
 
 
+_REGISTERED_PARAMS = {}
+
+
+def _registered_params(arm):
+    """Exact (total, backbone) counts of the registered model for one arm."""
+    if arm not in _REGISTERED_PARAMS:
+        model = TokenModel(arm)
+        _REGISTERED_PARAMS[arm] = (parameter_count(model), parameter_count(model, backbone_only=True))
+    return _REGISTERED_PARAMS[arm]
+
+
 def _validate_row(row, settings, *, mode, freeze, expected_bytes):
     fields = {'status', 'mode', 'freeze', 'arm', 'seed', 'params', 'backbone_params', 'bank', 'reader',
               'counts', 'untrained', 'prose', 'stream', 'train_seconds', 'wall_seconds', 'last_loss', 'baselines'}
@@ -771,7 +789,8 @@ def _validate_row(row, settings, *, mode, freeze, expected_bytes):
     arm = row['arm']
     require(isinstance(arm, str) and arm in ARMS and type(row['seed']) is int, 'invalid journal seed or arm')
     require(all(type(row[name]) is int and row[name] > 0 for name in ('params', 'backbone_params'))
-            and row['params'] - row['backbone_params'] == non_backbone_count(arm),
+            and row['params'] - row['backbone_params'] == non_backbone_count(arm)
+            and (row['params'], row['backbone_params']) == _registered_params(arm),
             'invalid journal parameter counts')
     capacity = SLOTS if arm in BANK_ARMS else 0
     bank = row['bank']
@@ -792,7 +811,8 @@ def _validate_row(row, settings, *, mode, freeze, expected_bytes):
     require(isinstance(stream, dict) and stream.keys() == {
         'tokens', 'seconds', 'attention_peak_bytes', 'recurrent_peak_bytes',
     } and type(stream['tokens']) is int and stream['tokens'] == STREAM_TOKENS
-            and _numeric(stream['seconds']) and stream['seconds'] > 0, 'invalid journal streaming counts')
+            and _numeric(stream['seconds']) and stream['seconds'] >= sys.float_info.min
+            and math.isfinite(stream['tokens'] / stream['seconds']), 'invalid journal streaming counts')
     attention, recurrent = _state_budget(arm)
     require(all(type(stream[key]) is int and stream[key] == expected for key, expected in (
         ('attention_peak_bytes', attention), ('recurrent_peak_bytes', recurrent)
@@ -821,8 +841,10 @@ def summarize(rows, seeds, settings, *, held_out, expected_bytes, freeze=None):
         arms[arm] = {name: group[0][name] for name in ('params', 'backbone_params')}
         arms[arm].update({name: sum(_metric(row, name) for row in group) / len(group)
                           for name in (*FAMILIES['recall'], 'prose_bpb')})
-        arms[arm]['stream_tok_s'] = sum(row['stream']['tokens'] for row in group) / sum(
-            row['stream']['seconds'] for row in group)
+        seconds = sum(row['stream']['seconds'] for row in group)
+        require(math.isfinite(seconds) and seconds > 0, 'invalid journal streaming counts')
+        arms[arm]['stream_tok_s'] = sum(row['stream']['tokens'] for row in group) / seconds
+        require(math.isfinite(arms[arm]['stream_tok_s']), 'invalid journal streaming counts')
         for field in ('attention_peak_bytes', 'recurrent_peak_bytes'):
             arms[arm][field] = max(row['stream'][field] for row in group)
         arms[arm]['untrained_max'] = max(
@@ -846,7 +868,7 @@ def read_journal(data):
     try:
         rows = [json.loads(line) for line in data.splitlines()]
         canonical = b''.join(_json(row) for row in rows)
-    except (ValueError, UnicodeError) as exc:
+    except (ValueError, UnicodeError, RecursionError) as exc:
         raise JournalError('journal must contain valid finite JSON lines') from exc
     if canonical != data or not rows or not all(isinstance(row, dict) for row in rows):
         raise JournalError('journal must contain canonical JSON objects')
@@ -862,7 +884,49 @@ def _read_journal_file():
         raise JournalError('cannot read the held-out journal') from exc
 
 
+def _verify_corpus_and_bpe(metadata, baseline, freeze):
+    """Check recorded corpus digests and BPE metadata against the registered static corpus."""
+    bpe = metadata['bpe']
+    require(isinstance(bpe, dict) and bpe.keys() == {
+        'vocab', 'merges', 'merges_sha256', 'fit_documents', 'scoring_tokens', 'scoring_bytes',
+    } and all(type(bpe[key]) is int for key in ('vocab', 'merges', 'scoring_tokens', 'scoring_bytes'))
+            and bpe['vocab'] == VOCAB == 1025 and bpe['merges'] == MERGES
+            and bpe['scoring_tokens'] > 0 and bpe['scoring_bytes'] == baseline['bytes'], 'invalid journal BPE metadata')
+    manifests = (metadata['training_documents'], metadata['scoring_documents'])
+    require(all(_digest(value) for value in (metadata['training_prose_sha256'], metadata['scoring_prose_sha256'],
+                                             bpe['merges_sha256']))
+            and all(isinstance(manifest, dict) and manifest and all(
+                isinstance(entry, dict) and _digest(entry.get('sha256')) for entry in manifest.values())
+                    for manifest in manifests), 'invalid journal corpus SHA-256')
+    train, dev = _read_prose('train'), _read_prose('dev')
+    _check_disjoint(dev, train)
+    tokenizer = Tokenizer(fit_bpe(_paragraphs(train)))
+    require(tokenizer.sha256() == bpe['merges_sha256'], 'tokenizer differs from a training-prose refit')
+    corpus, excluded = _heldout_prose(freeze, train, dev, audit=True)
+    training_records, scoring_records = _paragraphs(train), _paragraphs(corpus)
+    expected = {
+        'training_prose_sha256': hashlib.sha256(_corpus_bytes(training_records)).hexdigest(),
+        'scoring_prose_sha256': hashlib.sha256(_corpus_bytes(scoring_records)).hexdigest(),
+        'scoring_prose_records': len(scoring_records), 'overlapping_scoring_records_excluded': excluded,
+        'training_documents': _corpus_manifest(train), 'scoring_documents': _corpus_manifest(corpus),
+        'bpe': _bpe_info(tokenizer, train, scoring_records),
+        'baselines': _baseline_prose(training_records, scoring_records),
+    }
+    require(_json({key: metadata[key] for key in expected}) == _json(expected),
+            'journal corpus digests or BPE metadata differ from the registered corpus')
+
+
 def audit_journal(*, evidence=False):
+    """Audit the locked journal. Every validation failure surfaces as a JournalError."""
+    try:
+        return _audit_journal(evidence=evidence)
+    except JournalError:
+        raise
+    except ValidationError as exc:
+        raise JournalError(str(exc)) from exc
+
+
+def _audit_journal(*, evidence):
     pin = recover_freeze()
     freeze = pin['freeze']
     raw = _read_journal_file()
@@ -885,6 +949,8 @@ def audit_journal(*, evidence=False):
             and metadata['controls_sha256'] == pin['controls_sha256']
             and metadata['dev_sha256'] == pin['dev_sha256']
             and _json(metadata['baselines']) == _json(baseline), 'journal metadata differs from pinned run')
+    require(_numeric(metadata['wall_seconds']) and metadata['wall_seconds'] > 0, 'invalid journal run metadata')
+    _verify_corpus_and_bpe(metadata, baseline, freeze)
     if not evidence:
         return summary
     _lstat_scan(OUTPUT, new=False)
@@ -893,7 +959,7 @@ def audit_journal(*, evidence=False):
         published = json.loads(published_bytes)
         if not isinstance(published, dict) or _json(published) != published_bytes:
             raise JournalError('the held-out payload is not canonical JSON')
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         raise JournalError('cannot read the held-out payload') from exc
     refit = Tokenizer(fit_bpe(_paragraphs(_read_prose('train')))).sha256()
     require(refit == metadata['bpe']['merges_sha256'], 'tokenizer differs from a training-prose refit')
@@ -912,7 +978,7 @@ def _read_artifact(raw):
         value = json.loads(data)
         if not isinstance(value, dict) or _json(value) != data:
             raise JournalError('noncanonical evidence artifact')
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         raise JournalError('invalid evidence artifact') from exc
     return value, hashlib.sha256(data).hexdigest()
 
