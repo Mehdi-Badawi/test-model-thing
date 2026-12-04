@@ -43,26 +43,28 @@ _While I personally don't use LLM agents (due to $$$ requirements), LLM contribu
 
 ## Community Research & Continual Learning Showcase (`mehdi/research-showcase`)
 
-This branch is a single, runnable integration of a body of experiments I have been running on top of Jack's TMT codebase, written up so that anyone in the community can check, reproduce, cherry-pick or argue with it. It combines 55 audited topics across #1–#150, including W43, W45 and W35 as #145–#147 and W46, W37b and W48 as #148–#150. [Branch directory](docs/RESEARCH_OVERVIEW.md#standalone-branch-directory)
+This branch is a single, runnable integration of a body of experiments I have been running on top of Jack's TMT codebase, written up so that anyone in the community can check, reproduce, cherry-pick or argue with it. It combines 57 audited topics across #1–#152, including W43, W45 and W35 as #145–#147, W46, W37b and W48 as #148–#150, and W47 (`f1efae4e`) and W47B (`f7f03ffa`) as #151–#152. [Branch directory](docs/RESEARCH_OVERVIEW.md#standalone-branch-directory)
 
-The 49-topic VPS baseline recorded **2,076 passed, 0 failed, 0 skipped in 689.13s (0:11:29)**. `VPS-AUDIT-CLAUDE-SHOWCASE-W44-49TOPICS` rated it **APPROVED 9.5/10**. The 52-topic refresh added **271 targeted tests** (78 W43, 93 W45 and 100 W35). The 55-topic refresh adds **629 targeted tests** (132 W46, 355 W37b and 142 W48), for an expected full-suite total of **2,976**. Full-suite VPS verification of the 55-topic branch is pending the next VPS audit. [Test suite details](docs/RESEARCH_OVERVIEW.md#full-test-suite)
+`VPS-AUDIT-CODEX-SHOWCASE-55TOPICS` rated the 55-topic showcase at `b4f00c424ac89cb452139257cd37b080bc239edd` **PASS WITH FINDINGS 8/10** (`0/0/2/5`). Its native Linux VPS CPU run recorded **2,976 passed in 880.60s (0:14:40)**. The 55-topic targeted check on Host R WSL1 recorded **629 passed** under each of `umask 0077` and `umask 0022`. This 57-topic refresh adds **276 targeted tests** (132 W47 and 144 W47B), for an expected full VPS total of **3,252**. [Test suite details](docs/RESEARCH_OVERVIEW.md#full-test-suite)
 
 What is in it: batched `(B, T)` training, a parallel sweep runtime, new recurrent blocks (`tmt1`, `gdn`, `cms`, `swa`, `complex_rot`, a 2x2 structured-RTRL block), a causal sliding-window-attention hybrid, memory-capped continual-learning benchmarks, DiffusionBlocks/DiLoCo comparisons, and a BPE-prose unlearning suite with a preservation-aware sleep variant, opt-in input/output weight tying (off by default), and unequal-block-size experiments for decoupled H-Net training.
 
 How the experiments are run, in short: parameter-matched stacks, development seeds kept separate from a single frozen held-out run, paired Student-t tests with Holm-Bonferroni correction, matched `FormatControl` baselines, and an exact `0.0` future-token causality check. Negative and null results are reported next to the positive ones. The full standards, per-topic numbers and caveats are in **[`docs/RESEARCH_OVERVIEW.md`](docs/RESEARCH_OVERVIEW.md)**.
 
-### Results from #145–#150
+### Results from #145–#152
 
 | Topic | Held-out result and branch audit |
 | --- | --- |
 | #145 · GDN vs SWA with supervised SalienceKV | In the W42 supervised setup, both banks reached `100%` recall across all four lags. GDN scored `3.437877` prose BPB versus SWA's `3.501113` and used `1,524 B` versus `4,128 B` of logical attention/KV state, a `63.1%` reduction. VPS audit APPROVED `10/10`. [Report](docs/w43-d41-i48-gdn-kv-vs-swa-prose.md) |
 | #146 · In-place overwrite and soft end-to-end KV | Supervised in-place writes cut stale picks from `28.27%` to `0.15%` (`3/2,048`, `p_holm = 1.15534e-5`), missing the literal-zero criterion. Label-free soft KV reached `67.06%` beyond-window recall with `768 B` and `3.442128` prose BPB. Its recall contrast against hard end-to-end KV narrowly missed `0.05` (`p_holm = 0.0505166`). VPS audit PASS WITH FINDINGS `8.5/10`. [Report](docs/w45-d41-i48-d52-inplace-overwrite-soft-e2e.md) |
 | #147 · Multi-scale teacher overlap fix | At load `0.40`, K16 retention was `100.00%`, `100.00%` and `99.74%` on adjacent, nonadjacent multi-byte and nonadjacent lexical-overlap layouts, respectively. Code-write rates were `0.00%`, `0.00%` and `0.70%`. Carried-arm `acc_given_hit` rows were unavailable on the broken layouts because the arm retained zero probes. VPS audit PASS WITH FINDINGS `9/10`. [Report](docs/w35-d52-multiscale-teacher-overlap-fix.md) |
-| #148 · Soft end-to-end KV without lexical cues | With a unified `A–P` generator and `:`/`;` write markers, the stabilized zero-teacher soft bank reached `68.44%` beyond-window recall versus `24.71%` for hard end-to-end KV (`+43.72 pp`, `p_holm = 0.00454`) at `768 B` of logical KV state. The soft baseline reached `56.88%`. The stabilized-versus-baseline contrast was `+11.56 pp` (`p_holm = 1`). VPS audit PASS WITH FINDINGS `9/10`. [Report](docs/w46-d41-i48-d52-soft-e2e-nolex.md) |
-| #149 · Made-up function-definition recall and AST validity | `internal_robin_kv` reached `0.927–0.970` semantic equivalence and `1.000` AST validity in all four load and cell combinations. The dense arms stayed near the `0.083` chance level. Its bits per byte were `0.316–0.438` lower than the summary arm's (`8/8` seeds). Its recall and semantic advantage over the summary arm was not resolved after Holm correction. VPS audit APPROVED `9.5/10`. [Report](docs/w37b-d52-d41-function-def-ast-recall.md) |
-| #150 · Zero-role-cue all-colon KV | Under true zero-role-cue all-colon `A–H` keys with `12` bindings in `8` slots, stabilized soft KV reached `44.71%` beyond-window recall, baseline soft KV `46.12%` and supervised in-place `44.38%`. Stabilized versus hard KV (`25.34%`) missed Holm significance (`p_holm = 0.488953`). The barrier-break criterion failed, which motivates Wave 50. VPS audit PASS WITH FINDINGS `8.5/10`. [Report](docs/w48-d41-i48-d52-zero-role-cue-allcolon.md) |
+| #148 · Soft end-to-end KV without lexical cues | With a unified `A–P` generator and `:`/`;` write markers, the stabilized zero-teacher soft bank reached `68.44%` beyond-window recall versus `24.71%` for hard end-to-end KV (`+43.72 pp`, `p_holm = 0.00454`) at `768 B` of logical KV state. The soft baseline reached `56.88%`. The stabilized-versus-baseline contrast was `+11.56 pp` (`p_holm = 1`). [Report](docs/w46-d41-i48-d52-soft-e2e-nolex.md) |
+| #149 · Made-up function-definition recall and AST validity | `internal_robin_kv` reached `0.927–0.970` semantic equivalence and `1.000` AST validity in all four load and cell combinations. The dense arms stayed near the `0.083` chance level. Its bits per byte were `0.316–0.438` lower than the summary arm's (`8/8` seeds). Its recall and semantic advantage over the summary arm was not resolved after Holm correction. [Report](docs/w37b-d52-d41-function-def-ast-recall.md) |
+| #150 · All-colon zero-delimiter-cue (fixed positional grid) | Every `K:V` binding uses `:` (zero `;` delimiter cues). The generator aligns bindings to a fixed lag/stride grid via `(anchor - 2) % SUPPORT_STRIDE`. A key-blind colon-position predictor scores `5,856/6,144` (`95.31%`) beyond window on synthetic probes. With `A–H` keys and 12 bindings competing for eight slots, stabilized soft KV reached `44.71%` beyond-window recall, baseline soft KV `46.12%` and supervised in-place KV `44.38%`. Stabilized versus hard KV (`25.34%`) missed Holm significance (`p_holm = 0.488953`). The barrier-break criterion failed. [Report](docs/w48-d41-i48-d52-zero-role-cue-allcolon.md) |
+| #151 · W47 key-matched soft end-to-end KV | Across ten seeds, keymatch reached `50.03%` beyond-window recall and `15.39%` Stale-4 at `768 B`. Ortho reached `83.72%` and `6.84%`. The beyond-window contrast was `−33.70 pp` (`p_holm = 0.2782685`). The experiment found no Holm-corrected recall or overwrite gain against either static soft arm. [Report](docs/w47-d41-i48-d52-keymatch-soft-e2e.md) |
+| #152 · W47B BPE weight tying and soft KV | With a 1,025-token BPE vocabulary, untied, fully tied and decoupled soft KV reached `85.94%`, `72.98%` and `80.86%` beyond-window recall. Recall interference was inconclusive under the registered rule. Full tying reduced prose BPB by `0.130768` versus untied (`p_holm = 0.0183002`). Reinvesting the decoupled savings reached `53.68%` recall and met neither registered win condition. [Report](docs/w47b-d41-d52-bpe-tying-soft-kv.md) |
 
-[Results and audit details for #145–#150](docs/RESEARCH_OVERVIEW.md#results-from-145150)
+[Results and audit details for #145–#152](docs/RESEARCH_OVERVIEW.md#results-from-145152)
 
 ### Results from #141–#144
 
@@ -88,7 +90,7 @@ How the experiments are run, in short: parameter-matched stacks, development see
 
 ### Wave 30–32b results
 
-| Topic | Held-out result |
+| Topic | Held-out result and branch audit |
 | --- | --- |
 | #122 · Rear SalienceKV pipeline recall | End-to-end training gained `14.27 pp` of beyond-window recall over dense SWA (`p_holm = 0.00676`). Prose BPB equivalence was inconclusive (95% paired CI `[-0.21, +0.21]`). The recall gain disappeared in the matched decoupled comparisons, including with boundary alignment. [Report](docs/w30-d51-d52-salience-kv-pipeline-recall.md) |
 | #123 · High-power partial-vocabulary tying | Both partial-vocabulary arms cleared the BPE live-recall gate at `n = 8`. Three of four confirmatory gates passed. The joint gate failed because the gradient arm raised mean prose BPB on `byte:tmt0` by `0.049`. [Report](docs/w31-d41-partial-vocab-high-power.md) |
@@ -102,7 +104,7 @@ How the experiments are run, in short: parameter-matched stacks, development see
 
 ### Wave 29 and 30 results from #117–#121
 
-| Topic | Held-out result |
+| Topic | Held-out result and branch audit |
 | --- | --- |
 | #117 · Partial hybrid tying | Higher-rank and gradient-decoupled heads both missed the joint BPE recall and byte BPB target. The gradient-decoupled arm gained `11.25 pp` of BPE hybrid live recall versus plain tying (`p_holm = 1.000`). [Report](docs/w29-d41-partial-hybrid-tying.md) |
 | #118 · Compiled SalienceKV | Fixed buffers streamed `87.2%` faster than Wave 29 eager salience on average (`p_holm = 0.084`). At `B = 32`, fixed-buffer steps ran `3.65–3.76×` as fast as dense SWA. Beyond-window recall matched eager at `84.74%`. [Report](docs/w30-d51-d52-compiled-salience-kv-backend.md) |

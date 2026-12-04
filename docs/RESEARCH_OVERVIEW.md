@@ -2,13 +2,13 @@
 
 This is the contributor guide to the `mehdi/research-showcase` branch. It is written for Jack (`jrz97619761`) and everyone in the TMT community who wants to check these results, reproduce them, reuse a piece of the code, or tell me where I got something wrong.
 
-The branch is one runnable tree that combines 55 audited topics across #1–#150, including W43, W45 and W35 as #145–#147 and W46, W37b and W48 as #148–#150. Each topic is available on a `feat/*` branch on the fork. [Standalone branch directory](#standalone-branch-directory)
+The branch is one runnable tree that combines 57 audited topics across #1–#152, including W43, W45 and W35 as #145–#147, W46, W37b and W48 as #148–#150, and W47 (`f1efae4e`) and W47B (`f7f03ffa`) as #151–#152. Each topic is available on a `feat/*` branch on the fork. [Standalone branch directory](#standalone-branch-directory)
 
 **Scale and scope.** Most experiments use small models, byte-level or small BPE vocabularies, synthetic recall tasks and small prose samples, and run on CPU. The depth experiments extend to eight layers. The results describe behavior on these tasks and at these scales.
 
-## Results from #145–#150
+## Results from #145–#152
 
-The branch audit counts below are ordered Critical / High / Medium / Low. The VPS test totals are for the individual audited branches. Integrated verification is recorded under [Full test suite](#full-test-suite).
+Audit counts are ordered Critical / High / Medium / Low. Where shown, VPS totals apply to the individual audited branches. The test counts for #148–#152 are for the standalone wave test files. Integrated verification is recorded under [Full test suite](#full-test-suite).
 
 ### #145 · W43 GDN vs SWA with supervised SalienceKV
 
@@ -30,21 +30,33 @@ At load `0.40`, the multi-scale arm's K16 retention was `100.00%` on adjacent, `
 
 ### #148 · W46 soft end-to-end KV without lexical cues
 
-Audited commit `df79120c04e7804b36723717587c819f4d5a7ba4` · PASS WITH FINDINGS `9/10`, `0/0/0/1` · `1,980 passed` on VPS. [Standalone branch](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w46-d41-i48-d52-soft-e2e-stabilized-nolex)
+Audited commit `df79120c04e7804b36723717587c819f4d5a7ba4` · 132 standalone tests collected. [Standalone branch](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w46-d41-i48-d52-soft-e2e-stabilized-nolex)
 
-W46 used a unified `A–P` generator in which each letter joined the target group with probability `0.25`. Current target and decoy positions followed the same sampling rule apart from the binding at the queried lag, and `:` and `;` markers distinguished current target and decoy writes. The stabilized zero-teacher soft bank reached `68.44%` beyond-window recall versus `24.71%` for hard end-to-end KV (`+43.72 pp`, raw `p = 7.5704366e-05`, `p_holm = 0.00454`) at `768 B` of logical KV state. The registered barrier-break criterion passed. The W46 soft baseline reached `56.88%`. The direct stabilized-versus-baseline contrast was `+11.56 pp` (`p_holm = 1`). The stabilized-to-baseline sample-variance ratio was `0.5595`, a descriptive pass, and stabilized recall still included one seed near chance (`23.44%`). The two early target revisions retain the structural cue of a repeated key. [Report](w46-d41-i48-d52-soft-e2e-nolex.md) · [Preregistration](w46-d41-i48-d52-soft-e2e-nolex-prereg.md)
+W46 used a unified `A–P` generator in which each letter joined the target group with probability `0.25`. Current target and decoy positions followed the same sampling rule apart from the binding at the queried lag, and `:` and `;` markers distinguished current target and decoy writes. The stabilized zero-teacher soft bank reached `68.44%` beyond-window recall versus `24.71%` for hard end-to-end KV (`+43.72 pp`, raw `p = 7.5704366e-05`, `p_holm = 0.00454`) at `768 B` of logical KV state. The registered barrier-break criterion passed. The W46 soft baseline reached `56.88%`. The direct stabilized-versus-baseline contrast was `+11.56 pp` (`p_holm = 1`). The stabilized-to-baseline sample-variance ratio was `0.5595`, a descriptive pass, and stabilized recall still included one seed near chance (`23.44%`). The two early target revisions retain the structural cue of a repeated key. The streaming parity test uses a scaled `float32` tolerance. Four expanded perturbed cases pass that test with maximum absolute errors above the preregistered `1e-5` absolute threshold, reaching `1.86e-5`. [Report](w46-d41-i48-d52-soft-e2e-nolex.md) · [Preregistration](w46-d41-i48-d52-soft-e2e-nolex-prereg.md)
 
 ### #149 · W37b made-up function-definition recall, AST validity and semantic equivalence
 
-Audited commit `b577dec2e9cf904714b7a13c05399b6389df47e5` · APPROVED `9.5/10`, `0/0/0/0` · `1,817 passed` on VPS. [Standalone branch](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w37b-d52-d41-function-def-ast-recall)
+Audited commit `b577dec2e9cf904714b7a13c05399b6389df47e5` · 355 standalone tests collected. [Standalone branch](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w37b-d52-d41-function-def-ast-recall)
 
-W37b replaced retired Wave 37a. Four parameter-matched arms continued a made-up Python function by three greedy bytes across eight held-out seeds. `internal_robin_kv` reached `0.927–0.970` semantic equivalence and exactly `1.000` AST validity in all four load and cell combinations, because it now stores the stop byte with the operator and digit. `summary_tree_kv` reached `0.832–0.874` semantic equivalence and `0.962–0.965` AST validity. The dense arms scored `0.073–0.103`, near the `0.083` chance level. Every bank-versus-dense contrast survived Holm correction. Robin's bits per byte were `0.316–0.438` lower than the summary arm's (`8/8` seeds, Holm `p` from `0.0002` to `0.0084`). Robin's higher recall and semantic equivalence over the summary arm was not resolved (smallest Holm `p = 0.40`). At load `0.40`, `15.2%` of Robin's valid slots at the first query pointed at code bytes versus `5.5%` for the summary arm. [Report](w37b-d52-d41-function-def-ast-recall.md) · [Preregistration](w37b-d52-d41-function-def-ast-recall-prereg.md)
+W37b replaced retired Wave 37a. Four parameter-matched arms continued a made-up Python function by three greedy bytes across eight held-out seeds. `internal_robin_kv` reached `0.927–0.970` semantic equivalence and exactly `1.000` AST validity in all four load and cell combinations. The report retracts the stop-byte attribution because no stop-byte ablation was run. `summary_tree_kv` reached `0.832–0.874` semantic equivalence and `0.962–0.965` AST validity. The dense arms scored `0.073–0.103` on semantic equivalence, near the `0.083` chance level, and reached `1.000` AST validity. Every bank-versus-dense contrast in recall, semantic equivalence and BPB survived Holm correction. At load `0.00` in the unrevised cell, the summary arm had `741/768` AST-valid and `672/768` terminated probes, versus Robin at `1.000` on both metrics. In audited `b577dec2`, Verification Note 4 labels `672/768` as AST-valid and the synthetic fixture assigns `672` to `ast` and `671` to `terminated`. The held-out table gives AST validity `0.965` and termination `0.875` for that row. Robin's bits per byte were `0.316–0.438` lower than the summary arm's (`8/8` seeds, Holm `p` from `0.0002` to `0.0084`). Robin's higher recall and semantic equivalence over the summary arm was not resolved (smallest Holm `p = 0.40`). At load `0.40`, `15.2%` of Robin's valid slots at the first query pointed at code bytes versus `5.5%` for the summary arm. [Report](w37b-d52-d41-function-def-ast-recall.md) · [Preregistration](w37b-d52-d41-function-def-ast-recall-prereg.md)
 
-### #150 · W48 zero-role-cue all-colon KV
+### #150 · W48 all-colon zero-delimiter-cue (fixed positional grid)
 
-Audited commit `0740f69695da58677623e56e47ec6d09eb07a5f2` · PASS WITH FINDINGS `8.5/10`, `0/0/0/3` · `2,218 passed` on VPS. [Standalone branch](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w48-d41-i48-d52-zero-role-cue-allcolon)
+Audited commit `0740f69695da58677623e56e47ec6d09eb07a5f2` · 142 standalone tests collected. [Standalone branch](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w48-d41-i48-d52-zero-role-cue-allcolon)
 
-Every binding used `K:V` with keys `A–H`, so the colon carried no query-relevance or stale-write label. Twelve bindings and twelve unbound value bytes competed for eight memory slots. The stabilized (ortho) soft bank reached `44.71%` beyond-window recall versus `25.34%` for hard label-free KV (`+19.38 pp`, raw `p = 0.00843`, `p_holm = 0.489`). The registered barrier-break criterion failed. Baseline soft KV had the highest mean at `46.12%`, and the stabilized arm's direct contrast with it was `-1.41 pp` (`p_holm = 1`). Supervised in-place KV reached `44.38%`, still `19.04 pp` above hard KV (`p_holm = 0.0165`) but far below its `100%` ideal-capacity ceiling. Every arm fell below the `60%` joint-pass recall threshold. The barrier-break failure motivates Wave 50. [Report](w48-d41-i48-d52-zero-role-cue-allcolon.md) · [Preregistration](w48-d41-i48-d52-zero-role-cue-allcolon-prereg.md)
+Every `K:V` binding uses `:` (zero `;` delimiter cues). The generator aligns bindings to a fixed lag/stride grid via `(anchor - 2) % SUPPORT_STRIDE`. A key-blind colon-position predictor scores `5,856/6,144` (`95.31%`) beyond window on synthetic probes. Keys came from `A–H`. Twelve bindings and twelve unbound value bytes competed for eight memory slots. The stabilized (ortho) soft bank reached `44.71%` beyond-window recall versus `25.34%` for hard label-free KV (`+19.38 pp`, raw `p = 0.00843`, `p_holm = 0.489`). The registered barrier-break criterion failed. Baseline soft KV had the highest mean at `46.12%`, and the stabilized arm's direct contrast with it was `-1.41 pp` (`p_holm = 1`). Supervised in-place KV reached `44.38%`, still `19.04 pp` above hard KV (`p_holm = 0.0165`) but far below its `100%` ideal-capacity ceiling. Every arm fell below the `60%` joint-pass recall threshold. [Report](w48-d41-i48-d52-zero-role-cue-allcolon.md) · [Preregistration](w48-d41-i48-d52-zero-role-cue-allcolon-prereg.md)
+
+### #151 · W47 key-matched soft end-to-end KV
+
+Audited commit `f1efae4ee3c1b000ad7854ef66d6693f6d155521` · 132 standalone tests collected. [Standalone branch](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w47-d41-i48-d52-keymatch-soft-e2e)
+
+Across ten seeds, keymatch reached `50.03%` beyond-window recall, `51.64%` Latest-of-4 and `15.39%` Stale-4 at `768 B` of persistent attention state. Ortho reached `83.72%`, `84.57%` and `6.84%`, respectively. Keymatch minus Ortho was `−33.70 pp`, `−32.93 pp` and `+8.55 pp` (`p_holm = 0.2782685`, `0.3045871` and `0.7508558`). Against Ortho erase, the three differences were `−25.60 pp`, `−23.71 pp` and `+4.77 pp` (all `p_holm = 1`). Six keymatch seeds scored `21.88%–27.34%` beyond window, and the other four scored `77.86%–98.44%`. The report found no Holm-corrected recall or overwrite gain against either static soft arm. Keymatch scored `3.511698` prose BPB, `0.115070` below global attention (`p_holm = 0.00004562`) and `0.040988` below supervised in-place KV (`p_holm = 0.0004525`). Target and stale bindings used `:` and distractor bindings used `;` in every arm. [Report](w47-d41-i48-d52-keymatch-soft-e2e.md) · [Preregistration](w47-d41-i48-d52-keymatch-soft-e2e-prereg.md)
+
+### #152 · W47B BPE weight tying and soft KV
+
+Audited commit `f7f03ffa8fbecf4026ade6cb21d44a89d2632d8a` · 144 standalone tests collected. [Standalone branch](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w47b-d41-d52-bpe-tying-soft-kv)
+
+Across eight seeds with a 1,025-token BPE vocabulary, untied, fully tied and decoupled soft KV reached `85.94%`, `72.98%` and `80.86%` beyond-window recall. Full and decoupled tying changed recall by `−12.96 pp` and `−5.08 pp` versus untied (both `p_holm = 1`). Neither interval fit inside the registered `±10 pp` band, leaving Question A inconclusive. Full tying improved prose by `0.130768` BPB versus untied (`p_holm = 0.0183002`), and decoupled tying cost `0.170320` BPB versus full tying (`p_holm = 0.0105342`). The reinvested arm matched untied total parameters within `0.0322%` and reached `53.68%` recall (`−32.26 pp`, `p_holm = 0.902073`) with `+0.076369` BPB (`p_holm = 0.156167`). It met neither registered win condition for Question B. The untied and decoupled soft-KV arms beat their matched pure-GDN baselines by `+62.08 pp` (`p_holm = 1.27903e-08`) and `+55.24 pp` (`p_holm = 0.00125806`), respectively, with `8/8` seed wins each. [Report](w47b-d41-d52-bpe-tying-soft-kv.md) · [Preregistration](w47b-d41-d52-bpe-tying-soft-kv-prereg.md)
 
 ## Results from #141–#144
 
@@ -141,7 +153,7 @@ The Wave 27 deterministic-integer Byzantine study at `df71df51` is standalone.
 
 ## Contents
 
-- [Results from #145–#150](#results-from-145150)
+- [Results from #145–#152](#results-from-145152)
 - [Results from #141–#144](#results-from-141144)
 - [Results from #135–#140](#results-from-135140)
 - [Experimental standards](#experimental-standards)
@@ -149,7 +161,7 @@ The Wave 27 deterministic-integer Byzantine study at `df71df51` is standalone.
 - [2. Hybrid recurrent-attention (I#48 / I#7) & continual learning](#2-hybrid-recurrent-attention-i48--i7--continual-learning)
 - [3. Strictly-online complex recurrence (I#10) & beyond-window recall](#3-strictly-online-complex-recurrence-i10--beyond-window-recall-i10-x-i48)
 - [4. DiffusionBlocks, K-scaling & H-Net workarounds (D#51)](#4-diffusionblocks-k-scaling--h-net-symmetrical-io-workarounds-d51)
-- [5. Continual-learning unlearning & trust gate (R8-R12)](#5-continual-learning-unlearning--trust-gate-r8r12)
+- [5. Continual-learning unlearning & trust gate (R8-R12)](#5-continual-learning-unlearning--trust-gate-r8-r12)
 - [6. Honest negatives & additional partner diagnostics](#6-honest-negatives--additional-partner-diagnostics)
 - [Wave 28 and 29](#wave-28-and-29)
 - [7. Reproducing benchmarks & standalone branch directory](#7-reproducing-benchmarks--standalone-branch-directory)
@@ -323,11 +335,13 @@ pytest -q -p no:cacheprovider
 
 `VPS-AUDIT-CLAUDE-SHOWCASE-W44-49TOPICS` rated the 49-topic showcase at `5b68ae13602e2ac337f71461ed7f3b8e40486727` **APPROVED 9.5/10**. Its Linux VPS CPU run recorded **2,076 passed, 0 failed, 0 skipped in 689.13s (0:11:29)**. The 45-topic predecessor at `431ee975883915220a5d00706916644236229444` recorded **1,848 passed** on Linux VPS.
 
-The 52-topic refresh added **271 targeted tests** (78 W43, 93 W45 and 100 W35). The 55-topic refresh adds **629 targeted tests** (132 W46, 355 W37b and 142 W48), for an expected full-suite total of **2,976**. Full-suite VPS verification of the 55-topic branch is pending the next VPS audit.
+The 52-topic refresh added **271 targeted tests** (78 W43, 93 W45 and 100 W35). The 55-topic refresh added **629 targeted tests** (132 W46, 355 W37b and 142 W48). `VPS-AUDIT-CODEX-SHOWCASE-55TOPICS` rated the 55-topic showcase at `b4f00c424ac89cb452139257cd37b080bc239edd` **PASS WITH FINDINGS 8/10** (`0/0/2/5`). Its native Linux VPS CPU run recorded **2,976 passed in 880.60s (0:14:40)**.
+
+This 57-topic refresh adds **276 targeted tests** (132 W47 and 144 W47B), for an expected full VPS total of **3,252**.
 
 On Host R Ubuntu WSL1, the three wave test files recorded **271 passed, 0 failed, 0 skipped** under both `umask 0077` and `umask 0022`.
 
-For the 55-topic refresh, Host R Ubuntu WSL1 ran only the three new wave test files (`test_w46_soft_e2e_nolex.py`, `test_w37b_function_def_recall.py` and `test_w48_zero_role_cue.py`) in a git clone on the WSL filesystem. Each of `umask 0077` and `umask 0022` recorded **629 passed, 0 failed, 0 skipped**. The full Linux CPU suite for the 55-topic branch has not been run and is deferred to the VPS cross-family showcase audit.
+For the 55-topic refresh, Host R Ubuntu WSL1 ran only the three new wave test files (`test_w46_soft_e2e_nolex.py`, `test_w37b_function_def_recall.py` and `test_w48_zero_role_cue.py`) in a git clone on the WSL filesystem. Each of `umask 0077` and `umask 0022` recorded **629 passed, 0 failed, 0 skipped**. The trailing blank line in `test/runtime/test_w37b_function_def_recall.py` is preserved from `b577dec2` for byte-for-byte fidelity.
 
 ```bash
 for mask in 0077 0022; do
@@ -476,7 +490,9 @@ Every link below was checked against the fork's branch list. The W26B consolidat
 | #147 · W35 multi-scale teacher overlap fix | [`feat/w35-d52-multiscale-teacher-overlap-fix`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w35-d52-multiscale-teacher-overlap-fix) · `9f5f361` | yes |
 | #148 · W46 soft end-to-end KV without lexical cues | [`feat/w46-d41-i48-d52-soft-e2e-stabilized-nolex`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w46-d41-i48-d52-soft-e2e-stabilized-nolex) · `df79120` | yes |
 | #149 · W37b function-definition recall and AST validity | [`feat/w37b-d52-d41-function-def-ast-recall`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w37b-d52-d41-function-def-ast-recall) · `b577dec` | yes |
-| #150 · W48 zero-role-cue all-colon KV | [`feat/w48-d41-i48-d52-zero-role-cue-allcolon`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w48-d41-i48-d52-zero-role-cue-allcolon) · `0740f69` | yes |
+| #150 · W48 all-colon zero-delimiter-cue (fixed positional grid) | [`feat/w48-d41-i48-d52-zero-role-cue-allcolon`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w48-d41-i48-d52-zero-role-cue-allcolon) · `0740f69` | yes |
+| #151 · W47 key-matched soft end-to-end KV | [`feat/w47-d41-i48-d52-keymatch-soft-e2e`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w47-d41-i48-d52-keymatch-soft-e2e) · `f1efae4e` | yes |
+| #152 · W47B BPE weight tying and soft KV | [`feat/w47b-d41-d52-bpe-tying-soft-kv`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w47b-d41-d52-bpe-tying-soft-kv) · `f7f03ffa` | yes |
 | D#41 vectorized MoE for traces | [`feat/mlx-moe-traces-coherence-v2`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/mlx-moe-traces-coherence-v2) | no (standalone) |
 | Sleep consolidation v2 | [`feat/sleep-consolidation-v2`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/sleep-consolidation-v2) | no (standalone) |
 | Titans episodic meta-learning | [`feat/titans-episodic-meta`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/titans-episodic-meta) | no (standalone) |
