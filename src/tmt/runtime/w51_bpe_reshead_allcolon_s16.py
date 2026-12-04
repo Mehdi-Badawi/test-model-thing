@@ -101,6 +101,31 @@ PROSE_SOURCES = {
     'dev': ('docs/w38b-i15-d52-kg-2hop-clean.md',),
     'held_out': ('docs/w39-d41-bpe-long-horizon-tying.md', 'docs/w28-i48-beyond-window-landmark-swa.md'),
 }
+# The locked Wave 51 corpus and BPE, pinned independently of the journal being audited.
+PINNED_TRAINING_SHA256 = 'e0906720962685e9896a0425a14d6d96cd0f33f18bb80575865964dbab8d46f6'
+PINNED_SCORING_SHA256 = '838e3107d5324207af0c4d1f57bdf44306f64bb65e48de466038c0a8fc1549ba'
+PINNED_MERGES_SHA256 = 'cabf81e4d66a7e537b8ada5093a9321db6eb8f740bad67b645ba8a9c60d2eaac'
+PINNED_SCORING_RECORDS = 11
+PINNED_SCORING_EXCLUDED = 1
+PINNED_SCORING_BYTES = 3374
+PINNED_SCORING_TARGETS = 1463
+PINNED_SEQUENCE_TOKENS = 1474
+PINNED_BASELINES = {'bigram_nll_nats': 9563.355876045644, 'bytes': 3374, 'ubits': 16411.284750663537,
+                    'unigram_nll_nats': 11375.435754288856}
+PINNED_TRAINING_DOCUMENTS = {
+    'docs/w26-d51-diffusion-blocks-recurrent.md': (2, 173, '36e4b325576323cf34c5bab5abcb64bca398fb6a77483d5cb95f7c96fb471e46'),
+    'docs/w27-d51-unequal-blocks-hnet.md': (3, 1584, '923a49fd5b30985b002a467da9aeaf2bedc3b567bfcdde8623f3862bf9b1314b'),
+    'docs/w28-d41-decoupled-tied-head.md': (4, 2139, '531c15a02ccc426a10b619003acae05e6d4ec2487387403729097a9c8e9ead39'),
+    'docs/w29-i48-d52-content-addressed-kv-swa.md': (6, 2107, '0e1a1ad3184f06fb89c6d1e1cfa5a69cddc8467c884bebd7852ff5e9f7489ea4'),
+    'docs/w30-d52-salience-kv-overload-multibind.md': (6, 2094, 'e52df0745c3926f8d3a6b89e478a645ee428c67bc73115d5941f18c73129efe3'),
+    'docs/w31-d41-partial-vocab-high-power.md': (14, 4941, '8df11b2671779b4e89aca27b14c10dec77499be9f61e478818a483cff72be3c9'),
+    'docs/w33-d52-nonadjacent-layout-generalization.md': (17, 6734, '049a16f79920e20b5f3a710b263af319bdd05168d136bbf0b7bb7d5e41e408ee'),
+    'docs/w36-d49-hard-span-kv-starvation.md': (12, 4156, 'c9cdda0d6e5dc22975ec97160c73d9a37ca6d611b6e78ec5c53ea89ba897bedb'),
+}
+PINNED_SCORING_DOCUMENTS = {
+    'docs/w28-i48-beyond-window-landmark-swa.md': (3, 1062, '52f75bf5b1efa51d29eb80e72fe7c233707edbdd6f624c206fa97ee0783cc697'),
+    'docs/w39-d41-bpe-long-horizon-tying.md': (8, 2301, '2aedb12f74d967b775a30e82429201a14bdeaf30ed6a407e00490df69277d354'),
+}
 MIN_PROSE_GAIN = 0.50
 SMOOTHING = 0.5
 
@@ -815,6 +840,8 @@ def _valid_rate(record, total):
 MAX_NLL_PER_BYTE = 64.0
 MAX_SECONDS = 1e7
 MAX_LOSS = 1e6
+MAX_BYTES = 10 ** 6
+MAX_NATS = 1e6
 
 
 def _numeric(value):
@@ -869,8 +896,8 @@ def _validate_counts(counts, per_lag, *, control=False):
 
 def _validate_baseline(baseline):
     require(isinstance(baseline, dict) and baseline.keys() == {'bytes', 'unigram_nll_nats', 'bigram_nll_nats', 'ubits'}
-            and type(baseline['bytes']) is int and baseline['bytes'] > 0 and all(
-                _numeric(baseline[key]) and baseline[key] > 0 for key in ('unigram_nll_nats', 'bigram_nll_nats')
+            and type(baseline['bytes']) is int and 0 < baseline['bytes'] <= MAX_BYTES and all(
+                _numeric(baseline[key]) and 0 < baseline[key] < MAX_NATS for key in ('unigram_nll_nats', 'bigram_nll_nats')
             ) and all(baseline[key] <= MAX_NLL_PER_BYTE * baseline['bytes'] for key in ('unigram_nll_nats', 'bigram_nll_nats'))
             and _numeric(baseline['ubits'])
             and baseline['ubits'] == baseline['unigram_nll_nats'] / math.log(2),
@@ -894,6 +921,8 @@ def _validate_row(row, settings, *, mode, freeze, expected_bytes):
     fields = {'status', 'mode', 'freeze', 'arm', 'seed', 'params', 'backbone_params', 'bank', 'reader',
               'counts', 'untrained', 'prose', 'stream', 'train_seconds', 'wall_seconds', 'last_loss', 'baselines'}
     require(isinstance(row, dict) and row.keys() == fields, 'invalid journal row schema')
+    # Range checks precede every product with a byte count, so an enormous integer cannot overflow a float.
+    require(type(expected_bytes) is int and 0 < expected_bytes <= MAX_BYTES, 'invalid expected prose byte count')
     require(row['status'] == 'complete' and row['mode'] == mode and row['freeze'] == freeze,
             'invalid journal status, mode or freeze')
     arm = row['arm']
@@ -916,13 +945,15 @@ def _validate_row(row, settings, *, mode, freeze, expected_bytes):
     prose = row['prose']
     require(isinstance(prose, dict) and prose.keys() == {'bytes', 'nll_nats'}
             and type(prose['bytes']) is int and prose['bytes'] == expected_bytes
-            and _numeric(prose['nll_nats']) and 0 <= prose['nll_nats'] <= MAX_NLL_PER_BYTE * expected_bytes,
+            and _numeric(prose['nll_nats']) and 0 <= prose['nll_nats'] < MAX_NATS
+            and prose['nll_nats'] <= MAX_NLL_PER_BYTE * expected_bytes,
             'invalid journal prose totals')
     stream = row['stream']
     require(isinstance(stream, dict) and stream.keys() == {
         'tokens', 'seconds', 'attention_peak_bytes', 'recurrent_peak_bytes',
     } and type(stream['tokens']) is int and stream['tokens'] == STREAM_TOKENS
-            and _timing(stream['seconds']), 'invalid journal streaming counts')
+            and _timing(stream['seconds']) and math.isfinite(stream['tokens'] / stream['seconds']),
+            'invalid journal streaming counts')
     attention, recurrent = _state_budget(arm)
     require(all(type(stream[key]) is int and stream[key] == expected for key, expected in (
         ('attention_peak_bytes', attention), ('recurrent_peak_bytes', recurrent)
@@ -933,7 +964,7 @@ def _validate_row(row, settings, *, mode, freeze, expected_bytes):
 
 
 def summarize(rows, seeds, settings, *, held_out, expected_bytes, freeze=None):
-    require(type(expected_bytes) is int and expected_bytes > 0, 'invalid expected prose byte count')
+    require(type(expected_bytes) is int and 0 < expected_bytes <= MAX_BYTES, 'invalid expected prose byte count')
     if held_out:
         require(tuple(seeds) == HELDOUT_SEEDS, 'held-out statistics require the eight registered seeds')
     require(_sha(freeze) if held_out else freeze is None, 'invalid journal freeze')
@@ -958,6 +989,7 @@ def summarize(rows, seeds, settings, *, held_out, expected_bytes, freeze=None):
         arms[arm]['collapses'] = sum(1 for value in beyond if value < COLLAPSE_RECALL)
         arms[arm]['stream_tok_s'] = sum(row['stream']['tokens'] for row in group) / sum(
             row['stream']['seconds'] for row in group)
+        require(math.isfinite(arms[arm]['stream_tok_s']), 'invalid journal streaming throughput')
         for field in ('attention_peak_bytes', 'recurrent_peak_bytes'):
             arms[arm][field] = max(row['stream'][field] for row in group)
         arms[arm]['untrained_max'] = max(
@@ -1029,7 +1061,67 @@ def _validate_metadata(metadata, baseline):
     require(_timing(metadata['wall_seconds']), 'invalid journal run wall time')
 
 
+def _pinned(condition, message):
+    if not condition:
+        raise JournalError(message)
+
+
+def verify_freeze_commit(freeze, controls_sha, dev_sha):
+    """Check the freeze against Git itself, from any later checkout that contains it."""
+    _pinned(_sha(freeze), 'freeze must be a full SHA')
+    try:
+        _git('cat-file', '-e', f'{freeze}^{{commit}}')
+        parents = _git('rev-list', '--parents', '-n', '1', freeze).split()
+        _pinned(parents == [freeze, BASE], 'freeze commit must be the direct child of the pinned base')
+        actual = set(_git('diff', '--name-status', '--no-renames', BASE, freeze).splitlines())
+        _pinned(actual == {f'A\t{name}' for name in FREEZE_FILES},
+                'freeze commit must contain exactly the five registered additions')
+        prereg = _git('show', f'{freeze}:{PREREG}')
+        _git('merge-base', '--is-ancestor', freeze, 'HEAD')
+        _pinned(_git('show', f'HEAD:{PREREG}') == prereg, 'committed preregistration differs from the freeze')
+    except JournalError:
+        raise
+    except ValidationError as exc:
+        raise JournalError(f'freeze commit cannot be verified in Git: {exc}') from exc
+    _pinned(f'Controls LF SHA-256 `{controls_sha}`' in prereg and f'Dev LF SHA-256 `{dev_sha}`' in prereg,
+            'lock evidence digests differ from the freeze preregistration')
+
+
+def _verify_pinned_corpus(metadata, baseline):
+    """The scoring corpus, baselines and BPE equal the registered values, not merely each other."""
+    for key, value in (('training_prose_sha256', PINNED_TRAINING_SHA256), ('scoring_prose_sha256', PINNED_SCORING_SHA256)):
+        _pinned(metadata[key] == value, f'{key} differs from the pinned corpus')
+    for key, pinned in (('training_documents', PINNED_TRAINING_DOCUMENTS), ('scoring_documents', PINNED_SCORING_DOCUMENTS)):
+        _pinned(metadata[key] == {path: {'records': count, 'bytes': size, 'sha256': digest}
+                                  for path, (count, size, digest) in pinned.items()},
+                f'{key} differ from the pinned corpus manifest')
+    bpe = metadata['bpe']
+    _pinned(metadata['scoring_prose_records'] == PINNED_SCORING_RECORDS
+            and metadata['overlapping_scoring_records_excluded'] == PINNED_SCORING_EXCLUDED
+            and baseline['bytes'] == PINNED_SCORING_BYTES == bpe['scoring_bytes']
+            and bpe['scoring_tokens'] == PINNED_SCORING_TARGETS
+            and bpe['scoring_tokens'] + metadata['scoring_prose_records'] == PINNED_SEQUENCE_TOKENS,
+            'scoring token or byte counts differ from the pinned corpus')
+    _pinned(_json(baseline) == _json(PINNED_BASELINES), 'prose baselines differ from the pinned corpus')
+    _pinned(bpe['vocab'] == VOCAB == 1025 and bpe['merges'] == MERGES == 768
+            and bpe['merges_sha256'] == PINNED_MERGES_SHA256, 'BPE metadata differs from the pinned tokenizer')
+    _pinned(type(metadata['wall_seconds']) in (int, float) and 0 < metadata['wall_seconds'] <= HELDOUT_SECONDS,
+            f'run wall time must be positive and at most the registered {HELDOUT_SECONDS} s cap')
+
+
 def audit_journal(*, evidence=False):
+    """Validate the locked journal. Evidence mode also checks Git, the corpus and the payload, and raises JournalError."""
+    if not evidence:
+        return _audit_journal(False)
+    try:
+        return _audit_journal(True)
+    except JournalError:
+        raise
+    except (ValidationError, KeyError, TypeError, AttributeError, IndexError, OverflowError, ValueError) as exc:
+        raise JournalError(str(exc) or type(exc).__name__) from exc
+
+
+def _audit_journal(evidence):
     pin = recover_freeze()
     freeze = pin['freeze']
     raw = _read_journal_file()
@@ -1055,6 +1147,8 @@ def audit_journal(*, evidence=False):
             and _json(metadata['baselines']) == _json(baseline), 'journal metadata differs from pinned run')
     if not evidence:
         return summary
+    verify_freeze_commit(freeze, pin['controls_sha256'], pin['dev_sha256'])
+    _verify_pinned_corpus(metadata, baseline)
     _lstat_scan(OUTPUT, new=False)
     try:
         published_bytes = OUTPUT.read_bytes()
@@ -1067,8 +1161,9 @@ def audit_journal(*, evidence=False):
         raise JournalError('the held-out payload is not canonical JSON') from exc
     if not canonical:
         raise JournalError('the held-out payload is not canonical JSON')
-    refit = Tokenizer(fit_bpe(_paragraphs(_read_prose('train')))).sha256()
-    require(refit == metadata['bpe']['merges_sha256'], 'tokenizer differs from a training-prose refit')
+    refit = Tokenizer(fit_bpe(_paragraphs(_read_prose('train'))))
+    require(refit.sha256() == metadata['bpe']['merges_sha256'], 'tokenizer differs from a training-prose refit')
+    require(len(refit.merges) == MERGES and VOCAB == 1025, 'refit tokenizer is not the registered 1025-token BPE')
     ordered = sorted(rows, key=lambda row: (row['seed'], ARMS.index(row['arm'])))
     reconstructed = dict(metadata, rows=ordered, summary=summary, journal_sha256=hashlib.sha256(raw).hexdigest())
     require(_json(reconstructed) == published_bytes, 'held-out payload differs from pinned journal')

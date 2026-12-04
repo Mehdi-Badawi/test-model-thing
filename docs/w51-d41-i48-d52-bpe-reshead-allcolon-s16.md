@@ -1,6 +1,6 @@
 # Wave 51 report · D#41 × I#48 × D#52
 
-All numbers are from the single locked held-out run of freeze commit `df4d45b1cd9f2f9af64191e60e3fed079302fa99`, a direct child of Showcase `3c28e2cd7ab53fa3931715945b63bc4e272bfb97`. The experiment is the one in [the preregistration](w51-d41-i48-d52-bpe-reshead-allcolon-s16-prereg.md): real V = 1025 BPE prose plus a zero-role-cue all-colon revision-recall task (twelve identical `K:V` bindings, eight current and four revised, no semicolon cue), with no auxiliary label on any of the six arms.
+All numbers are from the single locked held-out run of freeze commit `df4d45b1cd9f2f9af64191e60e3fed079302fa99`, a direct child of Showcase `3c28e2cd7ab53fa3931715945b63bc4e272bfb97`. The experiment is the one in [the preregistration](w51-d41-i48-d52-bpe-reshead-allcolon-s16-prereg.md): real V = 1025 BPE prose plus an all-colon revision-recall task (twelve identical `K:V` bindings, eight current and four revised, no semicolon cue and no role label), with no auxiliary label on any of the six arms. The task is not free of positional cues. See [Cue isolation](#cue-isolation-disclosure) and the [preregistration errata](#preregistration-errata-note) below.
 
 ## Verdict
 
@@ -8,6 +8,33 @@ All numbers are from the single locked held-out run of freeze commit `df4d45b1cd
 - **Q2 (residual-adapter efficiency): pass on the registered criteria, with no significant recall gain.** `gdn_soft_kv_s16_tied_reshead` (17,268 parameters, 45.17% fewer than the 31,492 of the untied sixteen-slot arm) reached 89.55% beyond-window recall, +15.53 pp over the untied arm and +7.42 pp over plain tying (Holm p = 1.0 for both). Both differences clear the −5 pp preservation margin, but neither is a significant improvement. Prose is non-inferior to plain tying: the upper limit of the two-sided 90% interval for the BPB difference is −0.0076, far under +0.05. It had 0/8 seed collapses (0%, under the 40% limit).
 - **Barrier break at 60%:** four arms cleared it: `gdn_soft_kv_s16_tied_reshead` (89.55%), `gdn_soft_kv_s8_untied` (87.99%), `gdn_soft_kv_s16_tied_full` (82.13%) and `gdn_soft_kv_s16_untied` (74.02%). All four also passed the joint criterion (at least 0.50 BPB over the held-out unigram, strict bigram gain). The two arms without a bank stayed at chance. Only `gdn_soft_kv_s8_untied` and `gdn_soft_kv_s16_tied_reshead` hold a significant Holm-adjusted recall advantage over the hard-KV baseline.
 - **The brief's premise was not borne out.** Wave 48 reported that soft KV fell to 44.71% in this task in raw bytes. In BPE the eight-slot soft arm reaches 87.99%. Doubling the slots did not help it. Sixteen slots with a sixteen-dimensional anchor space was worse and less stable than eight, though the paired difference is not significant after correction.
+
+## Cue isolation disclosure
+
+The preregistration calls this a zero-role-cue task. That wording is too strong and this report withdraws it. The colon marks a binding and carries no role, staleness or relevance label, and no semicolon appears anywhere. But W51 inherits Wave 48's positional grid: `episode` in `src/tmt/runtime/w51_bpe_reshead_allcolon_s16.py` (the `grid` expression, line 347 at the freeze commit) places every binding at positions congruent to `(anchor - 2) % SUPPORT_STRIDE` modulo `SUPPORT_STRIDE` = 3, where `anchor` is `QUERY - lag`. The phase of the colon positions therefore depends on the lag:
+
+| Lag | Anchor | Colon phase class |
+| ---: | ---: | --- |
+| 16 | 160 | identifies lag 16 |
+| 48 | 128 | identifies lag 48 |
+| 80 | 96 | shared with lag 128 |
+| 128 | 48 | shared with lag 80 |
+
+A synthetic phase probe that reads only the colon phase, then inspects at most two candidate bindings (anchors 96 and 48, latest first, taking the first whose key matches the query), recovers the answer in 4,000 of 4,000 generated episodes (1,000 per lag, `test_phase_probe_recovers_every_answer_from_the_positional_grid`). No model needs to learn associative recall to score well on this task if it can exploit the positional phase. The result is evidence that the tested arms can reach high recall, not evidence that the recall comes from content-addressed retrieval alone.
+
+In addition, keys (A–H) and values (W–Z) use disjoint byte alphabets, so the role of a symbol is visible from the symbol itself. Both properties are matched across the six W51 arms, so the contrasts between arms remain a controlled comparison. The absolute recall numbers do not isolate cue-free binding. Wave 54 tests BPE with the residual head without positional cues.
+
+## Preregistration errata note
+
+The frozen preregistration is unchanged. Three of its statements need the following clarification, which does not alter any number in this report.
+
+- **Training excerpts.** Each training excerpt supplies 24 BPE prediction targets, not 24 bytes. The preregistration's phrase "twelve 24-byte prose excerpts" means twelve excerpts of 24 targets after tokenization.
+- **Scoring size.** Held-out scoring covers 1,463 scored targets plus 11 boundary tokens (one per record), which makes 1,474 sequence tokens over 3,374 bytes. The byte baselines score the same 3,374 bytes (each record's UTF-8 bytes plus one LF).
+- **Control timing.** The untrained held-out controls were evaluated before training, from the controls artifact pinned in the preregistration.
+
+## Remediation after the Codex audit
+
+The audit helpers were tightened after the report commit without re-running the held-out experiment or changing any registered number. `audit_journal(evidence=True)` now verifies the freeze commit in Git (direct child of the Showcase, exactly the five registered additions, preregistration identical to the committed one and carrying the lock's evidence digests), the pinned scoring corpus (3,374 bytes, 1,474 sequence tokens, 1,463 scored targets, per-document digests, counts and baselines), the BPE refit (V = 1025, 768 merges, digest) and the 2,400 s wall cap, and it raises `JournalError` for every failure. The post-hoc decision helper now evaluates every registered Q1 and Q2 criterion, including Stale-4 and the prose gates for Q1 and the recall-preservation margins for Q2. On the real summary it still returns Q1 fail and Q2 pass.
 
 ## Run, audit and provenance
 
@@ -110,3 +137,4 @@ Every arm clears the 0.50 BPB unigram margin and the strict bigram gain. Prose c
 - **S16 is confounded.** Capacity and anchor dimensionality changed together, and the 420-parameter backbone difference means the S8-versus-S16 contrast is not a pure capacity test. The S8 arm's advantage is a descriptive, uncorrected result.
 - **Environment.** The Windows worktree's Git metadata is unreadable from WSL1, so the held-out run used a WSL-native clone at the freeze commit (clean tree, `git status` empty). The venv's editable install points at another worktree, so every run set `PYTHONPATH=src`. The full Linux CPU suite was not run here and is deferred to the VPS audit. Wave 50 was not read.
 - **Tests.** Targeted `test/runtime/test_w51_bpe_reshead_allcolon_s16.py`: 311 passed under `umask 0077` and `umask 0022` before the freeze, and again at the report commit.
+- **Tests after remediation.** The targeted file now has 369 tests. All pass on Host R WSL1 under `umask 0077` and `umask 0022`. Under an unprivileged uid (`nobody`) 368 pass and one skips (it needs the root-only locked payload). Read-only `--mode audit` against the locked artifacts still reconstructs the payload byte for byte (maximum Student-t and Holm error 1.08e-13), and the locked files' SHA-256 digests are unchanged.

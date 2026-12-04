@@ -51,7 +51,8 @@ def perturb(model, sigma):
 
 
 @pytest.fixture
-def umask(request):
+def umask(request, tmp_path):
+    # tmp_path is created before the restrictive mask applies, so an unprivileged user can still create it.
     previous = os.umask(request.param)
     yield request.param
     os.umask(previous)
@@ -893,6 +894,9 @@ def test_mock_run_publishes_complete_lock_bound_journal(monkeypatch, tmp_path):
     monkeypatch.setattr(bench, '_run_arm', mock_cell)
     monkeypatch.setattr(bench, 'ProcessPoolExecutor', InlinePool)
     monkeypatch.setattr(bench, 'verify_freeze', lambda freeze: None)
+    # The mock corpus and the fake freeze are not the pinned Git evidence. Dedicated tests cover those checks.
+    monkeypatch.setattr(bench, 'verify_freeze_commit', lambda *args: None)
+    monkeypatch.setattr(bench, '_verify_pinned_corpus', lambda *args: None)
     monkeypatch.setattr(bench.os, 'nice', lambda delta: 10)
     dev = tmp_path / 'dev.json'
     result = bench.run('dev', 2, str(dev), controls=str(controls))
@@ -1331,10 +1335,12 @@ def test_summary_reports_collapse_counts_and_sample_sd():
     launcher = runpy.run_path(str(bench.REPO / 'scripts/run_w51_bpe_reshead_allcolon_s16.py'))
     rebuilt = launcher['independent_summary'](sorted(rows, key=lambda row: (row['seed'], ARMS.index(row['arm']))))
     assert bench._json(rebuilt) == bench._json(summary)
-    decided = launcher['decisions'](rebuilt)
-    assert set(decided) == {'q1_barrier_break', 'q2_prose_upper90_vs_full', 'q2_noninferior_prose',
-                            'q2_collapse_rate', 'barrier_arms'}
+    decided = launcher['decisions'](rebuilt, rows[0]['baselines'])
+    assert set(decided) == {'q1_barrier_break', 'q1_checks', 'q1_pass', 'q2_prose_upper90_vs_full',
+                            'q2_noninferior_prose', 'q2_collapse_rate', 'q2_improves_recall', 'q2_checks',
+                            'q2_pass', 'barrier_arms'}
     assert decided['q2_collapse_rate'] == 0.5 and decided['q1_barrier_break'] is False
+    assert decided['q2_pass'] is False
 
 
 def test_private_artifact_directory_and_exclusive_lock(tmp_path):
@@ -1346,3 +1352,309 @@ def test_private_artifact_directory_and_exclusive_lock(tmp_path):
     assert bench.stat.S_IMODE(lock.stat().st_mode) == 0o600
     with pytest.raises(FileExistsError):
         bench.acquire_lock(lock, FREEZE, 'a' * 64, 'b' * 64)
+
+
+# Audit evidence, pinned corpus and the exception contract --------------------------------
+
+def _pinned_metadata():
+    manifest = lambda pinned: {path: {'records': count, 'bytes': size, 'sha256': digest}  # noqa: E731
+                               for path, (count, size, digest) in pinned.items()}
+    return {
+        'training_prose_sha256': bench.PINNED_TRAINING_SHA256, 'scoring_prose_sha256': bench.PINNED_SCORING_SHA256,
+        'scoring_prose_records': 11, 'overlapping_scoring_records_excluded': 1, 'wall_seconds': 2314.56,
+        'training_documents': manifest(bench.PINNED_TRAINING_DOCUMENTS),
+        'scoring_documents': manifest(bench.PINNED_SCORING_DOCUMENTS),
+        'bpe': {'vocab': VOCAB, 'merges': MERGES, 'merges_sha256': bench.PINNED_MERGES_SHA256,
+                'fit_documents': sorted(bench.PROSE_SOURCES['train']), 'scoring_tokens': 1463, 'scoring_bytes': 3374},
+    }, dict(bench.PINNED_BASELINES)
+
+
+def test_pinned_corpus_matches_the_registered_numbers():
+    metadata, baseline = _pinned_metadata()
+    bench._validate_metadata(metadata, baseline)
+    bench._verify_pinned_corpus(metadata, baseline)
+    assert bench.PINNED_SCORING_BYTES == 3374 and bench.PINNED_SCORING_TARGETS == 1463
+    assert bench.PINNED_SEQUENCE_TOKENS == 1463 + 11 == 1474
+
+
+@pytest.mark.parametrize('mutate', [
+    lambda m, b: m.update(scoring_prose_sha256='0' * 64),
+    lambda m, b: m.update(training_prose_sha256='0' * 64),
+    lambda m, b: m['scoring_documents'][bench.PROSE_SOURCES['held_out'][0]].update(sha256='0' * 64),
+    lambda m, b: m['training_documents'][bench.PROSE_SOURCES['train'][0]].update(records=3),
+    lambda m, b: m.update(overlapping_scoring_records_excluded=0),
+    lambda m, b: m['bpe'].update(scoring_tokens=1462),
+    lambda m, b: m['bpe'].update(merges_sha256='0' * 64),
+    lambda m, b: b.update(unigram_nll_nats=b['unigram_nll_nats'] + 1.0),
+    lambda m, b: m.update(wall_seconds=2400.5),
+    lambda m, b: m.update(wall_seconds=0.0),
+])
+def test_pinned_corpus_rejects_every_deviation(mutate):
+    metadata, baseline = _pinned_metadata()
+    mutate(metadata, baseline)
+    with pytest.raises(bench.JournalError):
+        bench._verify_pinned_corpus(metadata, baseline)
+
+
+def test_wall_cap_is_inclusive_at_the_registered_limit():
+    metadata, baseline = _pinned_metadata()
+    metadata['wall_seconds'] = bench.HELDOUT_SECONDS
+    bench._verify_pinned_corpus(metadata, baseline)
+
+
+def test_real_bpe_refit_has_the_registered_vocabulary_and_digest():
+    tokenizer = real_tokenizer()
+    assert len(tokenizer.merges) == 768 and len(tokenizer.pieces) == 1025
+    assert tokenizer.sha256() == bench.PINNED_MERGES_SHA256
+
+
+def _freeze_answers(freeze=FREEZE, controls='c' * 64, dev='d' * 64):
+    prereg = f'Controls LF SHA-256 `{controls}`\nDev LF SHA-256 `{dev}`'
+    return {
+        'cat-file': '', 'rev-list': f'{freeze} {bench.BASE}',
+        'diff': '\n'.join(f'A\t{path}' for path in bench.FREEZE_FILES),
+        'show': prereg, 'merge-base': '',
+    }, prereg
+
+
+@pytest.mark.parametrize('defect, message', [
+    (None, None), ('missing', 'cannot be verified'), ('parent', 'direct child'), ('extra', 'five registered'),
+    ('not_ancestor', 'cannot be verified'), ('prereg_changed', 'differs from the freeze'),
+    ('controls', 'lock evidence digests'), ('format', 'full SHA'),
+])
+def test_verify_freeze_commit_reads_git(monkeypatch, defect, message):
+    answers, prereg = _freeze_answers()
+    if defect == 'parent':
+        answers['rev-list'] = f'{FREEZE} {"b" * 40}'
+    if defect == 'extra':
+        answers['diff'] += '\nM\tREADME.md'
+
+    def fake_git(command, *args):
+        if defect in ('missing', 'not_ancestor') and command == ('cat-file' if defect == 'missing' else 'merge-base'):
+            raise ValidationError(f'git {command} failed: bad object')
+        if command == 'show' and defect == 'prereg_changed' and args[0].startswith('HEAD:'):
+            return prereg + ' edited'
+        return answers[command]
+
+    monkeypatch.setattr(bench, '_git', fake_git)
+    controls = 'e' * 64 if defect == 'controls' else 'c' * 64
+    freeze = 'a' if defect == 'format' else FREEZE
+    if message is None:
+        bench.verify_freeze_commit(freeze, controls, 'd' * 64)
+    else:
+        with pytest.raises(bench.JournalError, match=message):
+            bench.verify_freeze_commit(freeze, controls, 'd' * 64)
+
+
+def test_real_freeze_commit_verifies_in_git_when_present():
+    freeze = 'df4d45b1cd9f2f9af64191e60e3fed079302fa99'
+    if bench.subprocess.run(['git', 'cat-file', '-e', f'{freeze}^{{commit}}'], cwd=bench.REPO,
+                            capture_output=True).returncode:
+        pytest.skip('freeze commit is not in this clone')
+    prereg = bench._git('show', f'{freeze}:{bench.PREREG}')
+    bench.verify_freeze_commit(freeze, '17bffdce8aa2b881e30052ee2e7b2ed07a4d1c9f1fd0aa10687515ce8f474ade',
+                               prereg.split('Dev LF SHA-256 `')[1].split('`')[0])
+
+
+def _mock_journal(tmp_path, monkeypatch):
+    """A lock and a journal whose only defect is whatever the caller then mutates."""
+    root = tmp_path / 'held'
+    for name, path in {'ROOT': root, 'LOCK': root / 'held_out_w51.lock', 'OUTPUT': root / 'held_out.json',
+                       'JOURNAL': root / 'held_out.rows.jsonl'}.items():
+        monkeypatch.setattr(bench, name, path)
+    bench.ensure_root(root, create=True)
+    bench.acquire_lock(bench.LOCK, FREEZE, 'a' * 64, 'b' * 64)
+    rows = [{**_mock_row(arm, seed)} for seed in bench.HELDOUT_SEEDS for arm in ARMS]
+    metadata, _ = _metadata()
+    metadata.update(baselines=rows[0]['baselines'], mode='held_out', freeze=FREEZE, workers=bench.HELDOUT_WORKERS,
+                    seeds=list(bench.HELDOUT_SEEDS), settings=json.loads(bench._json(bench.asdict(bench.SETTINGS))),
+                    controls_sha256='a' * 64, dev_sha256='b' * 64)
+    size = rows[0]['baselines']['bytes']
+    records = metadata['scoring_prose_records'] = 2 * 5
+    metadata['scoring_documents'] = {path: {'records': 5, 'bytes': (size - records) // 2, 'sha256': 'c' * 64}
+                                     for path in bench.PROSE_SOURCES['held_out']}
+    metadata['bpe']['scoring_bytes'] = size
+    return rows, metadata
+
+
+def _write_journal(rows, metadata):
+    bench.JOURNAL.write_bytes(b''.join(bench._json(row) for row in [*rows, {'run_metadata': metadata}]))
+    bench.JOURNAL.chmod(0o600)
+
+
+@pytest.mark.parametrize('mutate', [
+    lambda m, rows: m.pop('bpe'),
+    lambda m, rows: m.__setitem__('bpe', {}),
+    lambda m, rows: m['bpe'].pop('merges_sha256'),
+    lambda m, rows: m.__setitem__('bpe', []),
+    lambda m, rows: m.update(freeze='b' * 40),
+    lambda m, rows: [row.update(freeze='b' * 40) for row in rows],
+    lambda m, rows: m.__setitem__('baselines', {}),
+    lambda m, rows: rows[0]['baselines'].update(bytes=10 ** 400),
+    lambda m, rows: [row['baselines'].update(bytes=10 ** 400) for row in rows],
+    lambda m, rows: rows[0]['prose'].update(bytes=10 ** 400),
+    lambda m, rows: rows[0]['stream'].update(seconds=2.3e-308),
+])
+def test_evidence_audit_raises_journal_error_for_every_defect(monkeypatch, tmp_path, mutate):
+    rows, metadata = _mock_journal(tmp_path, monkeypatch)
+    mutate(metadata, rows)
+    _write_journal(rows, metadata)
+    with pytest.raises(bench.JournalError):
+        bench.audit_journal(evidence=True)
+
+
+def test_evidence_audit_rejects_a_nonexistent_freeze_in_git(monkeypatch, tmp_path):
+    rows, metadata = _mock_journal(tmp_path, monkeypatch)
+    _write_journal(rows, metadata)
+    # Bounded by the real repository: 'a' * 40 is not a commit, so Git itself refuses it.
+    with pytest.raises(bench.JournalError, match='cannot be verified'):
+        bench.audit_journal(evidence=True)
+
+
+def test_non_evidence_audit_keeps_its_validation_error_contract(monkeypatch, tmp_path):
+    rows, metadata = _mock_journal(tmp_path, monkeypatch)
+    rows[0]['freeze'] = 'b' * 40
+    _write_journal(rows, metadata)
+    with pytest.raises(ValidationError, match='freeze') as caught:
+        bench.audit_journal()
+    assert not isinstance(caught.value, bench.JournalError)
+
+
+@pytest.mark.parametrize('path', (('bytes',), ('unigram_nll_nats',)))
+def test_baseline_arithmetic_is_range_checked_before_it_overflows(path):
+    baseline = {'bytes': 10 ** 400, 'unigram_nll_nats': 5.0, 'bigram_nll_nats': 4.0, 'ubits': 5.0 / math.log(2)}
+    if path[0] != 'bytes':
+        baseline = {**baseline, 'bytes': BYTES, path[0]: 1e6}
+    with pytest.raises(ValidationError, match='baselines'):
+        bench._validate_baseline(baseline)
+
+
+@pytest.mark.parametrize('expected', (10 ** 400, 10 ** 6 + 1, 0, True))
+def test_expected_bytes_are_range_checked_before_arithmetic(expected):
+    row = _mock_row(ARMS[1], 9961001)
+    with pytest.raises(ValidationError, match='expected prose byte count'):
+        bench._validate_row(row, bench.SETTINGS, mode='held_out', freeze=FREEZE, expected_bytes=expected)
+    with pytest.raises(ValidationError, match='expected prose byte count'):
+        bench.summarize([row], bench.HELDOUT_SEEDS, bench.SETTINGS, held_out=True, expected_bytes=expected, freeze=FREEZE)
+
+
+def test_stream_durations_must_give_finite_throughput():
+    row = _mock_row(ARMS[1], 9961001)
+    row['stream']['seconds'] = 2.3e-308
+    row['wall_seconds'] = 60.0
+    with pytest.raises(ValidationError, match='streaming'):
+        bench._validate_row(row, bench.SETTINGS, mode='held_out', freeze=FREEZE, expected_bytes=BYTES)
+    rows = [_mock_row(arm, seed) for seed in bench.HELDOUT_SEEDS for arm in ARMS]
+    summary = bench.summarize(rows, bench.HELDOUT_SEEDS, bench.SETTINGS, held_out=True, expected_bytes=BYTES, freeze=FREEZE)
+    assert all(math.isfinite(arm['stream_tok_s']) for arm in summary['arms'].values())
+
+
+# Registered decision rules ----------------------------------------------------------------
+
+LAUNCHER = str(bench.REPO / 'scripts/run_w51_bpe_reshead_allcolon_s16.py')
+SYNTHETIC_BASELINES = {'bytes': 1000, 'unigram_nll_nats': 6000 * math.log(2), 'bigram_nll_nats': 5000 * math.log(2),
+                       'ubits': 6000.0}
+
+
+def _decision_summary(overrides=None):
+    """A synthetic summary in which every registered Q1 and Q2 criterion passes."""
+    arms = {arm: {'beyond_window': 0.3, 'overwrite_stale': 0.25, 'prose_bpb': 5.0, 'collapses': 0} for arm in ARMS}
+    arms[SOFT_S16].update(beyond_window=0.8, overwrite_stale=0.05, prose_bpb=4.0)
+    arms[SOFT_S8].update(beyond_window=0.6, overwrite_stale=0.10)
+    arms[SOFT_RESHEAD].update(beyond_window=0.8, collapses=1)
+    entries = []
+    for left, right in bench.CONTRASTS:
+        entries.append({'arm': left, 'baseline': right, 'metric': 'beyond_window', 'mean_diff': 0.1, 'p_holm': 0.01,
+                        'df': 7, 'se_diff': 0.01})
+        entries.append({'arm': left, 'baseline': right, 'metric': 'prose_bpb', 'mean_diff': -0.1, 'p_holm': 0.5,
+                        'df': 7, 'se_diff': 0.01})
+    summary = {'arms': arms, 'families': {'recall': entries, 'prose': []}}
+    for key, value in (overrides or {}).items():
+        if len(key) == 2:
+            arms[key[0]][key[1]] = value
+        else:
+            for entry in entries:
+                if (entry["arm"], entry["baseline"], entry["metric"]) == key:
+                    entry.update(value)
+                    entry.update(value)
+    return summary
+
+
+def _decide(summary, baselines=SYNTHETIC_BASELINES):
+    return runpy.run_path(LAUNCHER)['decisions'](summary, baselines)
+
+
+def test_synthetic_summary_passes_every_registered_criterion():
+    decided = _decide(_decision_summary())
+    assert decided['q1_pass'] is True and decided['q2_pass'] is True and decided['q1_barrier_break'] is True
+    assert all(decided['q1_checks'].values()) and all(decided['q2_checks'].values())
+
+
+@pytest.mark.parametrize('overrides, failed', [
+    ({(SOFT_S16, 'beyond_window'): 0.59}, 'recall_at_least_60'),
+    ({(SOFT_S16, HARD_S8, 'beyond_window'): {'p_holm': 0.05}}, 'beats_hard_s8_holm'),
+    ({(SOFT_S16, SOFT_S8, 'beyond_window'): {'mean_diff': -0.1}}, 'beats_soft_s8_holm'),
+    ({(SOFT_S16, 'overwrite_stale'): 0.25}, 'stale4_below_hard_s8'),
+    ({(SOFT_S16, 'overwrite_stale'): 0.10}, 'stale4_below_soft_s8'),
+    ({(SOFT_S16, 'prose_bpb'): 5.6}, 'prose_unigram_gain_at_least_0_50'),
+    ({(SOFT_S16, 'prose_bpb'): 5.9}, 'prose_unigram_gain_at_least_0_50'),
+])
+def test_q1_fails_when_any_single_registered_criterion_fails(overrides, failed):
+    decided = _decide(_decision_summary(overrides))
+    assert decided['q1_checks'][failed] is False
+    assert decided['q1_pass'] is False and decided['q1_barrier_break'] is False
+    assert [name for name, ok in decided['q1_checks'].items() if not ok][0] == failed
+
+
+def test_q1_prose_must_strictly_beat_the_bigram():
+    tight = {**SYNTHETIC_BASELINES, 'bigram_nll_nats': 4.0 * 1000 * math.log(2)}
+    decided = _decide(_decision_summary(), tight)
+    assert decided['q1_checks']['prose_beats_bigram'] is False and decided['q1_pass'] is False
+    assert _decide(_decision_summary(), None)['q1_pass'] is False
+
+
+@pytest.mark.parametrize('overrides, failed', [
+    ({(SOFT_RESHEAD, SOFT_S16, 'beyond_window'): {'mean_diff': -0.0501}}, 'recall_preserved_vs_s16_untied'),
+    ({(SOFT_RESHEAD, SOFT_FULL, 'beyond_window'): {'mean_diff': -0.0501}}, 'recall_preserved_vs_tied_full'),
+    ({(SOFT_RESHEAD, SOFT_FULL, 'prose_bpb'): {'mean_diff': 0.2}}, 'prose_noninferior_vs_tied_full'),
+    ({(SOFT_RESHEAD, 'collapses'): 4}, 'seed_stability'),
+])
+def test_q2_fails_when_any_single_registered_criterion_fails(overrides, failed):
+    decided = _decide(_decision_summary(overrides))
+    assert decided['q2_checks'][failed] is False and decided['q2_pass'] is False
+
+
+def test_q2_preservation_margin_is_inclusive_and_collapses_are_capped_at_three_of_eight():
+    summary = _decision_summary({(SOFT_RESHEAD, SOFT_S16, 'beyond_window'): {'mean_diff': -0.05},
+                                   (SOFT_RESHEAD, 'collapses'): 3})
+    assert _decide(summary)['q2_pass'] is True
+
+
+def test_the_real_w51_summary_still_fails_q1_and_passes_q2():
+    try:
+        published = json.loads(bench.OUTPUT.read_bytes())
+    except (OSError, ValueError):
+        pytest.skip('the locked held-out payload is not readable here')
+    decided = _decide(published['summary'], published['baselines'])
+    assert decided['q1_pass'] is False and decided['q2_pass'] is True
+    assert decided['q1_checks']['recall_at_least_60'] is True and decided['q1_checks']['beats_hard_s8_holm'] is False
+    assert decided['q1_checks']['beats_soft_s8_holm'] is False and decided['q1_checks']['stale4_below_soft_s8'] is False
+    assert decided['barrier_arms'] == [SOFT_S8, SOFT_S16, SOFT_FULL, SOFT_RESHEAD]
+
+
+def test_phase_probe_recovers_every_answer_from_the_positional_grid():
+    """W51 inherits Wave 48's positional grid, so the colon phase plus at most two bindings reveals the answer."""
+    assert set(bench.KEYS).isdisjoint(bench.VALUES)
+    for lag in bench.LAGS:
+        for index in range(200):
+            rng = random.Random(1000 * lag + index)
+            answer = rng.randrange(4)
+            tokens, *_ = bench.episode(rng, lag, answer, bool(index % 2))
+            queried = tokens[bench.QUERY]
+            colon = next(position for position, token in enumerate(tokens) if token == bench.BINDING_MARKER
+                         and tokens[position - 1] in bench.KEYS and tokens[position + 1] in bench.VALUES)
+            anchors = sorted((anchor for anchor in (bench.QUERY - other for other in bench.LAGS)
+                              if (anchor - 1) % bench.SUPPORT_STRIDE == colon % bench.SUPPORT_STRIDE), reverse=True)
+            assert len(anchors) <= 2
+            guess = next(tokens[anchor] for anchor in anchors if tokens[anchor - 2] == queried)
+            assert guess == bench.VALUES[answer]

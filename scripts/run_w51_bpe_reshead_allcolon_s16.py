@@ -9,9 +9,13 @@ import math
 from tmt.runtime.i48_benchmark import student_t_critical, student_t_two_sided_p
 from tmt.runtime.w51_bpe_reshead_allcolon_s16 import (
     ALPHA, ARMS, BARRIER_RECALL, COLLAPSE_RECALL, CONTRASTS, DF, FAMILIES, GATE_LAGS, HELDOUT_SEEDS, HELDOUT_WORKERS,
-    JOURNAL, NONINFERIORITY_BPB, OUTPUT, SETTINGS, audit_journal, run, run_controls,
+    JOURNAL, MAX_COLLAPSE_FRACTION, MIN_PROSE_GAIN, NONINFERIORITY_BPB, OUTPUT, SETTINGS, audit_journal, run,
+    run_controls,
 )
 from tmt.util.validation import ValidationError, require
+
+
+PRESERVE_MARGIN = 0.05
 
 
 def _audit_metrics(row):
@@ -120,25 +124,61 @@ def _quadrature_t_tail(statistic, df):
     return scale * step * math.fsum([math.sin(bound) ** (df - 1), *terms]) / 3
 
 
-def decisions(summary):
-    """Registered decision rules, computed from an independently rebuilt summary."""
+def _bpb(nats, size):
+    return nats / (size * math.log(2))
+
+
+def decisions(summary, baselines=None):
+    """Every registered Q1 and Q2 criterion, computed from an independently rebuilt summary.
+
+    ``baselines`` is the held-out prose baseline record. Without it the prose gates cannot be checked and fail.
+    """
     arms = summary['arms']
     tests = {(item['arm'], item['baseline'], item['metric']): item
              for family in summary['families'].values() for item in family}
     out = {}
     s16, hard, soft8, resh, full = ARMS[3], ARMS[1], ARMS[2], ARMS[5], ARMS[4]
+
     def contrast(left, right, metric):
         return tests[left, right, metric]
 
-    out['q1_barrier_break'] = bool(
-        arms[s16]['beyond_window'] >= BARRIER_RECALL
-        and contrast(s16, hard, 'beyond_window')['mean_diff'] > 0 and contrast(s16, hard, 'beyond_window')['p_holm'] < ALPHA
-        and contrast(s16, soft8, 'beyond_window')['mean_diff'] > 0 and contrast(s16, soft8, 'beyond_window')['p_holm'] < ALPHA)
+    def significant_gain(left, right):
+        entry = contrast(left, right, 'beyond_window')
+        return bool(entry['mean_diff'] > 0 and entry['p_holm'] < ALPHA)
+
+    if baselines is None:
+        gain_unigram = gain_bigram = False
+    else:
+        unigram = _bpb(baselines['unigram_nll_nats'], baselines['bytes'])
+        bigram = _bpb(baselines['bigram_nll_nats'], baselines['bytes'])
+        gain_unigram = bool(unigram - arms[s16]['prose_bpb'] >= MIN_PROSE_GAIN)
+        gain_bigram = bool(arms[s16]['prose_bpb'] < bigram)
+    q1 = {
+        'recall_at_least_60': bool(arms[s16]['beyond_window'] >= BARRIER_RECALL),
+        'beats_hard_s8_holm': significant_gain(s16, hard),
+        'beats_soft_s8_holm': significant_gain(s16, soft8),
+        'stale4_below_hard_s8': bool(arms[s16]['overwrite_stale'] < arms[hard]['overwrite_stale']),
+        'stale4_below_soft_s8': bool(arms[s16]['overwrite_stale'] < arms[soft8]['overwrite_stale']),
+        'prose_unigram_gain_at_least_0_50': gain_unigram,
+        'prose_beats_bigram': gain_bigram,
+    }
+    out['q1_checks'] = q1
+    out['q1_pass'] = out['q1_barrier_break'] = all(q1.values())
+
     entry = contrast(resh, full, 'prose_bpb')
     upper = entry['mean_diff'] + student_t_critical(2 * ALPHA, entry['df']) * entry['se_diff']
     out['q2_prose_upper90_vs_full'] = upper
     out['q2_noninferior_prose'] = bool(upper <= NONINFERIORITY_BPB)
     out['q2_collapse_rate'] = arms[resh]['collapses'] / len(HELDOUT_SEEDS)
+    out['q2_improves_recall'] = {other: significant_gain(resh, other) for other in (s16, full)}
+    q2 = {
+        'recall_preserved_vs_s16_untied': bool(contrast(resh, s16, 'beyond_window')['mean_diff'] >= -PRESERVE_MARGIN),
+        'recall_preserved_vs_tied_full': bool(contrast(resh, full, 'beyond_window')['mean_diff'] >= -PRESERVE_MARGIN),
+        'prose_noninferior_vs_tied_full': out['q2_noninferior_prose'],
+        'seed_stability': bool(out['q2_collapse_rate'] < MAX_COLLAPSE_FRACTION),
+    }
+    out['q2_checks'] = q2
+    out['q2_pass'] = all(q2.values())
     out['barrier_arms'] = [arm for arm in ARMS if arms[arm]['beyond_window'] >= BARRIER_RECALL]
     return out
 
@@ -164,7 +204,7 @@ def _audit_exact_payload():
     require(max_error < 1e-12, 'independent Student-t or Holm p-values differ by at least 1e-12')
     print(f'Byte-for-byte reconstruction SHA-256 {hashlib.sha256(encoded).hexdigest()}')
     print(f'Maximum absolute independent Student-t and Holm p-value error {max_error:.3g}')
-    print('Registered decisions', json.dumps(decisions(summary), sort_keys=True))
+    print('Registered decisions', json.dumps(decisions(summary, ordered[0]['baselines']), sort_keys=True))
 
 
 def main(argv=None):
