@@ -239,11 +239,15 @@ def _record_tokens(tokenizer, record):
 
 # Prose, baselines and episodes ------------------------------------------------------------
 
-def _read_prose(split, *, freeze=None):
-    """Read pinned documents. Held-out reads require this process's execution lock."""
+def _read_prose(split, *, freeze=None, audit=False):
+    """Read pinned documents. Held-out reads require this process's execution lock.
+
+    A read-only audit of the consumed run may read the same pinned blobs from another process. It still needs a
+    valid lock for the supplied freeze, but not the original owner's pid.
+    """
     if split == 'held_out':
         pin = recover_freeze()
-        require(pin['freeze'] == freeze and pin['pid'] == os.getpid(),
+        require(pin['freeze'] == freeze and (audit or pin['pid'] == os.getpid()),
                 'held-out prose requires the acquired freeze lock')
     documents = {}
     for path in PROSE_SOURCES[split]:
@@ -281,8 +285,8 @@ def _check_disjoint(scoring, *seen):
             'prose splits overlap in normalized paragraph or sentence bytes')
 
 
-def _heldout_prose(freeze, train, dev):
-    candidates = _read_prose('held_out', freeze=freeze)
+def _heldout_prose(freeze, train, dev, *, audit=False):
+    candidates = _read_prose('held_out', freeze=freeze, audit=audit)
     prior = [record.casefold().encode('utf-8') for record in (*_paragraphs(train), *_paragraphs(dev))]
     filtered = {path: tuple(record for record in records if not _prose_overlap(record, prior))
                 for path, records in candidates.items()}
@@ -776,13 +780,29 @@ def _git(*args):
     return result.stdout.strip()
 
 
+def _verify_freeze_diff(freeze):
+    actual = set(_git('diff', '--name-status', '--no-renames', BASE, freeze).splitlines())
+    require(actual == {f'A\t{name}' for name in FREEZE_FILES}, 'freeze must contain exactly the five registered additions')
+
+
 def verify_freeze(freeze):
     require(_sha(freeze), 'freeze must be a full SHA')
     require(_git('rev-list', '--parents', '-n', '1', 'HEAD').split() == [freeze, BASE],
             'HEAD must be the supplied direct child of the pinned base')
-    actual = set(_git('diff', '--name-status', '--no-renames', BASE, freeze).splitlines())
-    require(actual == {f'A\t{name}' for name in FREEZE_FILES}, 'freeze must contain exactly the five registered additions')
+    _verify_freeze_diff(freeze)
     require(not _git('status', '--porcelain', '--untracked-files=all'), 'freeze checkout must be clean')
+
+
+def verify_freeze_commit(freeze):
+    """Read-only check that a recorded freeze is a real direct child of the base with the five additions.
+
+    Unlike `verify_freeze` it does not need HEAD to be the freeze, so a later audit checkout can use it.
+    A nonexistent or forged commit makes `git rev-list` fail and is rejected here whatever the lock says.
+    """
+    require(_sha(freeze), 'freeze must be a full SHA')
+    require(_git('rev-list', '--parents', '-n', '1', freeze).split() == [freeze, BASE],
+            'freeze must be a real direct child of the pinned base')
+    _verify_freeze_diff(freeze)
 
 
 # Journal validation and statistics --------------------------------------------------------
@@ -808,6 +828,8 @@ def _valid_rate(record, total):
 MAX_NLL_PER_BYTE = 64.0
 MAX_SECONDS = 1e7
 MAX_LOSS = 1e6
+MAX_BYTES = 10 ** 6
+MAX_NLL_NATS = 1_000_000.0
 
 
 def _numeric(value):
@@ -817,6 +839,27 @@ def _numeric(value):
 
 def _bounded(value, low, high):
     return _numeric(value) and low < value <= high
+
+
+def _valid_bytes(value):
+    """A corpus byte count small enough that no later product or quotient can overflow a float."""
+    return type(value) is int and 0 < value <= MAX_BYTES
+
+
+def _valid_nll(value, size, *, positive):
+    """Total nats, finite and bounded absolutely and per byte. `size` must already satisfy `_valid_bytes`."""
+    return (_numeric(value) and (value > 0 if positive else value >= 0)
+            and value < MAX_NLL_NATS and value <= MAX_NLL_PER_BYTE * size)
+
+
+def _valid_stream_seconds(value):
+    """A normal-range duration whose registered 256-token throughput is itself finite."""
+    if not _bounded(value, 0, MAX_SECONDS) or value < sys.float_info.min:
+        return False
+    try:
+        return math.isfinite(STREAM_TOKENS / value)
+    except (OverflowError, ZeroDivisionError):
+        return False
 
 
 @functools.lru_cache(maxsize=1)
@@ -844,16 +887,26 @@ def _validate_counts(counts, per_lag, *, control=False):
     latest, stale, pair = (counts[name]['correct'] for name in OVERWRITE_METRICS)
     require(latest + stale <= expected['overwrite_latest'] and latest <= pair
             and pair + stale <= expected['overwrite_latest'], 'inconsistent overwrite counts')
+    # Each lag holds per_lag // 2 revised and the rest unrevised probes, so a lag with h hits has between
+    # max(0, h - unrevised) and min(h, revised) revised hits. Summing over lags bounds the pooled revised hits.
+    revised = per_lag // 2
+    hits = [counts[str(lag)]['correct'] for lag in LAGS]
+    low = sum(max(0, hit - (per_lag - revised)) for hit in hits)
+    high = sum(min(hit, revised) for hit in hits)
+    wrong = len(LAGS) * per_lag - sum(hits)
+    require(low <= latest <= high and stale <= wrong,
+            'inconsistent overwrite counts: revised hits disagree with the per-lag counts')
     if control:
         require(all(counts[str(lag)]['rate'] < MAX_CONTROL_RECALL for lag in LAGS),
                 'invalid journal untrained control')
 
 
 def _validate_baseline(baseline):
+    # Every conjunct only runs after the ones before it, so no product or quotient sees an unchecked number.
     require(isinstance(baseline, dict) and baseline.keys() == {'bytes', 'unigram_nll_nats', 'bigram_nll_nats', 'ubits'}
-            and type(baseline['bytes']) is int and baseline['bytes'] > 0 and all(
-                _numeric(baseline[key]) and baseline[key] > 0 for key in ('unigram_nll_nats', 'bigram_nll_nats')
-            ) and all(baseline[key] <= MAX_NLL_PER_BYTE * baseline['bytes'] for key in ('unigram_nll_nats', 'bigram_nll_nats'))
+            and _valid_bytes(baseline['bytes'])
+            and all(_valid_nll(baseline[key], baseline['bytes'], positive=True)
+                    for key in ('unigram_nll_nats', 'bigram_nll_nats'))
             and _numeric(baseline['ubits'])
             and baseline['ubits'] == baseline['unigram_nll_nats'] / math.log(2),
             'invalid journal prose baselines')
@@ -892,14 +945,14 @@ def _validate_row(row, settings, *, mode, freeze, expected_bytes):
     require(row['baselines']['bytes'] == expected_bytes, 'inconsistent baseline bytes')
     prose = row['prose']
     require(isinstance(prose, dict) and prose.keys() == {'bytes', 'nll_nats'}
-            and type(prose['bytes']) is int and prose['bytes'] == expected_bytes
-            and _numeric(prose['nll_nats']) and 0 <= prose['nll_nats'] <= MAX_NLL_PER_BYTE * expected_bytes,
+            and _valid_bytes(prose['bytes']) and prose['bytes'] == expected_bytes
+            and _valid_nll(prose['nll_nats'], prose['bytes'], positive=False),
             'invalid journal prose totals')
     stream = row['stream']
     require(isinstance(stream, dict) and stream.keys() == {
         'tokens', 'seconds', 'attention_peak_bytes', 'recurrent_peak_bytes',
     } and type(stream['tokens']) is int and stream['tokens'] == STREAM_TOKENS
-            and _bounded(stream['seconds'], 0, MAX_SECONDS), 'invalid journal streaming counts')
+            and _valid_stream_seconds(stream['seconds']), 'invalid journal streaming counts')
     attention, recurrent = _state_budget(arm)
     require(all(type(stream[key]) is int and stream[key] == expected for key, expected in (
         ('attention_peak_bytes', attention), ('recurrent_peak_bytes', recurrent)
@@ -910,7 +963,7 @@ def _validate_row(row, settings, *, mode, freeze, expected_bytes):
 
 
 def summarize(rows, seeds, settings, *, held_out, expected_bytes, freeze=None):
-    require(type(expected_bytes) is int and expected_bytes > 0, 'invalid expected prose byte count')
+    require(_valid_bytes(expected_bytes), 'invalid expected prose byte count')
     if held_out:
         require(tuple(seeds) == HELDOUT_SEEDS, 'held-out statistics require the ten registered seeds')
     require(_sha(freeze) if held_out else freeze is None, 'invalid journal freeze')
@@ -931,6 +984,7 @@ def summarize(rows, seeds, settings, *, held_out, expected_bytes, freeze=None):
                           for name in (*FAMILIES['recall'], 'prose_bpb')})
         arms[arm]['stream_tok_s'] = sum(row['stream']['tokens'] for row in group) / sum(
             row['stream']['seconds'] for row in group)
+        require(math.isfinite(arms[arm]['stream_tok_s']), f'non-finite pooled throughput for {arm}')
         for field in ('attention_peak_bytes', 'recurrent_peak_bytes'):
             arms[arm][field] = max(row['stream'][field] for row in group)
         arms[arm]['untrained_max'] = max(
@@ -970,7 +1024,90 @@ def _read_journal_file():
         raise JournalError('cannot read the held-out journal') from exc
 
 
+def _journal_check(condition, message):
+    if not condition:
+        raise JournalError(message)
+
+
+BPE_FIELDS = {'vocab', 'merges', 'merges_sha256', 'fit_documents', 'scoring_tokens', 'scoring_bytes'}
+MANIFEST_FIELDS = {'records', 'bytes', 'sha256'}
+
+
+def _valid_manifest(manifest):
+    return (isinstance(manifest, dict) and bool(manifest) and all(
+        isinstance(path, str) and isinstance(entry, dict) and entry.keys() == MANIFEST_FIELDS
+        and type(entry['records']) is int and entry['records'] > 0 and _valid_bytes(entry['bytes'])
+        and _digest(entry['sha256']) for path, entry in manifest.items()))
+
+
+def _validate_run_metadata(metadata, baseline):
+    """Structure and ranges of the terminal record, before any recomputation. Every failure is a JournalError."""
+    _journal_check(all(_digest(metadata[key]) for key in (
+        'training_prose_sha256', 'scoring_prose_sha256', 'controls_sha256', 'dev_sha256')),
+        'invalid journal corpus or evidence digests')
+    _journal_check(_bounded(metadata['wall_seconds'], 0, MAX_SECONDS), 'invalid journal terminal wall seconds')
+    _journal_check(all(type(metadata[key]) is int and metadata[key] >= 0 for key in (
+        'scoring_prose_records', 'overlapping_scoring_records_excluded')) and metadata['scoring_prose_records'] > 0,
+        'invalid journal record or exclusion counts')
+    _journal_check(_valid_manifest(metadata['training_documents'])
+                   and _valid_manifest(metadata['scoring_documents'])
+                   and sum(entry['records'] for entry in metadata['scoring_documents'].values())
+                   == metadata['scoring_prose_records'], 'invalid journal document manifests')
+    bpe = metadata['bpe']
+    _journal_check(isinstance(bpe, dict) and bpe.keys() == BPE_FIELDS, 'invalid journal BPE metadata')
+    _journal_check(type(bpe['vocab']) is int and bpe['vocab'] == VOCAB
+                   and type(bpe['merges']) is int and bpe['merges'] == MERGES
+                   and _digest(bpe['merges_sha256'])
+                   and isinstance(bpe['fit_documents'], list) and bpe['fit_documents'] == sorted(bpe['fit_documents'])
+                   and all(isinstance(path, str) for path in bpe['fit_documents'])
+                   and type(bpe['scoring_tokens']) is int and bpe['scoring_tokens'] > 0
+                   and type(bpe['scoring_bytes']) is int and bpe['scoring_bytes'] == baseline['bytes'],
+                   'invalid journal BPE metadata')
+
+
+def _verify_evidence_inputs(metadata, pin, baseline):
+    """Recompute the registered inputs from the documents at the base and compare them with the journal."""
+    freeze = pin['freeze']
+    verify_freeze_commit(freeze)
+    prereg = _git('show', f'{freeze}:{PREREG}')
+    _journal_check(f"Controls LF SHA-256 `{pin['controls_sha256']}`" in prereg
+                   and f"Dev LF SHA-256 `{pin['dev_sha256']}`" in prereg,
+                   'freeze preregistration does not pin the lock evidence digests')
+    train = _read_prose('train')
+    dev = _read_prose('dev')
+    _check_disjoint(dev, train)
+    tokenizer = Tokenizer(fit_bpe(_paragraphs(train)))
+    corpus, excluded = _heldout_prose(freeze, train, dev, audit=True)
+    training_records, scoring_records = map(_paragraphs, (train, corpus))
+    expected = _baseline_prose(training_records, scoring_records)
+    _journal_check(baseline['bytes'] == expected['bytes'] and all(
+        math.isclose(baseline[key], expected[key], rel_tol=1e-12, abs_tol=0.0)
+        for key in ('unigram_nll_nats', 'bigram_nll_nats', 'ubits')),
+        'journal prose baselines differ from a training-only recomputation')
+    _journal_check(_json(metadata['bpe']) == _json(_bpe_info(tokenizer, train, scoring_records)),
+                   'journal BPE metadata differs from a training-prose refit and the registered scoring corpus')
+    _journal_check(metadata['training_prose_sha256'] == hashlib.sha256(_corpus_bytes(training_records)).hexdigest()
+                   and metadata['scoring_prose_sha256'] == hashlib.sha256(_corpus_bytes(scoring_records)).hexdigest(),
+                   'journal corpus digests differ from the registered documents')
+    _journal_check(metadata['scoring_prose_records'] == len(scoring_records)
+                   and metadata['overlapping_scoring_records_excluded'] == excluded,
+                   'journal record or exclusion counts differ from the registered documents')
+    _journal_check(_json(metadata['training_documents']) == _json(_corpus_manifest(train))
+                   and _json(metadata['scoring_documents']) == _json(_corpus_manifest(corpus)),
+                   'journal document manifests differ from the registered documents')
+
+
 def audit_journal(*, evidence=False):
+    """Validate the locked journal. Arithmetic or structure faults in forged evidence are always JournalErrors."""
+    try:
+        return _audit_journal(evidence)
+    except ValidationError:
+        raise
+    except (ArithmeticError, ValueError, LookupError, TypeError) as exc:
+        raise JournalError('journal evidence is malformed') from exc
+
+
+def _audit_journal(evidence):
     pin = recover_freeze()
     freeze = pin['freeze']
     raw = _read_journal_file()
@@ -985,6 +1122,7 @@ def audit_journal(*, evidence=False):
     } and rows, 'invalid journal run metadata')
     baseline = rows[0].get('baselines')
     _validate_baseline(baseline)
+    _validate_run_metadata(metadata, baseline)
     require(all(row.get('baselines') == baseline for row in rows), 'inconsistent journal prose baselines')
     summary = summarize(rows, HELDOUT_SEEDS, SETTINGS, held_out=True, expected_bytes=baseline['bytes'], freeze=freeze)
     require(metadata['mode'] == 'held_out' and metadata['freeze'] == freeze
@@ -1007,8 +1145,7 @@ def audit_journal(*, evidence=False):
         raise JournalError('the held-out payload is not canonical JSON') from exc
     if not canonical:
         raise JournalError('the held-out payload is not canonical JSON')
-    refit = Tokenizer(fit_bpe(_paragraphs(_read_prose('train')))).sha256()
-    require(refit == metadata['bpe']['merges_sha256'], 'tokenizer differs from a training-prose refit')
+    _verify_evidence_inputs(metadata, pin, baseline)
     ordered = sorted(rows, key=lambda row: (row['seed'], ARMS.index(row['arm'])))
     reconstructed = dict(metadata, rows=ordered, summary=summary, journal_sha256=hashlib.sha256(raw).hexdigest())
     require(_json(reconstructed) == published_bytes, 'held-out payload differs from pinned journal')

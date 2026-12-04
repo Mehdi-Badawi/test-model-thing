@@ -49,7 +49,10 @@ def perturb(model, sigma):
 
 
 @pytest.fixture
-def umask(request):
+def umask(request, tmp_path):
+    # Depending on tmp_path makes pytest create the accessible 0700 parent before the umask applies. Under
+    # 0177 or 0277 a parent created afterwards is 0600 or 0500 and an unprivileged mkdir inside it fails.
+    assert bench.stat.S_IMODE(tmp_path.stat().st_mode) & 0o700 == 0o700
     previous = os.umask(request.param)
     yield request.param
     os.umask(previous)
@@ -433,9 +436,10 @@ def test_target_and_decoy_roles_are_symmetric_over_a_to_p():
         assert abs(decoys[letter] / draws - 0.75) < 0.02
 
 
-def test_delimiter_is_the_only_target_decoy_role_cue():
-    # The ':' versus ';' delimiter marks a binding's role for every arm. It is a disclosed input cue,
-    # not an auxiliary label: no loss term, argument or tensor carries the role to any arm.
+def test_delimiter_role_cue_adds_no_auxiliary_loss_label_or_teacher():
+    # The ':' versus ';' delimiter marks a binding's role for every arm. It is a disclosed, unmeasured input cue
+    # that acts alongside the repeated-key structure. This checks the two markers and that no loss term, argument
+    # or tensor carries the role to any arm. It does not prove the delimiter is the only cue.
     assert bench.TARGET_MARKER == ord(':') and bench.DECOY_MARKER == ord(';')
     assert 'role' not in inspect.signature(training_loss).parameters
     assert not any('label' in name or 'teacher' in name for name in inspect.signature(training_loss).parameters)
@@ -876,7 +880,7 @@ def test_mock_run_publishes_complete_lock_bound_journal(monkeypatch, tmp_path):
     reads = []
     fits = []
 
-    def read_prose(split, *, freeze=None):
+    def read_prose(split, *, freeze=None, audit=False):
         reads.append((split, bench.LOCK.exists()))
         if split == 'held_out':
             assert bench.recover_freeze()['freeze'] == freeze == FREEZE
@@ -923,6 +927,7 @@ def test_mock_run_publishes_complete_lock_bound_journal(monkeypatch, tmp_path):
     monkeypatch.setattr(bench, '_run_arm', mock_cell)
     monkeypatch.setattr(bench, 'ProcessPoolExecutor', InlinePool)
     monkeypatch.setattr(bench, 'verify_freeze', lambda freeze: None)
+    monkeypatch.setattr(bench, 'verify_freeze_commit', lambda freeze: None)
     monkeypatch.setattr(bench.os, 'nice', lambda delta: 10)
     dev = tmp_path / 'dev.json'
     result = bench.run('dev', 3, str(dev), controls=str(controls))
@@ -1259,3 +1264,267 @@ def test_existing_root_is_never_repaired_by_create(tmp_path):
     alias.symlink_to(root, target_is_directory=True)
     with pytest.raises(ValidationError, match='non-symlink'):
         bench.ensure_root(alias, create=True)
+
+
+# Post-audit validators: count polytope, pre-arithmetic numerics and strict evidence recomputation ------
+
+def _lag_counts(hits, latest, stale=0):
+    """Recall counts with the given per-lag hit counts and pooled revised (latest) hits."""
+    width = bench.SETTINGS.per_lag
+    hits = [hits] * len(bench.LAGS) if isinstance(hits, int) else hits
+    counts = {str(lag): bench._count(hit, width) for lag, hit in zip(bench.LAGS, hits, strict=True)}
+    counts.update({name: bench._count(value, 2 * width)
+                   for name, value in zip(bench.OVERWRITE_METRICS, (latest, stale, latest), strict=True)})
+    return counts
+
+
+@pytest.mark.parametrize('hits, latest', [
+    (0, 0), (64, 0), (64, 256), (128, 256), (100, 144), (100, 256), (96, 128), (32, 128),
+    ([128, 0, 0, 0], 64), ([128, 128, 0, 0], 128), ([64, 64, 64, 64], 100),
+])
+def test_revised_hits_inside_the_per_lag_count_polytope_are_accepted(hits, latest):
+    bench._validate_counts(_lag_counts(hits, latest), 128)
+
+
+@pytest.mark.parametrize('hits, latest', [
+    (0, 160), (0, 1),            # revised hits with no lag hit at all
+    (128, 0), (128, 255),        # perfect lag recall needs all 256 revised probes right
+    (100, 143), (32, 129), (96, 127),
+    ([128, 0, 0, 0], 63), ([128, 0, 0, 0], 65), ([0, 0, 0, 128], 128),
+])
+def test_revised_hits_outside_the_per_lag_count_polytope_are_rejected(hits, latest):
+    with pytest.raises(ValidationError, match='revised hits disagree'):
+        bench._validate_counts(_lag_counts(hits, latest), 128)
+
+
+def test_stale_hits_cannot_exceed_wrong_answers():
+    # Every lag is right 120/128, so 32 answers are wrong in total and at most 32 can be stale.
+    bench._validate_counts(_lag_counts(120, 224, stale=32), 128)
+    with pytest.raises(ValidationError, match='inconsistent overwrite'):
+        bench._validate_counts(_lag_counts(120, 224, stale=33), 128)
+
+
+@pytest.mark.parametrize('seconds, valid', [
+    (1.0, True), (1e-3, True), (1e-5, True), (1e-305, True), (1e-306, False),
+    (bench.sys.float_info.min, False), (1e-310, False), (5e-324, False), (0, False), (0.0, False), (-1.0, False),
+    (True, False), (False, False), (float('nan'), False), (float('inf'), False), (10 ** 400, False), (1e9, False),
+])
+def test_stream_seconds_must_be_normal_with_finite_throughput(seconds, valid):
+    assert bench._valid_stream_seconds(seconds) is valid
+
+
+@pytest.mark.parametrize('seconds', (5e-324, 1e-310, bench.sys.float_info.min, 1e-306))
+def test_subnormal_or_overflowing_stream_durations_are_validation_errors(seconds):
+    row = _mock_row(ARMS[1], 9921001)
+    row['stream']['seconds'] = seconds
+    with pytest.raises(ValidationError, match='streaming'):
+        bench._validate_row(row, bench.SETTINGS, mode='held_out', freeze=FREEZE, expected_bytes=BYTES)
+
+
+@pytest.mark.parametrize('size', (10 ** 400, 2 ** 5000, 10 ** 7, 0, -1, True, 3374.0))
+def test_oversized_or_mistyped_byte_counts_are_rejected_before_any_arithmetic(size):
+    baseline = {'bytes': size, 'unigram_nll_nats': 12.0, 'bigram_nll_nats': 11.0, 'ubits': 12.0 / math.log(2)}
+    with pytest.raises(ValidationError, match='prose baselines'):
+        bench._validate_baseline(baseline)
+    row = _mock_row(ARMS[1], 9921001)
+    row['baselines']['bytes'] = row['prose']['bytes'] = size
+    with pytest.raises(ValidationError):
+        bench._validate_row(row, bench.SETTINGS, mode='held_out', freeze=FREEZE, expected_bytes=size)
+    with pytest.raises(ValidationError, match='expected prose byte count'):
+        bench.summarize([], bench.HELDOUT_SEEDS, bench.SETTINGS, held_out=True, expected_bytes=size, freeze=FREEZE)
+
+
+def test_row_bytes_must_match_the_registered_corpus_count():
+    row = _mock_row(ARMS[1], 9921001)
+    with pytest.raises(ValidationError, match='baseline bytes'):
+        bench._validate_row(row, bench.SETTINGS, mode='held_out', freeze=FREEZE, expected_bytes=BYTES + 1)
+    row['prose']['bytes'] = BYTES + 1
+    with pytest.raises(ValidationError, match='prose totals'):
+        bench._validate_row(row, bench.SETTINGS, mode='held_out', freeze=FREEZE, expected_bytes=BYTES)
+
+
+@pytest.mark.parametrize('nats, valid', [
+    (0.0, False), (-1.0, False), (999_999.0, True), (1_000_000, False), (1_000_000.0, False), (1e9, False),
+    (float('nan'), False), (float('inf'), False), (10 ** 400, False), (True, False),
+])
+def test_baseline_nats_are_bounded_absolutely_before_division(nats, valid):
+    # With 100,000 bytes the per-byte bound is 6.4 million nats, so only the absolute 1,000,000 bound can bind.
+    assert bench._valid_nll(nats, 100_000, positive=True) is valid
+    baseline = {'bytes': 100_000, 'unigram_nll_nats': nats, 'bigram_nll_nats': 11.0, 'ubits': 12.0}
+    with pytest.raises(ValidationError, match='prose baselines'):
+        bench._validate_baseline(baseline)
+
+
+@pytest.mark.parametrize('nats', (1_000_000.0, 1e9, 10 ** 400, float('nan')))
+def test_prose_nats_are_bounded_absolutely(nats):
+    row = _mock_row(ARMS[1], 9921001)
+    row['prose']['nll_nats'] = nats
+    with pytest.raises(ValidationError, match='prose totals'):
+        bench._validate_row(row, bench.SETTINGS, mode='held_out', freeze=FREEZE, expected_bytes=BYTES)
+
+
+def _mock_evidence(monkeypatch):
+    """Registered inputs from small synthetic documents, with the journal metadata the real run would write."""
+    documents = {split: {f'docs/{split}-{i}.md': (f'{split} token{i} ' * 40 + '.',) for i in range(2)}
+                 for split in ('train', 'dev', 'held_out')}
+    pins = f"Controls LF SHA-256 `{'a' * 64}`\nDev LF SHA-256 `{'b' * 64}`"
+    monkeypatch.setattr(bench, '_read_prose', lambda split, *, freeze=None, audit=False: documents[split])
+    monkeypatch.setattr(bench, 'fit_bpe', lambda records: fake_merges())
+    monkeypatch.setattr(bench, 'verify_freeze_commit', lambda freeze: None)
+    monkeypatch.setattr(bench, '_git', lambda *args: pins)
+    train, dev = documents['train'], documents['dev']
+    corpus, excluded = bench._heldout_prose(FREEZE, train, dev, audit=True)
+    training_records, scoring_records = map(bench._paragraphs, (train, corpus))
+    baseline = bench._baseline_prose(training_records, scoring_records)
+    bpe = bench._bpe_info(bench.Tokenizer(fake_merges()), train, scoring_records)
+    result = bench._build_payload('held_out', FREEZE, 3, bench.HELDOUT_SEEDS, bench.SETTINGS, 1.0, [], {}, baseline,
+                                  b'{}\n', train, corpus, scoring_records, excluded, 'a' * 64, 'b' * 64, bpe)
+    metadata = {key: value for key, value in result.items() if key not in ('rows', 'summary', 'journal_sha256')}
+    pin = {'freeze': FREEZE, 'pid': 1, 'seeds': list(bench.HELDOUT_SEEDS),
+           'controls_sha256': 'a' * 64, 'dev_sha256': 'b' * 64}
+    return json.loads(bench._json(metadata)), pin, json.loads(bench._json(baseline))
+
+
+def _check_evidence(metadata, pin, baseline):
+    bench._validate_run_metadata(metadata, baseline)
+    bench._verify_evidence_inputs(metadata, pin, baseline)
+
+
+def test_evidence_recomputation_accepts_the_registered_inputs(monkeypatch):
+    metadata, pin, baseline = _mock_evidence(monkeypatch)
+    _check_evidence(metadata, pin, baseline)
+    assert metadata['bpe']['vocab'] == 1025 and metadata['bpe']['merges'] == 768
+    assert metadata['bpe']['scoring_bytes'] == baseline['bytes']
+
+
+def _set(path, value):
+    def mutate(metadata):
+        target = metadata
+        for key in path[:-1]:
+            target = target[key]
+        target[path[-1]] = value
+    return mutate
+
+
+@pytest.mark.parametrize('mutate, message', [
+    (_set(('training_prose_sha256',), 'c' * 64), 'corpus digests differ'),
+    (_set(('scoring_prose_sha256',), 'c' * 64), 'corpus digests differ'),
+    (_set(('training_prose_sha256',), 'C' * 64), 'corpus or evidence digests'),
+    (_set(('scoring_prose_sha256',), 'c' * 63), 'corpus or evidence digests'),
+    (_set(('controls_sha256',), 'x' * 64), 'corpus or evidence digests'),
+    (_set(('overlapping_scoring_records_excluded',), 1), 'exclusion counts differ'),
+    (_set(('overlapping_scoring_records_excluded',), -1), 'record or exclusion counts'),
+    (_set(('overlapping_scoring_records_excluded',), True), 'record or exclusion counts'),
+    (_set(('scoring_prose_records',), 3), 'document manifests'),
+    (_set(('scoring_prose_records',), 0), 'record or exclusion counts'),
+    (_set(('scoring_documents', 'docs/held_out-0.md', 'sha256'), 'c' * 64), 'document manifests differ'),
+    (_set(('scoring_documents', 'docs/held_out-0.md', 'bytes'), 10 ** 400), 'document manifests'),
+    (_set(('training_documents', 'docs/train-1.md', 'bytes'), 1), 'document manifests differ'),
+    (_set(('training_documents',), {}), 'document manifests'),
+    (_set(('bpe', 'scoring_tokens'), 1), 'BPE metadata differs'),
+    (_set(('bpe', 'scoring_tokens'), True), 'BPE metadata'),
+    (_set(('bpe', 'scoring_bytes'), 1), 'BPE metadata'),
+    (_set(('bpe', 'merges_sha256'), 'd' * 64), 'BPE metadata differs'),
+    (_set(('bpe', 'vocab'), 1024), 'BPE metadata'),
+    (_set(('bpe', 'merges'), 767), 'BPE metadata'),
+    (_set(('bpe', 'fit_documents'), ['docs/train-1.md', 'docs/train-0.md']), 'BPE metadata'),
+    (_set(('bpe', 'fit_documents'), ['docs/train-0.md']), 'BPE metadata differs'),
+])
+def test_forged_run_metadata_is_rejected_against_independent_recomputation(monkeypatch, mutate, message):
+    metadata, pin, baseline = _mock_evidence(monkeypatch)
+    mutate(metadata)
+    with pytest.raises(bench.JournalError, match=message):
+        _check_evidence(metadata, pin, baseline)
+
+
+@pytest.mark.parametrize('bpe', ({}, None, [], 'bpe', {'vocab': 1025}, {'vocab': 1025, 'merges': 768, 'extra': 1}))
+def test_missing_or_partial_bpe_metadata_is_a_journal_error_not_a_key_error(monkeypatch, bpe):
+    metadata, pin, baseline = _mock_evidence(monkeypatch)
+    metadata['bpe'] = bpe
+    with pytest.raises(bench.JournalError, match='BPE metadata'):
+        _check_evidence(metadata, pin, baseline)
+
+
+@pytest.mark.parametrize('wall', (0, 0.0, -1.0, False, True, float('nan'), float('inf'), 1e9, 10 ** 400, None, '1.0'))
+def test_terminal_wall_seconds_must_be_positive_finite_and_bounded(monkeypatch, wall):
+    metadata, pin, baseline = _mock_evidence(monkeypatch)
+    metadata['wall_seconds'] = wall
+    with pytest.raises(bench.JournalError, match='wall seconds'):
+        _check_evidence(metadata, pin, baseline)
+
+
+@pytest.mark.parametrize('field, factor', [('unigram_nll_nats', 1.01), ('bigram_nll_nats', 0.99), ('ubits', 1.01)])
+def test_forged_baselines_differ_from_a_training_only_recomputation(monkeypatch, field, factor):
+    metadata, pin, baseline = _mock_evidence(monkeypatch)
+    forged = {**baseline, field: baseline[field] * factor}
+    forged['ubits'] = forged['unigram_nll_nats'] / math.log(2) if field != 'ubits' else forged['ubits']
+    with pytest.raises(bench.JournalError, match='baselines differ'):
+        bench._verify_evidence_inputs(metadata, pin, forged)
+
+
+def test_baseline_bytes_must_match_the_registered_documents(monkeypatch):
+    metadata, pin, baseline = _mock_evidence(monkeypatch)
+    with pytest.raises(bench.JournalError, match='baselines differ'):
+        bench._verify_evidence_inputs(metadata, pin, {**baseline, 'bytes': baseline['bytes'] + 1})
+
+
+def test_preregistration_must_pin_the_lock_evidence_digests(monkeypatch):
+    metadata, pin, baseline = _mock_evidence(monkeypatch)
+    monkeypatch.setattr(bench, '_git', lambda *args: f"Controls LF SHA-256 `{'a' * 64}`\nDev LF SHA-256 `{'c' * 64}`")
+    with pytest.raises(bench.JournalError, match='does not pin'):
+        bench._verify_evidence_inputs(metadata, pin, baseline)
+
+
+def test_evidence_reads_the_consumed_held_out_blobs_from_another_process(monkeypatch):
+    # A read-only audit runs in a different process from the one that owned the lock.
+    monkeypatch.setattr(bench, 'recover_freeze', lambda: {'freeze': FREEZE, 'pid': bench.os.getpid() + 1})
+    monkeypatch.setattr(bench, '_git', lambda *args: 'Heldout paragraph one that is long enough to count here. ' * 2)
+    with pytest.raises(ValidationError, match='requires the acquired'):
+        bench._read_prose('held_out', freeze=FREEZE)
+    with pytest.raises(ValidationError, match='requires the acquired'):
+        bench._read_prose('held_out', freeze='b' * 40, audit=True)
+    assert bench._read_prose('held_out', freeze=FREEZE, audit=True)
+
+
+@pytest.mark.parametrize('defect, message', [
+    (None, None), ('format', 'full SHA'), ('missing', 'git rev-list failed'), ('parent', 'real direct child'),
+    ('forged parent', 'real direct child'), ('extra', 'five registered additions'),
+])
+def test_verify_freeze_commit_rejects_a_nonexistent_or_forged_freeze(monkeypatch, defect, message):
+    answers = {'rev-list': f'{FREEZE} {bench.BASE}', 'diff': '\n'.join(f'A\t{path}' for path in bench.FREEZE_FILES)}
+    calls = []
+    if defect == 'parent':
+        answers['rev-list'] = FREEZE
+    if defect == 'forged parent':
+        answers['rev-list'] = f'{FREEZE} {"c" * 40}'
+    if defect == 'extra':
+        answers['diff'] += '\nM\tREADME.md'
+
+    def git(command, *args):
+        calls.append((command, *args))
+        if defect == 'missing' and command == 'rev-list':
+            raise ValidationError('git rev-list failed: bad object')
+        return answers[command]
+
+    monkeypatch.setattr(bench, '_git', git)
+    if message is None:
+        bench.verify_freeze_commit(FREEZE)
+        # It names the supplied commit, never HEAD, and never needs a clean checkout.
+        assert all('HEAD' not in call and call[0] != 'status' for call in calls)
+    else:
+        with pytest.raises(ValidationError, match=message):
+            bench.verify_freeze_commit('a' if defect == 'format' else FREEZE)
+
+
+@pytest.mark.parametrize('error', (OverflowError('big'), ValueError('bad'), KeyError('bpe'), TypeError('x'),
+                                   ZeroDivisionError('zero')))
+def test_arithmetic_and_structure_faults_never_escape_the_audit(monkeypatch, error):
+    def fail(evidence):
+        raise error
+    monkeypatch.setattr(bench, '_audit_journal', fail)
+    with pytest.raises(bench.JournalError, match='malformed'):
+        bench.audit_journal()
+    monkeypatch.setattr(bench, '_audit_journal', lambda evidence: (_ for _ in ()).throw(ValidationError('specific')))
+    with pytest.raises(ValidationError, match='specific') as caught:
+        bench.audit_journal(evidence=True)
+    assert not isinstance(caught.value, bench.JournalError)
