@@ -1114,6 +1114,18 @@ def audit_journal(*, evidence=False):
 
 
 def _audit_journal(evidence):
+    """With evidence, any row, lock or payload contract failure is a JournalError, whichever check fails first."""
+    try:
+        return _audit_journal_checks(evidence)
+    except JournalError:
+        raise
+    except ValidationError as exc:
+        if not evidence:
+            raise
+        raise JournalError(str(exc)) from exc
+
+
+def _audit_journal_checks(evidence):
     pin = recover_freeze()
     freeze = pin['freeze']
     raw = _read_journal_file()

@@ -12,6 +12,7 @@ import math
 import os
 import random
 import runpy
+import subprocess
 
 import mlx.core as mx
 import mlx.nn as nn
@@ -866,7 +867,8 @@ def test_contrasts_registered_for_both_questions():
     assert len(bench.FAMILIES['recall']) * len(bench.CONTRASTS) == 80 and len(bench.FAMILIES['prose']) * 10 == 10
 
 
-def test_mock_run_publishes_complete_lock_bound_journal(monkeypatch, tmp_path):
+def _mock_run(monkeypatch, tmp_path):
+    """Run the mocked dev and held-out passes. Return the state the audit assertions need."""
     root = tmp_path / 'held'
     paths = {'ROOT': root, 'LOCK': root / 'held_out_w49.lock',
              'OUTPUT': root / 'held_out.json', 'JOURNAL': root / 'held_out.rows.jsonl'}
@@ -967,6 +969,30 @@ def test_mock_run_publishes_complete_lock_bound_journal(monkeypatch, tmp_path):
     # Training and dev prose are read, and the tokenizer fit, before the lock exists. Held-out is read after it.
     assert reads == [('train', False), ('dev', False), ('held_out', True)]
     assert fits == [tuple(bench._paragraphs(documents['train']))]
+    return result, fit, kwargs, control_sha, dev_sha
+
+
+def test_lock_only_wrong_parent_freeze_on_a_full_journal_is_a_journal_error(monkeypatch, tmp_path):
+    _mock_run(monkeypatch, tmp_path)
+    rows = bench.read_journal(bench.JOURNAL.read_bytes())[:-1]
+    assert len(rows) == 60 and {row['freeze'] for row in rows} == {FREEZE}
+    wrong = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=bench.REPO, capture_output=True,
+                           encoding='utf-8', check=True).stdout.strip()
+    assert bench._sha(wrong) and wrong != FREEZE
+    pin = bench.recover_freeze()
+    bench.LOCK.write_bytes(bench._json({**pin, 'freeze': wrong}))
+    bench.LOCK.chmod(0o600)
+    monkeypatch.setattr(bench, 'verify_freeze_commit', REAL_VERIFY_FREEZE_COMMIT)
+    with pytest.raises(bench.JournalError):
+        bench.audit_journal(evidence=True)
+    # The same row-level mismatch stays a plain ValidationError without evidence.
+    with pytest.raises(ValidationError, match='status, mode or freeze') as caught:
+        bench.audit_journal()
+    assert not isinstance(caught.value, bench.JournalError)
+
+
+def test_mock_run_publishes_complete_lock_bound_journal(monkeypatch, tmp_path):
+    result, fit, kwargs, control_sha, dev_sha = _mock_run(monkeypatch, tmp_path)
     *journal, metadata = bench.read_journal(bench.JOURNAL.read_bytes())
     assert len(journal) == 60 and result['summary'] == bench.audit_journal()
     assert len(result['summary']['families']['recall']) == 80
