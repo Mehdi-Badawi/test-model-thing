@@ -1,10 +1,12 @@
 # Wave 54 · BPE ResHead and Hadamard Soft-KV under exchangeable all-colon recall
 
-ResHead S16 averaged 40.87% beyond-window recall and 3.4049 BPB across eight held-out seeds, with 6/8 seeds below 40% recall. It used 45.17% fewer trainable parameters than untied S16. Untied Soft S8 and S16 averaged 28.51% and 24.44% beyond-window recall.
+Under the zero-positional-cue control, 0/6 arms met the 60% joint criterion. For ResHead S16, 6/8 seeds collapsed to roughly 24%–27% beyond-window recall, near chance. Its 40.87% beyond-window mean was carried by 2/8 seeds, `9992067` at 100.00% (826/826) and `9992023` at 72.14%. ResHead S16 averaged 3.4049 BPB and used 45.17% fewer trainable parameters than untied S16.
+
+Every beyond-window paired recall contrast had Holm p = 1 except Soft S16 minus Pure GDN, which had a negative effect and Holm p = 0.458. ResHead's prose gains over Soft S16 and Hard S8 both fell short after Holm correction (raw p ≈ 0.008, Holm p = 0.069 for both). The registered ResHead mean recall preservation check passed, but that pass is vacuous in this regime because every arm collapsed to near chance on 6/8 to 8/8 seeds. The S16-versus-S8 contrasts vary both slot count and key width (8 × 10 to 16 × 16) and add 420 backbone parameters. Untied Soft S8 and S16 averaged 28.51% and 24.44% beyond-window recall.
 
 ## What the positional control establishes
 
-The generator removed fixed lags, stride grids and role-dependent delimiters. The colon-position-only and fitted full-context key-blind readers scored 24.45% and 27.76% beyond-window on the 3,231 beyond-window cases among 4,096 control episodes. A separately measured full-context predictor chose the modal eligible value using the known 24-byte cutoff. It achieved 30.89% beyond-window (998/3,231) and 24.39% overall. Its conditional Bayes estimate was 31.68%. A uniform hidden query gives 25% unconditional chance, and the exact pigeonhole floor for the best cutoff-aware reader is 31.32% given this geometry. The fitted reader meets its 30% ceiling, and the cutoff-aware reader meets its 35% ceiling.
+The generator removed fixed lags, stride grids and role-dependent delimiters. The colon-position-only and fitted full-context key-blind readers scored 24.45% and 27.76% beyond-window on the 3,231 beyond-window cases among 4,096 control episodes. A separately measured full-context predictor chose the modal eligible value using the known 24-byte cutoff. It achieved 30.89% beyond-window (998/3,231) and 24.39% overall. Its conditional Bayes estimate was 31.68%. A uniform hidden query gives 25% unconditional chance. The analytical pigeonhole floor of 31.32% (31.28% on sampled contexts) is a lower bound on the expected accuracy of the best cutoff-aware reader. The observed 30.89% lies within sampling noise (SE ≈ 0.8 percentage points). The fitted reader meets its 30% ceiling, and the cutoff-aware reader meets its 35% ceiling.
 
 ## Held-out recall and prose
 
@@ -99,9 +101,9 @@ The two held-out documents contributed 11 scoring paragraphs after 1 exclusion. 
 
 ## Registered comparisons
 
-**Capacity and key width. Fail.** Untied S16 versus Soft S8 changed beyond-window recall by -4.07 points (Holm p = 1). Versus Hard S8 the change was +0.21 points (Holm p = 1). S16 increases both slot count and key dimension from 8 × 10 to 16 × 16 and adds 420 backbone parameters.
+**Capacity and key width. Fail.** Untied S16 versus Soft S8 changed beyond-window recall by -4.07 points (Holm p = 1). Versus Hard S8 the change was +0.21 points (Holm p = 1). These S16-versus-S8 contrasts vary slot count and key width together (8 × 10 to 16 × 16), adding 420 backbone parameters, so they cannot isolate either factor.
 
-**ResHead mean recall preservation. Pass.** The mean differences versus untied S16 and full tying were +16.43 and +7.29 points, with Holm p = 1 and 1. **Prose non-inferiority. Pass.** The ResHead-minus-full-tied difference was -0.0470 BPB. The paired 90% upper endpoint was +0.0011 BPB against the +0.05 margin.
+**ResHead mean recall preservation. Pass under the registered rule.** The mean differences versus untied S16 and full tying were +16.43 and +7.29 points, with Holm p = 1 and 1. This pass is vacuous as evidence of recall preservation because every arm collapsed to near chance on 6/8 to 8/8 seeds. **Prose non-inferiority. Pass.** The ResHead-minus-full-tied difference was -0.0470 BPB. The paired 90% upper endpoint was +0.0011 BPB against the +0.05 margin.
 
 The paired tests use eight seeds and seven degrees of freedom. The table gives raw and Holm p-values for each contrast, with 72 recall comparisons in one family and nine prose comparisons in a second family. Effects and cross-wave comparisons are subject to the variation visible in the per-seed table.
 
@@ -296,6 +298,8 @@ The original freeze ended at the corpus preflight with zero evaluated seed cells
 
 ## Verification
 
+The independent `VPS-AUDIT-CLAUDE-W54` Linux CPU full-suite result was `2,557 passed in 783.36s (0:13:03)`. Targeted checks passed under both umasks (210 passed in 50.07s under `0077` and 210 passed in 51.86s under `0022`). The Host R WSL1 `test_optimizer_traces_once` failure did not reproduce on VPS Linux CPU.
+
 Host R WSL1 targeted pytest, using the root CPU venv and the accessible equivalent venv for the unprivileged account. Both accounts exercised fixture-level umasks 0177 and 0277.
 
 **root, umask 0077**
@@ -332,4 +336,4 @@ The optimizer-trace assertion also reproduced on the unchanged Showcase base und
 | test/runtime/test_w54_bpe_reshead_zero_pos_cue_allcolon.py | c7b471d0d3a998ffbfcd148c54ad358eeb5476d5d9eb16f04ef89883d8c47bea |
 | docs/w54-d41-i48-d52-bpe-reshead-zero-pos-cue-allcolon-prereg.md | 0ccf01c9adc51ef67ea0a6c49809c76edf5918cd374e264c1d6685acbc397ecd |
 
-The [preregistration](w54-d41-i48-d52-bpe-reshead-zero-pos-cue-allcolon-prereg.md) records the generator, training schedule, decision rules and development evidence. Raw held-out artifacts remain in the private WSL directory.
+The [preregistration](w54-d41-i48-d52-bpe-reshead-zero-pos-cue-allcolon-prereg.md) records the generator, training schedule, decision rules and development evidence. The frozen preregistration at `9bddd71a` contains the cosmetic character typo `Gauss?Legendre` and is byte-identical to the freeze. Raw held-out artifacts remain in the private WSL directory.
