@@ -184,15 +184,13 @@ def decisions(summary, baselines=None):
 
 
 def _audit_exact_payload():
-    audit_journal(evidence=True)
-    raw = JOURNAL.read_bytes()
-    *rows, trailer = map(json.loads, raw.splitlines())
-    ordered = sorted(rows, key=lambda row: (row['seed'], ARMS.index(row['arm'])))
+    # One authenticated in-memory snapshot: the journal and payload are never reopened after this call.
+    ordered, published = audit_journal(evidence=True)
     summary = independent_summary(ordered)
-    rebuilt = dict(trailer['run_metadata'], rows=ordered, summary=summary,
-                   journal_sha256=hashlib.sha256(raw).hexdigest())
+    rebuilt = {**published, 'rows': ordered, 'summary': summary}
     encoded = (json.dumps(rebuilt, sort_keys=True, allow_nan=False) + '\n').encode()
-    require(encoded == OUTPUT.read_bytes(), 'independent reconstruction differs from held-out payload')
+    expected = (json.dumps(published, sort_keys=True, allow_nan=False) + '\n').encode()
+    require(encoded == expected, 'independent reconstruction differs from held-out payload')
     max_error = 0.0
     for entries in summary['families'].values():
         tails = [(_quadrature_t_tail(item['t_stat'], DF), index, item) for index, item in enumerate(entries)]

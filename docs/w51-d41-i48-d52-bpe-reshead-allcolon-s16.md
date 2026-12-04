@@ -99,9 +99,9 @@ Eight seeds are a small sample and the distributions are bimodal (many cells at 
 | Contrast | Mean diff (pp) | Wins/losses | Raw p | Holm p |
 | --- | ---: | ---: | ---: | ---: |
 | `s16_untied` − `hard_s8` | +45.44 | 8/0 | 0.00224 | 0.0935 |
-| `s16_untied` − `soft_s8` | −13.97 | 1/6 | 0.04992 | 1.0 |
+| `s16_untied` − `soft_s8` | −13.96 | 1/6 | 0.04992 | 1.0 |
 | `soft_s8` − `hard_s8` | +59.41 | 8/0 | 0.00001 | **0.00046** |
-| `s16_untied` − `pure` | +48.41 | 8/0 | 0.00231 | 0.0935 |
+| `s16_untied` − `pure` | +48.40 | 8/0 | 0.00231 | 0.0935 |
 | `soft_s8` − `pure` | +62.37 | 8/0 | 0.00001 | **0.00078** |
 | `s16_tied_reshead` − `s16_untied` | +15.53 | 5/2 | 0.24419 | 1.0 |
 | `s16_tied_reshead` − `s16_tied_full` | +7.42 | 4/2 | 0.49625 | 1.0 |
@@ -112,7 +112,7 @@ Contrast differences are computed from the full-precision paired differences in 
 
 ### Stale-4 contrasts
 
-`soft_s8` − `hard_s8` −21.68 pp (Holm p = 0.0107), `soft_s8` − `pure` −20.12 pp (0.0025), `s16_tied_reshead` − `hard_s8` −20.22 pp (0.0098). The remaining six contrasts, including `s16_untied` against `hard_s8` (−15.53 pp, Holm p = 0.283) and against `soft_s8` (+6.15 pp, Holm p = 0.750), are not significant after correction.
+`soft_s8` − `hard_s8` −21.68 pp (Holm p = 0.0107), `soft_s8` − `pure` −20.12 pp (0.0025), `s16_tied_reshead` − `hard_s8` −20.21 pp (0.0098). The remaining six contrasts, including `s16_untied` against `hard_s8` (−15.53 pp, Holm p = 0.283) and against `soft_s8` (+6.15 pp, Holm p = 0.750), are not significant after correction.
 
 In total, 24 recall tests and one prose test are Holm-significant at α = 0.05. All 24 recall tests come from three contrasts (`soft_s8` against `hard_s8`, `soft_s8` against `pure`, and `s16_tied_reshead` against `hard_s8`), each across all eight recall metrics. The full 72 + 9 test table is in the payload.
 
@@ -140,3 +140,4 @@ Every arm clears the 0.50 BPB unigram margin and the strict bigram gain. Prose c
 - **Environment.** The Windows worktree's Git metadata is unreadable from WSL1, so the held-out run used a WSL-native clone at the freeze commit (clean tree, `git status` empty). The venv's editable install points at another worktree, so every run set `PYTHONPATH=src`. The full Linux CPU suite was not run here and is deferred to the VPS audit. Wave 50 was not read.
 - **Tests.** Targeted `test/runtime/test_w51_bpe_reshead_allcolon_s16.py`: 311 passed under `umask 0077` and `umask 0022` before the freeze, and again at the report commit.
 - **Tests after remediation.** The targeted file now has 374 tests (five added for the missing-root `JournalError` and the published-digest pinning; the phase-probe test now runs 4,000 episodes). All pass on Host R WSL1 under `umask 0077` and `umask 0022`. Under an unprivileged uid (`nobody`) 373 pass and one skips (it needs the root-only locked payload). Read-only `--mode audit` against the locked artifacts still reconstructs the payload byte for byte (maximum Student-t and Holm error 1.08e-13), and the locked files' SHA-256 digests are unchanged.
+- **Tests after the second re-audit.** `--mode audit` now takes one authenticated in-memory snapshot from `audit_journal(evidence=True)` and never reopens the journal or payload, so a file swapped after authentication cannot change the reconstruction or the printed digest. The synthetic-journal test now mutates a journal row and publishes a self-consistent 48-row payload, and a new regression test swaps both files after the snapshot. The targeted file has 375 tests; all 375 pass on Host R WSL1 under `umask 0077` and `umask 0022`. Read-only `--mode audit` on the locked artifacts again reconstructs the payload byte for byte (`ab5fe47f…1341c7`, maximum Student-t and Holm error 1.08e-13), and the locked files' SHA-256 digests are unchanged. Three contrast means in the table above (−13.96, +48.40 and the Stale-4 −20.21 pp) were corrected to the full-precision values in `held_out.json`; no other number changed.

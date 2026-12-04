@@ -1716,15 +1716,26 @@ def test_published_digest_check_needs_both_bytes_and_the_report(monkeypatch):
         bench._verify_published_digests(raw, payload)
 
 
-def test_default_evidence_audit_rejects_a_self_consistent_synthetic_journal(monkeypatch, tmp_path):
-    rows, metadata = _mock_journal(tmp_path, monkeypatch)
-    _write_journal(rows, metadata)
+def _stub_evidence_checks(monkeypatch, metadata):
+    """Skip Git and corpus checks and make the synthetic metadata's BPE digest match a stubbed training refit."""
     monkeypatch.setattr(bench, 'verify_freeze_commit', lambda *args: None)
     monkeypatch.setattr(bench, '_verify_pinned_corpus', lambda *args: None)
+    monkeypatch.setattr(bench, '_read_prose', lambda split, **kwargs: {'doc.md': ('Alpha.',)})
+    monkeypatch.setattr(bench, 'fit_bpe', lambda records: fake_merges())
+    metadata['bpe']['merges_sha256'] = bench.Tokenizer(fake_merges()).sha256()
+
+
+def test_default_evidence_audit_rejects_a_self_consistent_synthetic_journal(monkeypatch, tmp_path):
+    rows, metadata = _mock_journal(tmp_path, monkeypatch)
+    _stub_evidence_checks(monkeypatch, metadata)
+    # Mutate a journal row, then publish a fully self-consistent 48-row payload: matching journal digest and a
+    # recomputed summary. Only the pinned digests can tell it from the real run.
+    rows[0]['prose']['nll_nats'] += 100.0
+    _write_journal(rows, metadata)
     raw = bench.JOURNAL.read_bytes()
     ordered = sorted(rows, key=lambda row: (row['seed'], ARMS.index(row['arm'])))
+    assert len(ordered) == 48
     summary = bench.audit_journal()
-    summary['arms'][ARMS[0]]['prose_bpb'] += 1.0
     payload = bench._json(dict({**metadata}, rows=ordered, summary=summary, journal_sha256=hashlib.sha256(raw).hexdigest()))
     bench.OUTPUT.write_bytes(payload)
     bench.OUTPUT.chmod(0o600)
@@ -1735,3 +1746,50 @@ def test_default_evidence_audit_rejects_a_self_consistent_synthetic_journal(monk
         bench.audit_journal(evidence=True)
     with pytest.raises(bench.JournalError, match='payload SHA-256'):
         bench.audit_journal(evidence=True, verify_published=True)
+    # Without the published-digest check the same forgery is accepted and returned as one snapshot.
+    accepted_rows, accepted = bench.audit_journal(evidence=True, verify_published=False)
+    assert accepted_rows == ordered and len(accepted_rows) == 48
+    assert bench._json(accepted) == payload
+    assert accepted['journal_sha256'] == hashlib.sha256(raw).hexdigest()
+    assert accepted['rows'][0]['prose']['nll_nats'] == ordered[0]['prose']['nll_nats']
+
+
+def test_exact_payload_audit_never_reopens_the_journal_or_payload(monkeypatch, tmp_path, capsys):
+    rows, metadata = _mock_journal(tmp_path, monkeypatch)
+    _stub_evidence_checks(monkeypatch, metadata)
+    _write_journal(rows, metadata)
+    raw = bench.JOURNAL.read_bytes()
+    ordered = sorted(rows, key=lambda row: (row['seed'], ARMS.index(row['arm'])))
+    payload = bench._json(dict({**metadata}, rows=ordered, summary=bench.audit_journal(),
+                               journal_sha256=hashlib.sha256(raw).hexdigest()))
+    bench.OUTPUT.write_bytes(payload)
+    bench.OUTPUT.chmod(0o600)
+    snapshot = bench.audit_journal(evidence=True, verify_published=False)
+    launcher = runpy.run_path(str(bench.REPO / 'scripts/run_w51_bpe_reshead_allcolon_s16.py'))
+    audit = launcher['_audit_exact_payload']
+    calls = []
+
+    def swapping_audit(*, evidence=False):
+        calls.append(evidence)
+        # Replace the journal and payload on disk right after the authenticated snapshot is taken.
+        bench.JOURNAL.unlink(missing_ok=True)
+        bench.OUTPUT.write_bytes(b'{"swapped": true}\n')
+        return snapshot
+
+    class Forbidden:
+        def read_bytes(self):
+            raise AssertionError('the audit reopened a file from disk after audit_journal returned')
+
+        read_text = open = read_bytes
+
+    monkeypatch.setitem(audit.__globals__, 'audit_journal', swapping_audit)
+    monkeypatch.setitem(audit.__globals__, 'JOURNAL', Forbidden())
+    monkeypatch.setitem(audit.__globals__, 'OUTPUT', Forbidden())
+    audit()
+    assert calls == [True] and not bench.JOURNAL.exists()
+    printed = capsys.readouterr().out
+    assert f'Byte-for-byte reconstruction SHA-256 {hashlib.sha256(payload).hexdigest()}' in printed
+    assert hashlib.sha256(b'{"swapped": true}\n').hexdigest() not in printed
+    calls.clear()
+    launcher['main'](['--mode', 'audit'])
+    assert calls == [True]
