@@ -43,13 +43,24 @@ _While I personally don't use LLM agents (due to $$$ requirements), LLM contribu
 
 ## Community Research & Continual Learning Showcase (`mehdi/research-showcase`)
 
-This branch is a single, runnable integration of a body of experiments I have been running on top of Jack's TMT codebase, written up so that anyone in the community can check, reproduce, cherry-pick or argue with it. It combines 63 audited topics across #1–#158, with W52, W50, W49, W53, W54 and W56 added as #153–#158. [Branch directory](docs/RESEARCH_OVERVIEW.md#standalone-branch-directory)
+This branch is a single, runnable integration of a body of experiments I have been running on top of Jack's TMT codebase, written up so that anyone in the community can check, reproduce, cherry-pick or argue with it. It combines 67 audited topics across #1–#162, with W51, W55, W58 and W57 added as #159–#162. [Branch directory](docs/RESEARCH_OVERVIEW.md#standalone-branch-directory)
 
-The 57-topic baseline at `a727d0f7bd3fee62075cf13c8da885d647fe8e66` recorded **3,252 passed** in its VPS Linux CPU certification. The six newly integrated wave files recorded **1,508 passed** on Host R WSL1 under each of `umask 0077` and `umask 0022`. The projected full-suite total of **4,760** is pending the VPS Showcase re-audit. [Test suite details](docs/RESEARCH_OVERVIEW.md#full-test-suite)
+The 63-topic baseline at `e58ef9e9729b2bb5854ba57b4555a02e0a243709` recorded **4,760 passed** in its VPS Linux CPU certification. The four newly integrated wave files recorded **1 failed, 1,043 passed, 0 skipped** on Host R WSL1 under each of `umask 0077` and `umask 0022`. The failure is W51's freeze-ancestor check: `df4d45b1cd9f2f9af64191e60e3fed079302fa99` is in this object database and is not an ancestor of showcase `HEAD`. [Test suite details](docs/RESEARCH_OVERVIEW.md#full-test-suite)
 
 What is in it: batched `(B, T)` training, a parallel sweep runtime, new recurrent blocks (`tmt1`, `gdn`, `cms`, `swa`, `complex_rot`, a 2x2 structured-RTRL block), a causal sliding-window-attention hybrid, memory-capped continual-learning benchmarks, DiffusionBlocks/DiLoCo comparisons, and a BPE-prose unlearning suite with a preservation-aware sleep variant, opt-in input/output weight tying (off by default), and unequal-block-size experiments for decoupled H-Net training.
 
 How the experiments are run, in short: parameter-matched stacks, development seeds kept separate from a single frozen held-out run, paired Student-t tests with Holm-Bonferroni correction, matched `FormatControl` baselines, and an exact `0.0` future-token causality check. Negative and null results are reported next to the positive ones. The full standards, per-topic numbers and caveats are in **[`docs/RESEARCH_OVERVIEW.md`](docs/RESEARCH_OVERVIEW.md)**.
+
+### Results from #159–#162
+
+| Topic | Held-out result |
+| --- | --- |
+| #159 · W51 BPE ResHead on the all-colon S16 task | Tied ResHead S16 reached `89.55%` beyond-window recall with `0/8` collapses and `17,268` parameters, `45.17%` fewer than untied S16. Q2 passed its registered checks with no Holm-significant recall gain. Q1 failed: untied S16 reached `74.02%` and missed hard KV after correction (`p_holm = 0.0935`). A colon-phase probe recovers `4,000/4,000` answers. [Report](docs/w51-d41-i48-d52-bpe-reshead-allcolon-s16.md) |
+| #160 · W55 exchangeable grokking curriculum | No label-free arm passed Q1 or Q2. The curriculum reached `45.51%` beyond-window recall and normkey + curriculum `48.27%`, with no Holm-significant result in the 96-test recall family. The run used `1,100` updates, short of the `1,500–1,800` target. Supervised in-place reached `62.75%`. [Report](docs/w55-d41-i48-d52-zero-pos-cue-grokking-curriculum.md) |
+| #161 · W58 causal shifted-key delta fast weights | At `900` updates per cell, the shifted-key tied-query delta arm with curriculum reached `25.37%` beyond-window recall with `8/8` seeds below `40%` and failed the joint criterion. The supervised oracle reached `100.00%` (`+74.6311 pp`). [Report](docs/w58-d41-d49-i48-d52-causal-shifted-delta-fwm.md) |
+| #162 · W57 BPE surprisal and content-write symmetry | At the dev-selected `325`-update cap, surprisal, content overwrite and the combination stayed at `24.69%`, `24.88%` and `25.12%` with `8/8` collapses. This under-budgeted negative does not decide those writes at Wave 56's `900`-update horizon. The supervised reference recovered `7,429/7,429` beyond-window queries. [Report](docs/w57-d41-i48-d52-bpe-surprisal-content-write-symmetry.md) |
+
+[Results and audit details for #159–#162](docs/RESEARCH_OVERVIEW.md#results-from-159162)
 
 ### Results from #153–#158
 

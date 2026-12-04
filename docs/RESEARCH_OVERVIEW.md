@@ -2,9 +2,35 @@
 
 This is the contributor guide to the `mehdi/research-showcase` branch. It is written for Jack (`jrz97619761`) and everyone in the TMT community who wants to check these results, reproduce them, reuse a piece of the code, or tell me where I got something wrong.
 
-The branch is one runnable tree that combines 63 audited topics across #1–#158. The latest additions are W52, W50, W49, W53, W54 and W56 as #153–#158. Each topic is available on a `feat/*` branch on the fork. [Standalone branch directory](#standalone-branch-directory)
+The branch is one runnable tree that combines 67 audited topics across #1–#162. The latest additions are W51, W55, W58 and W57 as #159–#162. Each topic is available on a `feat/*` branch on the fork. [Standalone branch directory](#standalone-branch-directory)
 
 **Scale and scope.** Most experiments use small models, byte-level or small BPE vocabularies, synthetic recall tasks and small prose samples, and run on CPU. The depth experiments extend to eight layers. The results describe behavior on these tasks and at these scales.
+
+## Results from #159–#162
+
+### #159 · W51 BPE ResHead on the all-colon S16 task
+
+Audited commit `090de64b46d61e6d8b0541271420d1c32067a692` · `375` tests in `test/runtime/test_w51_bpe_reshead_allcolon_s16.py`. [Standalone branch](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w51-d41-i48-d52-bpe-reshead-allcolon-s16)
+
+On the all-colon revision-recall task, tied ResHead S16 (`gdn_soft_kv_s16_tied_reshead`) reached `89.55%` beyond-window recall with `0/8` collapses and `17,268` parameters, `45.17%` fewer than the `31,492` of untied S16. Q2 passed the registered criteria, including prose non-inferiority to plain tying, with no Holm-significant recall gain over untied S16 (`+15.53 pp`, `p_holm = 1`) or plain tying (`+7.42 pp`, `p_holm = 1`). Its prose BPB was `3.3964`. Q1 failed: untied S16 reached `74.02%`, above the `60%` bar, and did not beat hard KV S8 after correction (`+45.44 pp`, raw p = 0.0022, `p_holm = 0.0935`). The task still uses Wave 48's lag-dependent colon phase. A probe that reads only that phase recovers `4,000/4,000` answers, so the absolute recall does not isolate content-addressed retrieval. [Report](w51-d41-i48-d52-bpe-reshead-allcolon-s16.md) · [Preregistration](w51-d41-i48-d52-bpe-reshead-allcolon-s16-prereg.md)
+
+### #160 · W55 exchangeable grokking curriculum
+
+Audited commit `f2a70356007ad21c63f961159ee195128b53c149` · `360` targeted tests. [Standalone branch](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w55-d41-i48-d52-zero-pos-cue-grokking-curriculum)
+
+No label-free arm passed Q1 or Q2 on the exchangeable all-colon benchmark. The lag curriculum reached `45.51%` beyond-window recall and the curriculum plus a normalized key-query read reached `48.27%`, against `33.38%` for the horizon arm and `25.38%` for pure GDN. None of the 96 recall tests was Holm-significant. Every label-free soft arm still collapsed below `40%` on 5 to 7 of 8 seeds. The normalized read alone reached `34.32%` with `7/8` collapses. The held-out run used `1,100` updates because the `1,500–1,800` target did not fit the wall-time gate. The supervised in-place reference reached `62.75%` with `1/8` collapses, below its `71.94%` in Wave 53. [Report](w55-d41-i48-d52-zero-pos-cue-grokking-curriculum.md) · [Preregistration](w55-d41-i48-d52-zero-pos-cue-grokking-curriculum-prereg.md)
+
+### #161 · W58 causal shifted-key delta fast weights
+
+Audited commit `2aa72f806f871585956be27ea6eff7e02c20e72b` · `39` targeted tests. [Standalone branch](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w58-d41-d49-i48-d52-causal-shifted-delta-fwm)
+
+At a full `900` updates per cell, the shifted-key, tied-query delta fast-weight arm with curriculum and regularization failed the preregistered joint criterion. `reshead_delta_fwm_shifted_curr` reached `25.37%` beyond-window recall with `8/8` seeds below `40%`. The paired recall gain was `-0.4345 pp` versus pure GDN (`p_holm = 1`) and `+0.4171 pp` versus ResHead soft KV (`p_holm = 1`). The supervised in-place oracle reached `100.00%` and led the primary arm by `+74.6311 pp`. The eight-seed run completed 48 cells in `1,216.63 s`. [Report](w58-d41-d49-i48-d52-causal-shifted-delta-fwm.md) · [Preregistration](w58-d41-d49-i48-d52-causal-shifted-delta-fwm-prereg.md)
+
+### #162 · W57 BPE surprisal and content-write symmetry
+
+Audited commit `673b4c94d237395912a3d5fe76d390109107b2ff` · `270` targeted tests. [Standalone branch](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w57-d41-i48-d52-bpe-surprisal-content-write-symmetry)
+
+At the dev-selected `325`-update cap, none of the label-free arms learned beyond-window recall above chance. Surprisal, content-addressed overwrite and the combination reached `24.69%`, `24.88%` and `25.12%`, each with `8/8` collapses, and none met the joint criterion. `pure_gdn_untied` and `reshead_s16_baseline` were at `24.73%` and `24.87%`, also with `8/8` collapses. This under-budgeted negative cannot determine whether surprisal write-gating or content-addressed soft overwrite helps or fails at Wave 56's `900`-update horizon, and it does not falsify Wave 56's `900`-update results. The supervised reference recovered `7,429/7,429` beyond-window queries and led the combined arm by `+74.88 pp`. [Report](w57-d41-i48-d52-bpe-surprisal-content-write-symmetry.md) · [Preregistration](w57-d41-i48-d52-bpe-surprisal-content-write-symmetry-prereg.md)
 
 ## Results from #153–#158
 
@@ -193,6 +219,11 @@ The Wave 27 deterministic-integer Byzantine study at `df71df51` is standalone.
 
 ## Contents
 
+- [Results from #159–#162](#results-from-159162)
+  - [W51 · #159](#159--w51-bpe-reshead-on-the-all-colon-s16-task)
+  - [W55 · #160](#160--w55-exchangeable-grokking-curriculum)
+  - [W58 · #161](#161--w58-causal-shifted-key-delta-fast-weights)
+  - [W57 · #162](#162--w57-bpe-surprisal-and-content-write-symmetry)
 - [Results from #153–#158](#results-from-153158)
   - [W52 · #153](#153--w52-bpe-reinvestment-in-width-and-depth)
   - [W50 · #154](#154--w50-all-colon-convergence-and-soft-kv-capacity)
@@ -386,7 +417,23 @@ The 52-topic refresh added **271 targeted tests** (78 W43, 93 W45 and 100 W35). 
 
 The 57-topic baseline added **276 targeted tests** (132 W47 and 144 W47B). The VPS Linux CPU certification of `a727d0f7bd3fee62075cf13c8da885d647fe8e66` recorded **3,252 passed**, closing the previous cosmetic test-count update note.
 
-For the 63-topic refresh, the six newly integrated test files recorded **1,508 passed, 0 failed, 0 skipped** on Host R Ubuntu WSL1 with the MLX CPU venv (Python 3.14.4) under each of `umask 0077` and `umask 0022`. The total is W52 (116) + W50 (188) + W49 (398) + W53 (358) + W54 (210) + W56 (238). The projected full-suite total of **4,760** is pending the VPS Showcase re-audit.
+For the 63-topic refresh, the six newly integrated test files recorded **1,508 passed, 0 failed, 0 skipped** on Host R Ubuntu WSL1 with the MLX CPU venv (Python 3.14.4) under each of `umask 0077` and `umask 0022`. The total is W52 (116) + W50 (188) + W49 (398) + W53 (358) + W54 (210) + W56 (238). The VPS Linux CPU certification of `e58ef9e9729b2bb5854ba57b4555a02e0a243709` recorded **4,760 passed**.
+
+For the 67-topic refresh, the four newly integrated test files recorded **1 failed, 1,043 passed, 0 skipped** on Host R Ubuntu WSL1 with the same MLX CPU venv (Python 3.14.4) under each of `umask 0077` and `umask 0022`. The verbatim summaries are `1 failed, 1043 passed in 232.28s (0:03:52)` under `umask 0077` and `1 failed, 1043 passed in 220.38s (0:03:40)` under `umask 0022`. The files are W51 (375), W55 (360), W58 (39) and W57 (270). The failure is `test_real_freeze_commit_verifies_in_git_when_present`: `git cat-file` finds freeze `df4d45b1cd9f2f9af64191e60e3fed079302fa99` in this shared object database, and `git merge-base --is-ancestor` against showcase `HEAD` fails because that freeze is outside the showcase history. `pytest --collect-only -q -p no:cacheprovider` collected **5,804** tests in `8.49s` with no collection or import errors.
+
+```bash
+for mask in 0077 0022; do
+  (
+    umask "$mask"
+    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/src" \
+      /root/tmt-venv-cpu/bin/python -m pytest -q -p no:cacheprovider \
+      test/runtime/test_w51_bpe_reshead_allcolon_s16.py \
+      test/runtime/test_w55_zero_pos_cue_grokking_curriculum.py \
+      test/runtime/test_w58_causal_shifted_delta_fwm.py \
+      test/runtime/test_w57_bpe_surprisal_content_write_symmetry.py
+  )
+done
+```
 
 ```bash
 for mask in 0077 0022; do
@@ -560,6 +607,10 @@ Every link below was checked against the fork's branch list. The W26B consolidat
 | #156 · W53 Exchangeable all-colon recall without positional cues | [`feat/w53-d41-i48-d52-zero-pos-cue-jittered-allcolon`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w53-d41-i48-d52-zero-pos-cue-jittered-allcolon) · `23a19cdb` | yes |
 | #157 · W54 BPE ResHead under zero positional cues | [`feat/w54-d41-i48-d52-bpe-reshead-zero-pos-cue-allcolon`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w54-d41-i48-d52-bpe-reshead-zero-pos-cue-allcolon) · `aca2b855` | yes |
 | #158 · W56 BPE ResHead symmetry interventions | [`feat/w56-d41-i48-d52-bpe-reshead-zero-pos-cue-symmetry`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w56-d41-i48-d52-bpe-reshead-zero-pos-cue-symmetry) · `04ba40bc` | yes |
+| #159 · W51 BPE ResHead on the all-colon S16 task | [`feat/w51-d41-i48-d52-bpe-reshead-allcolon-s16`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w51-d41-i48-d52-bpe-reshead-allcolon-s16) · `090de64b` | yes |
+| #160 · W55 exchangeable grokking curriculum | [`feat/w55-d41-i48-d52-zero-pos-cue-grokking-curriculum`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w55-d41-i48-d52-zero-pos-cue-grokking-curriculum) · `f2a70356` | yes |
+| #161 · W58 causal shifted-key delta fast weights | [`feat/w58-d41-d49-i48-d52-causal-shifted-delta-fwm`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w58-d41-d49-i48-d52-causal-shifted-delta-fwm) · `2aa72f80` | yes |
+| #162 · W57 BPE surprisal and content-write symmetry | [`feat/w57-d41-i48-d52-bpe-surprisal-content-write-symmetry`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w57-d41-i48-d52-bpe-surprisal-content-write-symmetry) · `673b4c94` | yes |
 | D#41 vectorized MoE for traces | [`feat/mlx-moe-traces-coherence-v2`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/mlx-moe-traces-coherence-v2) | no (standalone) |
 | Sleep consolidation v2 | [`feat/sleep-consolidation-v2`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/sleep-consolidation-v2) | no (standalone) |
 | Titans episodic meta-learning | [`feat/titans-episodic-meta`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/titans-episodic-meta) | no (standalone) |
