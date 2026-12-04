@@ -2,9 +2,49 @@
 
 This is the contributor guide to the `mehdi/research-showcase` branch. It is written for Jack (`jrz97619761`) and everyone in the TMT community who wants to check these results, reproduce them, reuse a piece of the code, or tell me where I got something wrong.
 
-The branch is one runnable tree that combines 57 audited topics across #1–#152, including W43, W45 and W35 as #145–#147, W46, W37b and W48 as #148–#150, and W47 (`f1efae4e`) and W47B (`f7f03ffa`) as #151–#152. Each topic is available on a `feat/*` branch on the fork. [Standalone branch directory](#standalone-branch-directory)
+The branch is one runnable tree that combines 63 audited topics across #1–#158. The latest additions are W52, W50, W49, W53, W54 and W56 as #153–#158. Each topic is available on a `feat/*` branch on the fork. [Standalone branch directory](#standalone-branch-directory)
 
 **Scale and scope.** Most experiments use small models, byte-level or small BPE vocabularies, synthetic recall tasks and small prose samples, and run on CPU. The depth experiments extend to eight layers. The results describe behavior on these tasks and at these scales.
+
+## Results from #153–#158
+
+The six standalone waves cleared their cross-family VPS audits with zero blockers. Audit counts are ordered Critical / High / Medium / Low.
+
+### #153 · W52 BPE reinvestment in width and depth
+
+Audited commit `52fb93b028858bed0892d4071d9520fa1681179d` · APPROVED `9.4/10`, `0/0/0/3` · `116` targeted tests. [Standalone branch](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w52-d41-d49-d52-bpe-wide-ffn-vs-deep-reinvest)
+
+Across eight seeds, Wide FFN lowered prose BPB by `0.2610` versus Wide GDN (`p_holm = 9.32e-5`), with `4/8` versus `8/8` recall collapses. The `+26.07 pp` recall contrast had `p_holm = 1`. Deep had the lowest prose BPB (`3.3586`), and both wide arms missed the registered joint criterion. Targets and decoys used different delimiters, and the comparisons cover complete architectures at a 500-update budget. [Report](w52-d41-d49-d52-bpe-wide-ffn-vs-deep-reinvest.md) · [Preregistration](w52-d41-d49-d52-bpe-wide-ffn-vs-deep-reinvest-prereg.md)
+
+### #154 · W50 All-colon convergence and soft-KV capacity
+
+Audited commit `f1c5a0e0aa4d9e48af635df16a93680313e90bd2` · APPROVED `9.5/10`, `0/0/0/3` · `188` targeted tests. [Standalone branch](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w50-d41-i48-d52-allcolon-convergence-slots)
+
+On the fixed-grid all-colon task, label-free Ortho S16 reached `79.85%` beyond-window recall versus `27.21%` for Hard S8 (`+52.64 pp`, `p_holm = 0.0194`) with `0/8` collapses. Both orthogonal arms passed the joint recall/prose criterion. The same `:` delimiter marked all bindings, and all 12 bindings still landed on a single lag-dependent residue modulo three. W53 removed that positional cue. [Report](w50-d41-i48-d52-allcolon-convergence-slots.md) · [Preregistration](w50-d41-i48-d52-allcolon-convergence-slots-prereg.md)
+
+### #155 · W49 BPE residual-adapter tying and reinvestment
+
+Audited commit `5febb251b47b14d0c113e2f5e1486cc60b436781` · APPROVED `10/10`, `0/0/0/0` · `398` targeted tests. [Standalone branch](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w49-d41-i48-d52-bpe-tying-reshead-reinvest)
+
+ResHead reached `85.76%` beyond-window recall with `0/10` collapses, `16,848` parameters versus the untied soft bank’s `31,072` (roughly `45%` fewer), and `3.4373` prose BPB. It beat the decoupled head by `0.2068` BPB (`p_holm = 0.00132`). The recall difference versus that head was unresolved (`−1.90 pp`, `p_holm = 1`), and the registered Pareto test failed. Stabilized reinvestment improved prose versus untied and still collapsed on `2/10` seeds. Distinct `:` and `;` delimiters could cue relevance. [Report](w49-d41-i48-d52-bpe-tying-reshead-reinvest.md) · [Preregistration](w49-d41-i48-d52-bpe-tying-reshead-reinvest-prereg.md)
+
+### #156 · W53 Exchangeable all-colon recall without positional cues
+
+Audited commit `23a19cdb2a905b02643824f853b4eb530a7f9733` · PASS WITH FINDINGS `9/10`, `0/0/0/1` · `358` targeted tests. [Standalone branch](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w53-d41-i48-d52-zero-pos-cue-jittered-allcolon)
+
+With exchangeable all-colon binding positions, `0/5` label-free arms passed the joint recall/prose criterion. Soft S16 reached `37.01%` beyond-window recall with `6/8` collapses. Supervised in-place S16 reached `71.94%` with `0/8` collapses. No label-free contrast against pure GDN or global attention survived Holm correction. A cutoff-aware key-blind reader reached `32.08%` on the registered beyond-window control subset. [Report](w53-d41-i48-d52-zero-pos-cue-jittered-allcolon.md) · [Preregistration](w53-d41-i48-d52-zero-pos-cue-jittered-allcolon-prereg.md)
+
+### #157 · W54 BPE ResHead under zero positional cues
+
+Audited commit `aca2b855a2d7241a4488589ff36a1b7899fdb49a` · APPROVED `9.5/10`, `0/0/0/0` · `210` targeted tests. [Standalone branch](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w54-d41-i48-d52-bpe-reshead-zero-pos-cue-allcolon)
+
+In the BPE version of exchangeable all-colon recall, `0/6` arms met the `60%` joint recall/prose criterion. ResHead S16 reached `40.87%` beyond-window recall, carried by `2/8` seeds, and collapsed on the other six. It scored `3.4049` prose BPB with `45.17%` fewer trainable parameters than untied S16. The registered recall-preservation check passed in a regime where all arms collapsed on most seeds. [Report](w54-d41-i48-d52-bpe-reshead-zero-pos-cue-allcolon.md) · [Preregistration](w54-d41-i48-d52-bpe-reshead-zero-pos-cue-allcolon-prereg.md)
+
+### #158 · W56 BPE ResHead symmetry interventions
+
+Audited commit `04ba40bcf7e4bfbad7328969bef851fc793cf486` · PASS WITH FINDINGS `9/10`, `0/0/0/4` · `238` targeted tests. [Standalone branch](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w56-d41-i48-d52-bpe-reshead-zero-pos-cue-symmetry)
+
+Normalized keys, orthogonal initialization and a lag curriculum did not reliably break the symmetry barrier. `0/5` label-free arms passed the joint criterion. Combined reached `34.62%` beyond-window recall with `7/8` collapses, and its recall contrasts against the ResHead baseline and pure GDN both had `p_holm = 1`. The supervised in-place oracle reached `100.00%` (`7,417/7,417` beyond-window queries). [Report](w56-d41-i48-d52-bpe-reshead-zero-pos-cue-symmetry.md) · [Preregistration](w56-d41-i48-d52-bpe-reshead-zero-pos-cue-symmetry-prereg.md)
 
 ## Results from #145–#152
 
@@ -153,6 +193,13 @@ The Wave 27 deterministic-integer Byzantine study at `df71df51` is standalone.
 
 ## Contents
 
+- [Results from #153–#158](#results-from-153158)
+  - [W52 · #153](#153--w52-bpe-reinvestment-in-width-and-depth)
+  - [W50 · #154](#154--w50-all-colon-convergence-and-soft-kv-capacity)
+  - [W49 · #155](#155--w49-bpe-residual-adapter-tying-and-reinvestment)
+  - [W53 · #156](#156--w53-exchangeable-all-colon-recall-without-positional-cues)
+  - [W54 · #157](#157--w54-bpe-reshead-under-zero-positional-cues)
+  - [W56 · #158](#158--w56-bpe-reshead-symmetry-interventions)
 - [Results from #145–#152](#results-from-145152)
 - [Results from #141–#144](#results-from-141144)
 - [Results from #135–#140](#results-from-135140)
@@ -337,9 +384,23 @@ pytest -q -p no:cacheprovider
 
 The 52-topic refresh added **271 targeted tests** (78 W43, 93 W45 and 100 W35). The 55-topic refresh added **629 targeted tests** (132 W46, 355 W37b and 142 W48). `VPS-AUDIT-CODEX-SHOWCASE-55TOPICS` rated the 55-topic showcase at `b4f00c424ac89cb452139257cd37b080bc239edd` **PASS WITH FINDINGS 8/10** (`0/0/2/5`). Its native Linux VPS CPU run recorded **2,976 passed in 880.60s (0:14:40)**.
 
-This 57-topic refresh adds **276 targeted tests** (132 W47 and 144 W47B), for an expected full VPS total of **3,252**.
+The 57-topic baseline added **276 targeted tests** (132 W47 and 144 W47B). The VPS Linux CPU certification of `a727d0f7bd3fee62075cf13c8da885d647fe8e66` recorded **3,252 passed**, closing the previous cosmetic test-count update note.
 
-On Host R Ubuntu WSL1, the three wave test files recorded **271 passed, 0 failed, 0 skipped** under both `umask 0077` and `umask 0022`.
+For the 63-topic refresh, the six newly integrated test files recorded **1,508 passed, 0 failed, 0 skipped** on Host R Ubuntu WSL1 with the MLX CPU venv (Python 3.14.4) under each of `umask 0077` and `umask 0022`. The total is W52 (116) + W50 (188) + W49 (398) + W53 (358) + W54 (210) + W56 (238). The projected full-suite total of **4,760** is pending the VPS Showcase re-audit.
+
+```bash
+for mask in 0077 0022; do
+  (
+    umask "$mask"
+    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/src" \
+      /root/tmt-venv-cpu/bin/python -m pytest -q -p no:cacheprovider \
+      test/runtime/test_w49_*.py test/runtime/test_w50_*.py test/runtime/test_w52_*.py \
+      test/runtime/test_w53_*.py test/runtime/test_w54_*.py test/runtime/test_w56_*.py
+  )
+done
+```
+
+For the 52-topic refresh, the three wave test files on Host R Ubuntu WSL1 recorded **271 passed, 0 failed, 0 skipped** under both `umask 0077` and `umask 0022`.
 
 For the 55-topic refresh, Host R Ubuntu WSL1 ran only the three new wave test files (`test_w46_soft_e2e_nolex.py`, `test_w37b_function_def_recall.py` and `test_w48_zero_role_cue.py`) in a git clone on the WSL filesystem. Each of `umask 0077` and `umask 0022` recorded **629 passed, 0 failed, 0 skipped**. The trailing blank line in `test/runtime/test_w37b_function_def_recall.py` is preserved from `b577dec2` for byte-for-byte fidelity.
 
@@ -493,6 +554,12 @@ Every link below was checked against the fork's branch list. The W26B consolidat
 | #150 · W48 all-colon zero-delimiter-cue (fixed positional grid) | [`feat/w48-d41-i48-d52-zero-role-cue-allcolon`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w48-d41-i48-d52-zero-role-cue-allcolon) · `0740f69` | yes |
 | #151 · W47 key-matched soft end-to-end KV | [`feat/w47-d41-i48-d52-keymatch-soft-e2e`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w47-d41-i48-d52-keymatch-soft-e2e) · `f1efae4e` | yes |
 | #152 · W47B BPE weight tying and soft KV | [`feat/w47b-d41-d52-bpe-tying-soft-kv`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w47b-d41-d52-bpe-tying-soft-kv) · `f7f03ffa` | yes |
+| #153 · W52 BPE reinvestment in width and depth | [`feat/w52-d41-d49-d52-bpe-wide-ffn-vs-deep-reinvest`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w52-d41-d49-d52-bpe-wide-ffn-vs-deep-reinvest) · `52fb93b0` | yes |
+| #154 · W50 All-colon convergence and soft-KV capacity | [`feat/w50-d41-i48-d52-allcolon-convergence-slots`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w50-d41-i48-d52-allcolon-convergence-slots) · `f1c5a0e0` | yes |
+| #155 · W49 BPE residual-adapter tying and reinvestment | [`feat/w49-d41-i48-d52-bpe-tying-reshead-reinvest`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w49-d41-i48-d52-bpe-tying-reshead-reinvest) · `5febb251` | yes |
+| #156 · W53 Exchangeable all-colon recall without positional cues | [`feat/w53-d41-i48-d52-zero-pos-cue-jittered-allcolon`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w53-d41-i48-d52-zero-pos-cue-jittered-allcolon) · `23a19cdb` | yes |
+| #157 · W54 BPE ResHead under zero positional cues | [`feat/w54-d41-i48-d52-bpe-reshead-zero-pos-cue-allcolon`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w54-d41-i48-d52-bpe-reshead-zero-pos-cue-allcolon) · `aca2b855` | yes |
+| #158 · W56 BPE ResHead symmetry interventions | [`feat/w56-d41-i48-d52-bpe-reshead-zero-pos-cue-symmetry`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w56-d41-i48-d52-bpe-reshead-zero-pos-cue-symmetry) · `04ba40bc` | yes |
 | D#41 vectorized MoE for traces | [`feat/mlx-moe-traces-coherence-v2`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/mlx-moe-traces-coherence-v2) | no (standalone) |
 | Sleep consolidation v2 | [`feat/sleep-consolidation-v2`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/sleep-consolidation-v2) | no (standalone) |
 | Titans episodic meta-learning | [`feat/titans-episodic-meta`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/titans-episodic-meta) | no (standalone) |

@@ -43,13 +43,26 @@ _While I personally don't use LLM agents (due to $$$ requirements), LLM contribu
 
 ## Community Research & Continual Learning Showcase (`mehdi/research-showcase`)
 
-This branch is a single, runnable integration of a body of experiments I have been running on top of Jack's TMT codebase, written up so that anyone in the community can check, reproduce, cherry-pick or argue with it. It combines 57 audited topics across #1–#152, including W43, W45 and W35 as #145–#147, W46, W37b and W48 as #148–#150, and W47 (`f1efae4e`) and W47B (`f7f03ffa`) as #151–#152. [Branch directory](docs/RESEARCH_OVERVIEW.md#standalone-branch-directory)
+This branch is a single, runnable integration of a body of experiments I have been running on top of Jack's TMT codebase, written up so that anyone in the community can check, reproduce, cherry-pick or argue with it. It combines 63 audited topics across #1–#158, with W52, W50, W49, W53, W54 and W56 added as #153–#158. [Branch directory](docs/RESEARCH_OVERVIEW.md#standalone-branch-directory)
 
-`VPS-AUDIT-CODEX-SHOWCASE-55TOPICS` rated the 55-topic showcase at `b4f00c424ac89cb452139257cd37b080bc239edd` **PASS WITH FINDINGS 8/10** (`0/0/2/5`). Its native Linux VPS CPU run recorded **2,976 passed in 880.60s (0:14:40)**. The 55-topic targeted check on Host R WSL1 recorded **629 passed** under each of `umask 0077` and `umask 0022`. This 57-topic refresh adds **276 targeted tests** (132 W47 and 144 W47B), for an expected full VPS total of **3,252**. [Test suite details](docs/RESEARCH_OVERVIEW.md#full-test-suite)
+The 57-topic baseline at `a727d0f7bd3fee62075cf13c8da885d647fe8e66` recorded **3,252 passed** in its VPS Linux CPU certification. The six newly integrated wave files recorded **1,508 passed** on Host R WSL1 under each of `umask 0077` and `umask 0022`. The projected full-suite total of **4,760** is pending the VPS Showcase re-audit. [Test suite details](docs/RESEARCH_OVERVIEW.md#full-test-suite)
 
 What is in it: batched `(B, T)` training, a parallel sweep runtime, new recurrent blocks (`tmt1`, `gdn`, `cms`, `swa`, `complex_rot`, a 2x2 structured-RTRL block), a causal sliding-window-attention hybrid, memory-capped continual-learning benchmarks, DiffusionBlocks/DiLoCo comparisons, and a BPE-prose unlearning suite with a preservation-aware sleep variant, opt-in input/output weight tying (off by default), and unequal-block-size experiments for decoupled H-Net training.
 
 How the experiments are run, in short: parameter-matched stacks, development seeds kept separate from a single frozen held-out run, paired Student-t tests with Holm-Bonferroni correction, matched `FormatControl` baselines, and an exact `0.0` future-token causality check. Negative and null results are reported next to the positive ones. The full standards, per-topic numbers and caveats are in **[`docs/RESEARCH_OVERVIEW.md`](docs/RESEARCH_OVERVIEW.md)**.
+
+### Results from #153–#158
+
+| Topic | Held-out result |
+| --- | --- |
+| #153 · W52 BPE reinvestment in width and depth | Wide FFN scored `0.2610` BPB lower than Wide GDN (`p_holm = 9.32e-5`). Deep had the best prose result at `3.3586` BPB. Both wide arms missed the joint width-versus-depth criteria. [Report](docs/w52-d41-d49-d52-bpe-wide-ffn-vs-deep-reinvest.md) |
+| #154 · W50 All-colon convergence and soft-KV capacity | Label-free Ortho S16 reached `79.85%` beyond-window recall, `+52.64 pp` over Hard S8 (`p_holm = 0.0194`), with `0/8` collapses. The all-colon layout retained a fixed positional grid. [Report](docs/w50-d41-i48-d52-allcolon-convergence-slots.md) |
+| #155 · W49 BPE residual-adapter tying and reinvestment | ResHead reached `85.76%` beyond-window recall with `0/10` collapses, roughly `45%` fewer parameters than untied soft KV, and `3.4373` prose BPB. It beat the decoupled head on prose and missed the joint Pareto criterion. [Report](docs/w49-d41-i48-d52-bpe-tying-reshead-reinvest.md) |
+| #156 · W53 Exchangeable all-colon recall without positional cues | With exchangeable binding positions, `0/5` label-free arms passed the joint recall/prose criterion. Supervised in-place KV reached `71.94%` beyond-window recall. [Report](docs/w53-d41-i48-d52-zero-pos-cue-jittered-allcolon.md) |
+| #157 · W54 BPE ResHead under zero positional cues | Under zero positional cues, `0/6` BPE arms passed the joint criterion. ResHead S16 averaged `40.87%` beyond-window recall, carried by `2/8` seeds. [Report](docs/w54-d41-i48-d52-bpe-reshead-zero-pos-cue-allcolon.md) |
+| #158 · W56 BPE ResHead symmetry interventions | `0/5` label-free arms met the joint criterion. Combined normalized keys and lag curriculum reached `34.62%` beyond-window recall with `7/8` collapses. The supervised in-place oracle reached `100.00%`. [Report](docs/w56-d41-i48-d52-bpe-reshead-zero-pos-cue-symmetry.md) |
+
+[Results and audit details for #153–#158](docs/RESEARCH_OVERVIEW.md#results-from-153158)
 
 ### Results from #145–#152
 
