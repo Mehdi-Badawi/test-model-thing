@@ -43,13 +43,22 @@ _While I personally don't use LLM agents (due to $$$ requirements), LLM contribu
 
 ## Community Research & Continual Learning Showcase (`mehdi/research-showcase`)
 
-This branch is a single, runnable integration of a body of experiments I have been running on top of Jack's TMT codebase, written up so that anyone in the community can check, reproduce, cherry-pick or argue with it. It combines 67 audited topics across #1–#162, with W51, W55, W58 and W57 added as #159–#162. [Branch directory](docs/RESEARCH_OVERVIEW.md#standalone-branch-directory)
+This branch is a single, runnable integration of a body of experiments I have been running on top of Jack's TMT codebase, written up so that anyone in the community can check, reproduce, cherry-pick or argue with it. It combines 69 audited topics across #1–#164, with W59 and W60 added as #163–#164. [Branch directory](docs/RESEARCH_OVERVIEW.md#standalone-branch-directory)
 
-The 63-topic baseline at `e58ef9e9729b2bb5854ba57b4555a02e0a243709` recorded **4,760 passed** in its VPS Linux CPU certification. The four newly integrated wave files recorded **1,043 passed, 1 skipped, 0 failed** on Host R WSL1 under each of `umask 0077` and `umask 0022`. The two-line Showcase integration compatibility skip guard at `test/runtime/test_w51_bpe_reshead_allcolon_s16.py:1453` skips W51's freeze check because `df4d45b1cd9f2f9af64191e60e3fed079302fa99` is on the standalone `feat/w51-d41-i48-d52-bpe-reshead-allcolon-s16` branch, outside showcase history. [Test suite details](docs/RESEARCH_OVERVIEW.md#full-test-suite)
+The 67-topic base at `3f6a1e772280d7d6f041d1ae430a49768311707f` recorded **5,802 passed, 2 skipped, 0 failed in 1412.65s** in its native Linux VPS CPU certification (`1,042 passed, 2 skipped` on the 4-wave subset: W51's standalone freeze-ancestor check and W51's Host R `/var/tmp` payload check; Host R WSL1 observed `1,043 passed, 1 skipped` where `/var/tmp` holds the locked W51 payload). An ancestor-check compatibility skip guard at `test/runtime/test_w51_bpe_reshead_allcolon_s16.py:1453` runs W51's freeze check on the standalone `feat/w51-d41-i48-d52-bpe-reshead-allcolon-s16` branch (`090de64b`) and skips it on the integrated showcase tree where `df4d45b1` is outside showcase ancestry. This 69-topic integration adds **111 targeted tests** (`58` W59 + `53` W60, `5,915` total) and awaits independent cross-family VPS full Linux CPU certification. [Test suite details](docs/RESEARCH_OVERVIEW.md#full-test-suite)
 
 What is in it: batched `(B, T)` training, a parallel sweep runtime, new recurrent blocks (`tmt1`, `gdn`, `cms`, `swa`, `complex_rot`, a 2x2 structured-RTRL block), a causal sliding-window-attention hybrid, memory-capped continual-learning benchmarks, DiffusionBlocks/DiLoCo comparisons, and a BPE-prose unlearning suite with a preservation-aware sleep variant, opt-in input/output weight tying (off by default), and unequal-block-size experiments for decoupled H-Net training.
 
 How the experiments are run, in short: parameter-matched stacks, development seeds kept separate from a single frozen held-out run, paired Student-t tests with Holm-Bonferroni correction, matched `FormatControl` baselines, and an exact `0.0` future-token causality check. Negative and null results are reported next to the positive ones. The full standards, per-topic numbers and caveats are in **[`docs/RESEARCH_OVERVIEW.md`](docs/RESEARCH_OVERVIEW.md)**.
+
+### Results from #163–#164
+
+| Topic | Held-out result |
+| --- | --- |
+| #163 · W59 dense LM and memory-bottleneck objectives | Primary failed the joint gate at `30.34%` beyond-window recall (`7/8` seeds `<40%`). Prose 90% upper bound was `-0.114052` (Pass vs Pure) and `+0.067809` (Fail vs Sparse). Seed `9997034` broke through at `71.71%` on `mem_bottleneck` and `69.72%` on `dense_mem_bottleneck`; the supervised oracle reached `100.00%`. VPS audit APPROVED `9/10`, `0/0/0/0`, `58` targeted tests, `4,818 passed` VPS. [Report](docs/w59-d41-d49-i48-d52-dense-lm-mem-bottleneck.md) |
+| #164 · W60 decoupled recall-only memory bottleneck and lag curriculum | At `1,200` updates, `lambda_m = 1.0`, caps `(64, 88, 156)` in `1,791.04 s`, seed `9998056` achieved the first-ever unsupervised **`100.00%`** (`918/918`, `0%` Stale-4, `100%` Latest-2, `3.35989` prose BPB), and both prose 90% upper bounds passed (`-0.15317` vs Pure, `+0.04778` vs Baseline). Primary failed the joint gate at `37.93%` mean due to `6/8` collapses `<40%`; Baseline seed `9998023` reached `77.49%` and Oracle `100.00%`. VPS audit APPROVED `9.5/10`, `0/0/0/2`, `53` targeted tests, `4,813 passed` VPS. [Report](docs/w60-d41-d49-i48-d52-decoupled-mem-bottleneck-curriculum.md) |
+
+[Results and audit details for #163–#164](docs/RESEARCH_OVERVIEW.md#results-from-163164)
 
 ### Results from #159–#162
 

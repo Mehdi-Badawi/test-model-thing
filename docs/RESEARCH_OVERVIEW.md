@@ -2,9 +2,23 @@
 
 This is the contributor guide to the `mehdi/research-showcase` branch. It is written for Jack (`jrz97619761`) and everyone in the TMT community who wants to check these results, reproduce them, reuse a piece of the code, or tell me where I got something wrong.
 
-The branch is one runnable tree that combines 67 audited topics across #1–#162. The latest additions are W51, W55, W58 and W57 as #159–#162. Each topic is available on a `feat/*` branch on the fork. [Standalone branch directory](#standalone-branch-directory)
+The branch is one runnable tree that combines 69 audited topics across #1–#164. The latest additions are W59 and W60 as #163–#164. Each topic is available on a `feat/*` branch on the fork. [Standalone branch directory](#standalone-branch-directory)
 
 **Scale and scope.** Most experiments use small models, byte-level or small BPE vocabularies, synthetic recall tasks and small prose samples, and run on CPU. The depth experiments extend to eight layers. The results describe behavior on these tasks and at these scales.
+
+## Results from #163–#164
+
+### #163 · W59 dense LM and memory-bottleneck objectives
+
+Audited commit `7c192e82b1d6c8c8e1e10911028f59b0b0ad8bcd` · APPROVED `9/10`, `0/0/0/0` · `58` targeted tests, `4,818 passed` VPS. [Standalone branch](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w59-d41-d49-i48-d52-dense-lm-mem-bottleneck)
+
+The primary arm failed the registered joint gate at `30.34%` beyond-window recall with `7/8` seeds below `40%`. On prose BPB, the paired 90% upper bound was `-0.114052` (Pass vs Pure) and `+0.067809` (Fail vs Sparse). Individually, seed `9997034` broke through at `71.71%` on `mem_bottleneck` and `69.72%` on `dense_mem_bottleneck`, while the supervised oracle reached `100.00%`. [Report](w59-d41-d49-i48-d52-dense-lm-mem-bottleneck.md) · [Preregistration](w59-d41-d49-i48-d52-dense-lm-mem-bottleneck-prereg.md)
+
+### #164 · W60 decoupled recall-only memory bottleneck and lag curriculum
+
+Audited commit `787f209a7361f0780419ad336ddae84db233d0d6` · APPROVED `9.5/10`, `0/0/0/2` · `53` targeted tests, `4,813 passed` VPS. [Standalone branch](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w60-d41-d49-i48-d52-decoupled-mem-bottleneck-curriculum)
+
+At `1,200` updates with `lambda_m = 1.0` and caps `(64, 88, 156)` in `1,791.04 s`, seed `9998056` achieved the first-ever unsupervised **`100.00%`** (`918/918`, `0%` Stale-4, `100%` Latest-2, `3.35989` prose BPB). Both prose 90% upper bounds passed (`-0.15317` vs Pure, `+0.04778` vs Baseline). Across all eight seeds, the primary arm failed the joint gate at `37.93%` mean due to `6/8` collapses below `40%`. Baseline seed `9998023` reached `77.49%` and the supervised oracle reached `100.00%`. [Report](w60-d41-d49-i48-d52-decoupled-mem-bottleneck-curriculum.md) · [Preregistration](w60-d41-d49-i48-d52-decoupled-mem-bottleneck-curriculum-prereg.md)
 
 ## Results from #159–#162
 
@@ -12,7 +26,7 @@ The branch is one runnable tree that combines 67 audited topics across #1–#162
 
 Audited commit `090de64b46d61e6d8b0541271420d1c32067a692` · `375` tests in `test/runtime/test_w51_bpe_reshead_allcolon_s16.py`. [Standalone branch](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w51-d41-i48-d52-bpe-reshead-allcolon-s16)
 
-Showcase integration adds a two-line compatibility skip guard at `test/runtime/test_w51_bpe_reshead_allcolon_s16.py:1453`: freeze `df4d45b1cd9f2f9af64191e60e3fed079302fa99` is on the standalone branch, outside showcase history.
+Showcase integration adds an ancestor-check compatibility skip guard at `test/runtime/test_w51_bpe_reshead_allcolon_s16.py:1453`: W51's standalone freeze-commit check (`df4d45b1cd9f2f9af64191e60e3fed079302fa99`) runs on the standalone `feat/w51-d41-i48-d52-bpe-reshead-allcolon-s16` branch (`090de64b`) and skips on the integrated showcase tree where `df4d45b1` is outside showcase ancestry.
 
 On the all-colon revision-recall task, tied ResHead S16 (`gdn_soft_kv_s16_tied_reshead`) reached `89.55%` beyond-window recall with `0/8` collapses and `17,268` parameters, `45.17%` fewer than the `31,492` of untied S16. Q2 passed the registered criteria, including prose non-inferiority to plain tying, with no Holm-significant recall gain over untied S16 (`+15.53 pp`, `p_holm = 1`) or plain tying (`+7.42 pp`, `p_holm = 1`). Its prose BPB was `3.3964`. Q1 failed: untied S16 reached `74.02%`, above the `60%` bar, and did not beat hard KV S8 after correction (`+45.44 pp`, raw p = 0.0022, `p_holm = 0.0935`). The task still uses Wave 48's lag-dependent colon phase. A probe that reads only that phase recovers `4,000/4,000` answers, so the absolute recall does not isolate content-addressed retrieval. [Report](w51-d41-i48-d52-bpe-reshead-allcolon-s16.md) · [Preregistration](w51-d41-i48-d52-bpe-reshead-allcolon-s16-prereg.md)
 
@@ -221,6 +235,9 @@ The Wave 27 deterministic-integer Byzantine study at `df71df51` is standalone.
 
 ## Contents
 
+- [Results from #163–#164](#results-from-163164)
+  - [W59 · #163](#163--w59-dense-lm-and-memory-bottleneck-objectives)
+  - [W60 · #164](#164--w60-decoupled-recall-only-memory-bottleneck-and-lag-curriculum)
 - [Results from #159–#162](#results-from-159162)
   - [W51 · #159](#159--w51-bpe-reshead-on-the-all-colon-s16-task)
   - [W55 · #160](#160--w55-exchangeable-grokking-curriculum)
@@ -421,7 +438,9 @@ The 57-topic baseline added **276 targeted tests** (132 W47 and 144 W47B). The V
 
 For the 63-topic refresh, the six newly integrated test files recorded **1,508 passed, 0 failed, 0 skipped** on Host R Ubuntu WSL1 with the MLX CPU venv (Python 3.14.4) under each of `umask 0077` and `umask 0022`. The total is W52 (116) + W50 (188) + W49 (398) + W53 (358) + W54 (210) + W56 (238). The VPS Linux CPU certification of `e58ef9e9729b2bb5854ba57b4555a02e0a243709` recorded **4,760 passed**.
 
-For the 67-topic refresh, the four newly integrated test files recorded **1,043 passed, 1 skipped, 0 failed** on Host R Ubuntu WSL1 with the same MLX CPU venv (Python 3.14.4) under each of `umask 0077` and `umask 0022`. The verbatim summaries are `1043 passed, 1 skipped in 251.79s (0:04:11)` under `umask 0077` and `1043 passed, 1 skipped in 226.64s (0:03:46)` under `umask 0022`. The files are W51 (375), W55 (360), W58 (39) and W57 (270). The two-line Showcase integration compatibility skip guard at `test/runtime/test_w51_bpe_reshead_allcolon_s16.py:1453` skips `test_real_freeze_commit_verifies_in_git_when_present` when the freeze is absent or outside branch history. The freeze `df4d45b1cd9f2f9af64191e60e3fed079302fa99` was present in the test checkout's object database from the standalone `feat/w51-d41-i48-d52-bpe-reshead-allcolon-s16` branch, but is outside showcase history. `pytest --collect-only -q -p no:cacheprovider` collected **5,804** tests in `9.51s` with no collection or import errors.
+For the 67-topic base at `3f6a1e772280d7d6f041d1ae430a49768311707f`, the native Linux VPS CPU certification recorded **5,802 passed, 2 skipped, 0 failed in 1412.65s** (`1,042 passed, 2 skipped` on the 4-wave subset; both skips are branch/environment-specific: W51's standalone freeze-ancestor check and W51's Host R `/var/tmp` payload check). On Host R Ubuntu WSL1 (where `/var/tmp` holds the locked W51 payload), the four wave test files—W51 (375), W55 (360), W58 (39) and W57 (270)—recorded **1,043 passed, 1 skipped, 0 failed** under each of `umask 0077` (`251.79s`) and `umask 0022` (`226.64s`). An ancestor-check compatibility skip guard at `test/runtime/test_w51_bpe_reshead_allcolon_s16.py:1453` runs W51's freeze check (`df4d45b1cd9f2f9af64191e60e3fed079302fa99`) on the standalone `feat/w51-d41-i48-d52-bpe-reshead-allcolon-s16` branch (`090de64b`) and skips it on the integrated showcase tree where `df4d45b1` is outside showcase ancestry.
+
+This 69-topic integration adds **111 targeted tests** (`58` W59 + `53` W60, bringing the total to **5,915** tests) and awaits independent cross-family VPS full Linux CPU certification.
 
 ```bash
 for mask in 0077 0022; do
@@ -613,6 +632,8 @@ Every link below was checked against the fork's branch list. The W26B consolidat
 | #160 · W55 exchangeable grokking curriculum | [`feat/w55-d41-i48-d52-zero-pos-cue-grokking-curriculum`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w55-d41-i48-d52-zero-pos-cue-grokking-curriculum) · `f2a70356` | yes |
 | #161 · W58 causal shifted-key delta fast weights | [`feat/w58-d41-d49-i48-d52-causal-shifted-delta-fwm`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w58-d41-d49-i48-d52-causal-shifted-delta-fwm) · `2aa72f80` | yes |
 | #162 · W57 BPE surprisal and content-write symmetry | [`feat/w57-d41-i48-d52-bpe-surprisal-content-write-symmetry`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w57-d41-i48-d52-bpe-surprisal-content-write-symmetry) · `673b4c94` | yes |
+| #163 · W59 dense LM and memory-bottleneck objectives | [`feat/w59-d41-d49-i48-d52-dense-lm-mem-bottleneck`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w59-d41-d49-i48-d52-dense-lm-mem-bottleneck) · `7c192e82` | yes |
+| #164 · W60 decoupled recall-only memory bottleneck and lag curriculum | [`feat/w60-d41-d49-i48-d52-decoupled-mem-bottleneck-curriculum`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w60-d41-d49-i48-d52-decoupled-mem-bottleneck-curriculum) · `787f209a` | yes |
 | D#41 vectorized MoE for traces | [`feat/mlx-moe-traces-coherence-v2`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/mlx-moe-traces-coherence-v2) | no (standalone) |
 | Sleep consolidation v2 | [`feat/sleep-consolidation-v2`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/sleep-consolidation-v2) | no (standalone) |
 | Titans episodic meta-learning | [`feat/titans-episodic-meta`](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/titans-episodic-meta) | no (standalone) |
