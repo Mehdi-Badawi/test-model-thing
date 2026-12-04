@@ -10,6 +10,7 @@ import json
 import math
 import random
 import runpy
+import sys
 from types import SimpleNamespace
 
 import mlx.core as mx
@@ -400,6 +401,53 @@ def test_key_blind_predictors_cap_at_thirty_percent_on_four_thousand_episodes():
         assert control[family]['beyond_window']['total'] < 4096
         assert control[family]['overall']['rate'] <= 0.30
         assert control[family]['beyond_window']['rate'] <= 0.30
+
+
+def _lag_filtered_latest_majority(view):
+    """Key-blind reader: keep each key's latest binding, drop lags inside the window, predict the modal value."""
+    latest = {}
+    for position, key, value in sorted(view['bound']):
+        latest[key] = (position, value)
+    kept = [bench.VALUES.index(value) for position, value in latest.values()
+            if bench.QUERY - position > bench.BAND_BOUNDS['in_window']]
+    tally = [kept.count(value) for value in range(len(bench.VALUES))]
+    return max(range(len(bench.VALUES)), key=lambda value: (tally[value], -value))
+
+
+def _lag_filtered_scores(label, episodes):
+    rng = random.Random(f'w53:key-blind:{label}')
+    hits = total = 0
+    for key, answer, revised in bench._balanced_grid(rng, episodes):
+        tokens, supports, address, _, _ = bench.episode(rng, answer, revised, queried=key)
+        if bench.QUERY - supports[address] <= bench.BAND_BOUNDS['in_window']:
+            continue
+        total += 1
+        hits += _lag_filtered_latest_majority(bench._view(tokens)) == answer
+    return hits, total
+
+
+def test_lag_filtered_reader_keeps_latest_bindings_beyond_the_window_and_takes_the_mode():
+    values = bench.VALUES
+    bound = [(10, 65, values[0]), (20, 65, values[1]), (30, 66, values[2]), (40, 67, values[2]),
+             (bench.QUERY - 8, 68, values[3])]
+    assert _lag_filtered_latest_majority({'bound': bound}) == 2
+    # Stale bindings and in-window bindings never vote; ties go to the lowest value.
+    assert _lag_filtered_latest_majority({'bound': [(10, 65, values[3]), (20, 66, values[1])]}) == 1
+    assert _lag_filtered_latest_majority({'bound': [(bench.QUERY - 24, 65, values[3])]}) == 0
+    assert _lag_filtered_latest_majority({'bound': [(bench.QUERY - 25, 65, values[3])]}) == 3
+
+
+def test_lag_filtered_latest_majority_reader_exceeds_the_registered_two_family_gate():
+    control = bench.key_blind_control()
+    for family in ('position_only', 'full_context'):
+        assert [(control[family][scope]['correct'], control[family][scope]['total'])
+                for scope in ('overall', 'beyond_window')] == [(1054, 4096), (904, 3220)]
+    assert ('lag-filtered', 0) not in bench.FULL_CONTEXT_READERS
+    # Conditioning on a beyond-window answer lifts a reader outside the two registered families above 30%.
+    registered = _lag_filtered_scores('test', bench.KEY_BLIND_EPISODES)
+    independent = _lag_filtered_scores('lag-filter-independent', bench.KEY_BLIND_EPISODES)
+    assert registered == (1033, 3220) and independent == (1013, 3248)
+    assert all(hits / total > bench.MAX_KEY_BLIND for hits, total in (registered, independent))
 
 
 def test_position_readers_detect_a_planted_anchor():
@@ -1010,6 +1058,42 @@ def test_build_payload_rejects_noncanonical_hashes(freeze, controls, dev):
                              1.0, [], {}, {}, b'{}\n', {}, {}, (), 0, controls, dev)
 
 
+@pytest.mark.parametrize('wall,valid', ((2400, True), (2400.0, True), (2270.6090550999998, True),
+                                         (sys.float_info.min, True), (5e-324, False), (0, False),
+                                         (2400.0000001, False), (2401, False), (86400, False),
+                                         (float('nan'), False), (float('inf'), False), (True, False)))
+def test_wall_cap_is_the_registered_twenty_four_hundred_seconds(wall, valid):
+    assert bench.MAX_WALL_SECONDS == 2400 and bench._bounded_wall(wall) is valid
+
+
+@pytest.mark.parametrize('wall', (0, -1.0, 5e-324, 2400.0000001, 2401, 86400, 86401, 10**400,
+                                  float('nan'), float('inf'), True, None, '1000'))
+@pytest.mark.parametrize('mode', ('dev', 'held_out'))
+def test_build_payload_enforces_the_wall_cap(mode, wall):
+    held_out = mode == 'held_out'
+    args = (mode, FREEZE if held_out else None, 2, bench.HELDOUT_SEEDS, bench.SETTINGS, wall, [], {}, {},
+            b'{}\n' if held_out else None, {}, {}, (), 0, 'a' * 64, 'b' * 64 if held_out else None)
+    with pytest.raises(ValidationError, match='payload wall_seconds'):
+        bench._build_payload(*args)
+
+
+def _git_fault(*args):
+    raise ValidationError('git rev-list failed: unknown revision')
+
+
+@pytest.mark.parametrize('git,match', [(_git_fault, 'git rev-list failed'),
+                                       (lambda *args: f'{FREEZE} {"d" * 40}', 'direct child')],
+                         ids=('nonexistent-freeze', 'wrong-parent'))
+def test_evidence_audit_reports_freeze_commit_defects_as_journal_error(monkeypatch, git, match):
+    monkeypatch.setattr(bench, 'recover_freeze', lambda: {'freeze': FREEZE})
+    monkeypatch.setattr(bench, '_git', git)
+    with pytest.raises(ValidationError, match=match) as plain:
+        bench.audit_journal()
+    assert type(plain.value) is ValidationError
+    with pytest.raises(bench.JournalError, match=match):
+        bench.audit_journal(evidence=True)
+
+
 @pytest.mark.parametrize('error', (KeyError('x'), TypeError('x'), AttributeError('x'), IndexError('x'),
                                    ZeroDivisionError('x'), OverflowError('x'), ValueError('x'), RecursionError('x'),
                                    UnicodeError('x'), OSError(errno.EIO, 'x')))
@@ -1176,6 +1260,7 @@ def test_mock_run_publishes_complete_lock_bound_journal(monkeypatch, tmp_path, f
     for field, value in (
         ('wall_seconds', -1), ('wall_seconds', 0), ('wall_seconds', False), ('wall_seconds', 5e-324),
         ('wall_seconds', 1), ('wall_seconds', 10**400), ('wall_seconds', 1e308 * 10 if False else 86401),
+        ('wall_seconds', 2400.0000001), ('wall_seconds', 2401), ('wall_seconds', 86400),
         ('scoring_prose_records', metadata['run_metadata']['scoring_prose_records'] + 1),
         ('scoring_prose_sha256', '0' * 64), ('training_prose_sha256', '1' * 64),
         ('scoring_documents', {}), ('training_documents', {}),
@@ -1190,8 +1275,54 @@ def test_mock_run_publishes_complete_lock_bound_journal(monkeypatch, tmp_path, f
     with pytest.raises(ValidationError, match='missing or duplicating'):
         bench.audit_journal()
 
+    def audit_defect(rows, trailer, match):
+        bench.JOURNAL.write_bytes(b''.join(bench._json(row) for row in [*rows, trailer]))
+        with pytest.raises(ValidationError, match=match) as plain:
+            bench.audit_journal()
+        assert type(plain.value) is ValidationError
+        with pytest.raises(bench.JournalError, match=match) as strict:
+            bench.audit_journal(evidence=True)
+        assert type(strict.value.__cause__) is ValidationError
 
-@pytest.mark.parametrize('wall', (float('nan'), float('inf'), -1.0, 0.0, False, True, None, '1000'))
+    def forged_rows(mutate):
+        rows = deepcopy(journal)
+        mutate(rows[0])
+        return rows
+
+    def forged_trailer(**changes):
+        trailer = deepcopy(metadata)
+        trailer['run_metadata'].update(changes)
+        return trailer
+
+    audit_defect(journal[:-1], metadata, 'missing or duplicating')
+    audit_defect(forged_rows(lambda row: row.update(freeze='b' * 40)), metadata, 'freeze')
+    audit_defect(forged_rows(lambda row: row['stream'].update(attention_peak_bytes=row['stream']['attention_peak_bytes'] + 1)),
+                 metadata, 'state byte counts')
+    audit_defect(forged_rows(lambda row: row.update(params=row['params'] + 1)), metadata, 'invalid journal parameter')
+    audit_defect(forged_rows(lambda row: row['counts']['mid'].update(total=row['counts']['mid']['total'] + 1,
+                                                                    rate=row['counts']['mid']['correct']
+                                                                    / (row['counts']['mid']['total'] + 1))),
+                 metadata, 'recall counts')
+    audit_defect(forged_rows(lambda row: row['prose'].update(bytes=row['prose']['bytes'] + 1)),
+                 metadata, 'prose totals')
+    audit_defect(forged_rows(lambda row: row.update(train_seconds=86401.0)), metadata, 'loss or timing')
+    audit_defect(forged_rows(lambda row: row['stream'].update(seconds=sys.float_info.min)),
+                 metadata, 'streaming throughput')
+    audit_defect(journal, forged_trailer(scoring_prose_sha256='0' * 64), 'corpus SHAs')
+    audit_defect(journal, forged_trailer(training_prose_sha256='1' * 64), 'corpus SHAs')
+    for wall in (2400.0000001, 2401, 86400, 86401):
+        audit_defect(journal, forged_trailer(wall_seconds=wall), 'wall_seconds')
+    # A lock that pins another freeze disagrees with every complete 48-cell journal row.
+    pin = bench.recover_freeze()
+    bench.LOCK.write_bytes(bench._json({**pin, 'freeze': 'b' * 40}))
+    audit_defect(journal, metadata, 'freeze')
+    bench.LOCK.write_bytes(bench._json(pin))
+    bench.JOURNAL.write_bytes(b''.join(bench._json(row) for row in [*journal, metadata]))
+    assert bench.audit_journal(evidence=True)[1] == published
+
+
+@pytest.mark.parametrize('wall', (float('nan'), float('inf'), -1.0, 0.0, False, True, None, '1000',
+                                  2400.0000001, 2401, 2401.0, 86400.0, 86401, 10**400))
 def test_terminal_wall_seconds_must_be_positive_finite_and_bounded(monkeypatch, wall):
     rows = [{'wall_seconds': 70.0}] * 48
     metadata = {'wall_seconds': wall, 'training_prose_sha256': 'a' * 64, 'scoring_prose_sha256': 'b' * 64}

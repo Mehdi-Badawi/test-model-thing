@@ -790,6 +790,11 @@ def _numeric(value):
     return type(value) in (int, float) and -sys.float_info.max <= value <= sys.float_info.max
 
 
+def _bounded_wall(value):
+    """A terminal wall time is a normal positive float within the registered 2,400 s cap."""
+    return _numeric(value) and sys.float_info.min <= value <= MAX_WALL_SECONDS
+
+
 def _sha(text):
     return isinstance(text, str) and re.fullmatch('[0-9a-f]{40}', text) is not None
 
@@ -987,7 +992,7 @@ def _read_journal_file():
 
 def _verify_run_manifest(metadata, rows, baseline, freeze):
     wall = metadata['wall_seconds']
-    require(_numeric(wall) and sys.float_info.min <= wall <= MAX_RECORDED_SECONDS
+    require(_bounded_wall(wall)
             and wall >= max(row['wall_seconds'] for row in rows)
             and wall >= math.fsum(row['wall_seconds'] for row in rows) / HELDOUT_WORKERS,
             'invalid journal wall_seconds')
@@ -1018,10 +1023,18 @@ def _verify_prereg_pins(freeze, pin):
 
 
 def audit_journal(*, evidence=False):
-    """Verify the locked journal. Any stray fault is reported as a JournalError."""
+    """Verify the locked journal. Any stray fault is reported as a JournalError.
+
+    Evidence audits raise JournalError for every defect, including schema, freeze, corpus, timing and wall-cap
+    violations. Without evidence a validation defect keeps its ValidationError type.
+    """
     try:
         return _audit_journal(evidence=evidence)
-    except ValidationError:
+    except JournalError:
+        raise
+    except ValidationError as exc:
+        if evidence:
+            raise JournalError(str(exc)) from exc
         raise
     except (ArithmeticError, AttributeError, IndexError, KeyError, LookupError, OSError, RecursionError,
             TypeError, ValueError, UnicodeError) as exc:
@@ -1183,6 +1196,7 @@ def _verify_dev_evidence(development, cells, control_sha, settings):
 
 def _build_payload(mode, freeze, workers, seeds, settings, wall_seconds, rows, summary,
                    baseline, journal, train, corpus, scoring_records, excluded, control_sha, dev_sha=None):
+    require(_bounded_wall(wall_seconds), f'invalid payload wall_seconds: must be positive and at most {MAX_WALL_SECONDS}')
     require((_sha(freeze) and isinstance(journal, bytes)) if mode == 'held_out'
             else mode == 'dev' and freeze is None and journal is None, 'invalid payload freeze')
     train_sha = hashlib.sha256(_corpus_bytes(_paragraphs(train))).hexdigest()
