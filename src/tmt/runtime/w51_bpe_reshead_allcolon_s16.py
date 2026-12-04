@@ -104,7 +104,9 @@ PROSE_SOURCES = {
 # The locked Wave 51 corpus and BPE, pinned independently of the journal being audited.
 PINNED_TRAINING_SHA256 = 'e0906720962685e9896a0425a14d6d96cd0f33f18bb80575865964dbab8d46f6'
 PINNED_SCORING_SHA256 = '838e3107d5324207af0c4d1f57bdf44306f64bb65e48de466038c0a8fc1549ba'
-PINNED_MERGES_SHA256 = 'cabf81e4d66a7e537b8ada5093a9321db6eb8f740bad67b645ba8a9c60d2eaac'
+PINNED_JOURNAL_SHA256 = '2081121681dbd3554db18516d1840a53426aaf7e1e38d4382c61153835ac239c'
+PINNED_PAYLOAD_SHA256 = 'ab5fe47fd8810e9b3648c6a2b92d1b5a7e4bee3e901f8355000b5fa3771341c7'
+PINNED_MERGES_SHA256 ='cabf81e4d66a7e537b8ada5093a9321db6eb8f740bad67b645ba8a9c60d2eaac'
 PINNED_SCORING_RECORDS = 11
 PINNED_SCORING_EXCLUDED = 1
 PINNED_SCORING_BYTES = 3374
@@ -782,8 +784,8 @@ def _unique_object(pairs):
 
 
 def recover_freeze():
-    ensure_root(ROOT)
     try:
+        ensure_root(ROOT)
         _lstat_scan(LOCK, new=False)
         info = LOCK.lstat()
         require(info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o600,
@@ -1109,19 +1111,38 @@ def _verify_pinned_corpus(metadata, baseline):
             f'run wall time must be positive and at most the registered {HELDOUT_SECONDS} s cap')
 
 
-def audit_journal(*, evidence=False):
-    """Validate the locked journal. Evidence mode also checks Git, the corpus and the payload, and raises JournalError."""
+def audit_journal(*, evidence=False, verify_published=None):
+    """Validate the locked journal. Evidence mode also checks Git, the corpus and the payload, and raises JournalError.
+
+    Evidence mode authenticates the journal and payload against the digests published in the report unless
+    verify_published is False, which only synthetic-journal tests of orthogonal defects should pass.
+    """
     if not evidence:
-        return _audit_journal(False)
+        return _audit_journal(False, False)
     try:
-        return _audit_journal(True)
+        return _audit_journal(True, verify_published is not False)
     except JournalError:
         raise
-    except (ValidationError, KeyError, TypeError, AttributeError, IndexError, OverflowError, ValueError) as exc:
+    except (ValidationError, OSError, KeyError, TypeError, AttributeError, IndexError, OverflowError,
+            ValueError) as exc:
         raise JournalError(str(exc) or type(exc).__name__) from exc
 
 
-def _audit_journal(evidence):
+def _verify_published_digests(raw, published_bytes):
+    """The journal and payload are the bytes whose digests the committed report publishes."""
+    _pinned(hashlib.sha256(raw).hexdigest() == PINNED_JOURNAL_SHA256,
+            'journal SHA-256 differs from the published digest')
+    _pinned(hashlib.sha256(published_bytes).hexdigest() == PINNED_PAYLOAD_SHA256,
+            'payload SHA-256 differs from the published digest')
+    try:
+        report = _git('show', f'HEAD:{REPORT}')
+    except ValidationError as exc:
+        raise JournalError(f'committed report cannot be read in Git: {exc}') from exc
+    _pinned(f'`{PINNED_JOURNAL_SHA256}`' in report and f'`{PINNED_PAYLOAD_SHA256}`' in report,
+            'published digests are missing from the committed report')
+
+
+def _audit_journal(evidence, verify_published=False):
     pin = recover_freeze()
     freeze = pin['freeze']
     raw = _read_journal_file()
@@ -1154,6 +1175,8 @@ def _audit_journal(evidence):
         published_bytes = OUTPUT.read_bytes()
     except OSError as exc:
         raise JournalError('cannot read the held-out payload') from exc
+    if verify_published:
+        _verify_published_digests(raw, published_bytes)
     published = _loads(published_bytes, 'cannot read the held-out payload')
     try:
         canonical = isinstance(published, dict) and _json(published) == published_bytes

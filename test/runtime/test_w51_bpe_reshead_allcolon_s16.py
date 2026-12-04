@@ -942,10 +942,12 @@ def test_mock_run_publishes_complete_lock_bound_journal(monkeypatch, tmp_path):
     assert len(result['summary']['families']['prose']) == 9
     assert all(test['df'] == 7 and test['n'] == 8 for test in result['summary']['families']['recall'])
     assert json.loads(bench.OUTPUT.read_bytes())['summary'] == result['summary']
-    ordered, published = bench.audit_journal(evidence=True)
+    ordered, published = bench.audit_journal(evidence=True, verify_published=False)
     launcher = runpy.run_path(str(bench.REPO / 'scripts/run_w51_bpe_reshead_allcolon_s16.py'))
     assert bench._json(launcher['independent_summary'](ordered)) == bench._json(published['summary'])
     audit = launcher['_audit_exact_payload']
+    monkeypatch.setitem(audit.__globals__, 'audit_journal',
+                        functools.partial(bench.audit_journal, verify_published=False))
     monkeypatch.setitem(audit.__globals__, 'JOURNAL', bench.JOURNAL)
     monkeypatch.setitem(audit.__globals__, 'OUTPUT', bench.OUTPUT)
     audit()
@@ -953,11 +955,11 @@ def test_mock_run_publishes_complete_lock_bound_journal(monkeypatch, tmp_path):
     changed_output['summary']['arms'][ARMS[0]]['prose_bpb'] += 1
     bench.OUTPUT.write_bytes(bench._json(changed_output))
     with pytest.raises(ValidationError, match='payload differs'):
-        bench.audit_journal(evidence=True)
+        bench.audit_journal(evidence=True, verify_published=False)
     bench.OUTPUT.write_bytes(bench._json(published))
     monkeypatch.setattr(bench, 'fit_bpe', lambda records: tuple(reversed(fake_merges())))
     with pytest.raises(ValidationError, match='training-prose refit'):
-        bench.audit_journal(evidence=True)
+        bench.audit_journal(evidence=True, verify_published=False)
     monkeypatch.setattr(bench, 'fit_bpe', fit)
     with pytest.raises(FileExistsError):
         bench.run('held_out', 2, str(bench.OUTPUT), **kwargs)
@@ -1500,7 +1502,7 @@ def test_evidence_audit_raises_journal_error_for_every_defect(monkeypatch, tmp_p
     mutate(metadata, rows)
     _write_journal(rows, metadata)
     with pytest.raises(bench.JournalError):
-        bench.audit_journal(evidence=True)
+        bench.audit_journal(evidence=True, verify_published=False)
 
 
 def test_evidence_audit_rejects_a_nonexistent_freeze_in_git(monkeypatch, tmp_path):
@@ -1508,7 +1510,7 @@ def test_evidence_audit_rejects_a_nonexistent_freeze_in_git(monkeypatch, tmp_pat
     _write_journal(rows, metadata)
     # Bounded by the real repository: 'a' * 40 is not a commit, so Git itself refuses it.
     with pytest.raises(bench.JournalError, match='cannot be verified'):
-        bench.audit_journal(evidence=True)
+        bench.audit_journal(evidence=True, verify_published=False)
 
 
 def test_non_evidence_audit_keeps_its_validation_error_contract(monkeypatch, tmp_path):
@@ -1646,7 +1648,7 @@ def test_phase_probe_recovers_every_answer_from_the_positional_grid():
     """W51 inherits Wave 48's positional grid, so the colon phase plus at most two bindings reveals the answer."""
     assert set(bench.KEYS).isdisjoint(bench.VALUES)
     for lag in bench.LAGS:
-        for index in range(200):
+        for index in range(1000):
             rng = random.Random(1000 * lag + index)
             answer = rng.randrange(4)
             tokens, *_ = bench.episode(rng, lag, answer, bool(index % 2))
@@ -1658,3 +1660,78 @@ def test_phase_probe_recovers_every_answer_from_the_positional_grid():
             assert len(anchors) <= 2
             guess = next(tokens[anchor] for anchor in anchors if tokens[anchor - 2] == queried)
             assert guess == bench.VALUES[answer]
+
+
+# Missing artifacts and published-digest authentication ------------------------------------
+
+def test_evidence_audit_of_a_missing_root_raises_journal_error(monkeypatch, tmp_path):
+    root = tmp_path / 'absent'
+    for name, path in {'ROOT': root, 'LOCK': root / 'held_out_w51.lock', 'OUTPUT': root / 'held_out.json',
+                       'JOURNAL': root / 'held_out.rows.jsonl'}.items():
+        monkeypatch.setattr(bench, name, path)
+    with pytest.raises(bench.JournalError):
+        bench.audit_journal(evidence=True)
+    with pytest.raises(bench.JournalError):
+        bench.audit_journal(evidence=True, verify_published=False)
+    with pytest.raises(bench.JournalError):
+        bench.recover_freeze()
+
+
+def test_evidence_audit_of_a_missing_lock_raises_journal_error(monkeypatch, tmp_path):
+    monkeypatch.setattr(bench, 'ROOT', tmp_path)
+    monkeypatch.setattr(bench, 'LOCK', tmp_path / 'held_out_w51.lock')
+    monkeypatch.setattr(bench, 'OUTPUT', tmp_path / 'held_out.json')
+    monkeypatch.setattr(bench, 'JOURNAL', tmp_path / 'held_out.rows.jsonl')
+    with pytest.raises(bench.JournalError):
+        bench.audit_journal(evidence=True)
+
+
+def test_published_digests_are_the_ones_in_the_committed_report():
+    report = (bench.REPO / bench.REPORT).read_text(encoding='utf-8')
+    assert bench.PINNED_JOURNAL_SHA256 == '2081121681dbd3554db18516d1840a53426aaf7e1e38d4382c61153835ac239c'
+    assert bench.PINNED_PAYLOAD_SHA256 == 'ab5fe47fd8810e9b3648c6a2b92d1b5a7e4bee3e901f8355000b5fa3771341c7'
+    assert f'`{bench.PINNED_JOURNAL_SHA256}`' in report and f'`{bench.PINNED_PAYLOAD_SHA256}`' in report
+
+
+def test_published_digest_check_needs_both_bytes_and_the_report(monkeypatch):
+    raw, payload = b'journal\n', b'payload\n'
+    journal_digest, payload_digest = hashlib.sha256(raw).hexdigest(), hashlib.sha256(payload).hexdigest()
+    monkeypatch.setattr(bench, 'PINNED_JOURNAL_SHA256', journal_digest)
+    monkeypatch.setattr(bench, 'PINNED_PAYLOAD_SHA256', payload_digest)
+    monkeypatch.setattr(bench, '_git', lambda *args: f'`{journal_digest}` and `{payload_digest}`')
+    bench._verify_published_digests(raw, payload)
+    with pytest.raises(bench.JournalError, match='journal SHA-256'):
+        bench._verify_published_digests(raw + b'x', payload)
+    with pytest.raises(bench.JournalError, match='payload SHA-256'):
+        bench._verify_published_digests(raw, payload + b'x')
+    monkeypatch.setattr(bench, '_git', lambda *args: f'`{journal_digest}` only')
+    with pytest.raises(bench.JournalError, match='missing from the committed report'):
+        bench._verify_published_digests(raw, payload)
+
+    def unreadable(*args):
+        raise ValidationError('git show failed')
+
+    monkeypatch.setattr(bench, '_git', unreadable)
+    with pytest.raises(bench.JournalError, match='committed report cannot be read'):
+        bench._verify_published_digests(raw, payload)
+
+
+def test_default_evidence_audit_rejects_a_self_consistent_synthetic_journal(monkeypatch, tmp_path):
+    rows, metadata = _mock_journal(tmp_path, monkeypatch)
+    _write_journal(rows, metadata)
+    monkeypatch.setattr(bench, 'verify_freeze_commit', lambda *args: None)
+    monkeypatch.setattr(bench, '_verify_pinned_corpus', lambda *args: None)
+    raw = bench.JOURNAL.read_bytes()
+    ordered = sorted(rows, key=lambda row: (row['seed'], ARMS.index(row['arm'])))
+    summary = bench.audit_journal()
+    summary['arms'][ARMS[0]]['prose_bpb'] += 1.0
+    payload = bench._json(dict({**metadata}, rows=ordered, summary=summary, journal_sha256=hashlib.sha256(raw).hexdigest()))
+    bench.OUTPUT.write_bytes(payload)
+    bench.OUTPUT.chmod(0o600)
+    with pytest.raises(bench.JournalError, match='journal SHA-256'):
+        bench.audit_journal(evidence=True)
+    monkeypatch.setattr(bench, 'PINNED_JOURNAL_SHA256', hashlib.sha256(raw).hexdigest())
+    with pytest.raises(bench.JournalError, match='payload SHA-256'):
+        bench.audit_journal(evidence=True)
+    with pytest.raises(bench.JournalError, match='payload SHA-256'):
+        bench.audit_journal(evidence=True, verify_published=True)
