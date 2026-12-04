@@ -1,6 +1,6 @@
 # Wave 57 · D#41 × I#48 × D#52
 
-**None of the three label-free interventions met the preregistered joint criterion.**
+**At the dev-selected 325-update cap, none of the label-free arms learned beyond-window recall above chance: the `pure_gdn_untied` and `reshead_s16_baseline` comparators, like all three interventions, had 8/8 collapses near 25% chance. None of the interventions met the preregistered joint criterion. This under-budgeted negative test cannot determine whether surprisal write-gating or content-addressed soft overwrite helps or fails at Wave 56's 900-update horizon, nor can it falsify Wave 56's 900-update results.**
 
 - Surprisal reached 24.69% mean beyond-window recall with 8/8 collapses. The paired 90% prose upper endpoint against ResHead was +0.057833 BPB.
 - Content reached 24.88% mean beyond-window recall with 8/8 collapses. The paired 90% prose upper endpoint against ResHead was +0.033641 BPB.
@@ -33,7 +33,7 @@ The combined arm is primary. Recall effects are paired mean differences in perce
 
 All tied arms had 17,268 parameters (1,739 backbone). Pure GDN had 31,087 (1,334 backbone) and used two rank-seven blocks with an untied head. The ResHead arms used one rank-five block, 16 slots and a rank-four tied residual adapter. Surprisal kept the parameter count fixed and added 4,105 float32 persistent bytes. Its write logit uses the detached prior full-vocabulary LM prediction with gain 1 and EMA rate 0.05 starting at log(1,025). Content addressing couples occupancy-weighted cosine matching (threshold 0.60, slope 12), Hadamard allocation (occupancy penalty 3), slot-use diversity (0.02) and route sparsity (0.01). The oracle additionally used external lexical admission and identity, labeled auxiliary training and a learned read temperature. The preregistration records the coefficients, state and training settings.
 
-The 325-update budget was selected on development seeds. Wave 56 used 900 updates. The held-out comparison therefore tests the six Wave 57 arms at a common lower budget.
+The 325-update cap was selected on development seeds. At this common lower budget, none of the label-free arms, including `pure_gdn_untied` and `reshead_s16_baseline`, learned beyond-window recall above chance; each had 8/8 collapses near 25% chance. Wave 57 is therefore an under-budgeted negative test at 325 updates: it cannot determine whether surprisal write-gating or content-addressed soft overwrite helps or fails at Wave 56's 900-update horizon, nor falsify Wave 56's 900-update results.
 
 ## Per-seed measurements
 
@@ -285,6 +285,8 @@ All tests are paired two-sided Student t with n = 8 and df = 7. The intervals ar
 
 ### Prose (9 tests)
 
+Prose BPB values displayed to 6 decimal places in the markdown tables are rounded from full-precision floats in `held_out.json`; subtracting displayed entries can differ by one unit in the sixth decimal place from a difference calculated at full precision.
+
 | Left − right | Metric | Mean | 95% CI | Raw p | Holm p | Wins/losses/ties |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | ResHead − Pure GDN | prose_bpb | -0.019320 | [-0.079387, +0.040747] | 0.47174988531 | 1 | 3/5/0 |
@@ -318,6 +320,8 @@ The locked two-worker run took 1864.27 s against a 1908.94 s projection, with 32
 The hashes are over LF bytes.
 
 ### Verification
+
+- Cross-family VPS Linux CPU audit (`VPS-AUDIT-CLAUDE-W57`, commit `78ea9f1c`): 3522 passed in 1024.96s (0:17:04), 0 failures and 0 skips, confirming `test_optimizer_traces_once` passes natively on Linux CPU; 270 passed under `umask 0077` (116.07s) and 270 passed under `umask 0022` (113.24s).
 
 - Independent audit · Byte-for-byte reconstruction SHA-256 113aa67177d66d7d8cbf40ab417bb427084cf624813b06e303da2f22a161e4ac. Maximum absolute independent Student-t and Holm p-value error 3.33e-16. Maximum absolute independent Student-t critical-value and interval error 3.11e-14
 - Targeted root, umask 0077 · 270 passed in 162.76s (0:02:42)
