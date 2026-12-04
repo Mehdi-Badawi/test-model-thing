@@ -10,8 +10,7 @@ from tmt.runtime.i48_benchmark import student_t_critical, student_t_two_sided_p
 from tmt.runtime.w55_zero_pos_cue_grokking_curriculum import (
     ALPHA, ARMS, BEYOND, COLLAPSE_RECALL, CONTRASTS, FAMILIES, HELDOUT_SEEDS, HORIZON, INPLACE, MAX_COLLAPSE_PERCENT,
     MAX_KEY_BLIND, MAX_UPDATES, MIN_COLLAPSE_REDUCTION_PERCENT, MIN_PROSE_GAIN, PARITY_MARGIN, PROSE_MARGIN, PURE,
-    RECALL_METRICS, RECALL_TARGETS, SETTINGS, TREATMENTS, _read_journal_file, audit_journal, decode_json, run,
-    run_controls,
+    RECALL_METRICS, RECALL_TARGETS, SETTINGS, TREATMENTS, audit_journal, run, run_controls,
 )
 from tmt.util.validation import ValidationError, require
 
@@ -149,13 +148,11 @@ def _quadrature_t_tail(statistic, df):
 
 
 def _audit_exact_payload():
-    _, published = audit_journal(evidence=True)
-    raw = _read_journal_file()
-    *rows, trailer = map(decode_json, raw.splitlines())
-    ordered = sorted(rows, key=lambda row: (row['seed'], ARMS.index(row['arm'])))
+    # One authenticated read: the journal and payload are verified against the committed digests inside
+    # audit_journal, and nothing is reopened from disk afterwards.
+    ordered, published = audit_journal(evidence=True)
     summary = independent_summary(ordered)
-    rebuilt = dict(trailer['run_metadata'], rows=ordered, summary=summary,
-                   journal_sha256=hashlib.sha256(raw).hexdigest())
+    rebuilt = {**published, 'rows': ordered, 'summary': summary}
     encoded = (json.dumps(rebuilt, sort_keys=True, allow_nan=False) + '\n').encode()
     require(encoded == (json.dumps(published, sort_keys=True, allow_nan=False) + '\n').encode(),
             'independent reconstruction differs from held-out payload')

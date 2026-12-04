@@ -1061,7 +1061,7 @@ class InlinePool:
         return future
 
 
-def test_mock_run_publishes_complete_lock_bound_journal(monkeypatch, tmp_path, fake_seeds):
+def test_mock_run_publishes_complete_lock_bound_journal(monkeypatch, tmp_path, fake_seeds, capsys):
     root = tmp_path / 'held'
     paths = {'ROOT': root, 'LOCK': root / 'held_out_w55.lock',
              'OUTPUT': root / 'held_out.json', 'JOURNAL': root / 'held_out.rows.jsonl'}
@@ -1136,22 +1136,93 @@ def test_mock_run_publishes_complete_lock_bound_journal(monkeypatch, tmp_path, f
         bench._verify_dev_evidence(forged, cells, control_sha, bench.SETTINGS)
     assert not bench.LOCK.exists()
 
+    def walls(start, end):
+        return SimpleNamespace(perf_counter=itertools.chain((start,), itertools.repeat(end)).__next__)
+
+    # M2: the publication path rejects a wall time above the 2,400 s cap before any trailer or payload exists.
+    monkeypatch.setattr(bench, 'time', walls(10.0, 10.0 + 2400.5))
+    with pytest.raises(ValidationError, match='2400 s wall-time cap'):
+        bench.run('held_out', 2, str(bench.OUTPUT), **kwargs)
+    assert not bench.OUTPUT.exists()
+    assert b'run_metadata' not in bench.JOURNAL.read_bytes()
+    bench.LOCK.unlink()
+    bench.JOURNAL.unlink()
+    # Exactly 2,400.0 s is accepted.
+    monkeypatch.setattr(bench, 'time', walls(10.0, 2410.0))
     result = bench.run('held_out', 2, str(bench.OUTPUT), **kwargs)
+    assert result['wall_seconds'] == 2400.0
     *journal, metadata = bench.read_journal(bench.JOURNAL.read_bytes())
     assert len(journal) == 48 and result['summary'] == bench.audit_journal()
     assert len(result['summary']['families']['recall']) == 96
     assert len(result['summary']['families']['prose']) == 12
     assert json.loads(bench.OUTPUT.read_bytes())['summary'] == result['summary']
-    ordered, published = bench.audit_journal(evidence=True)
+    # The synthetic journal is not the committed report, so the default pinned evidence audit rejects it.
+    with pytest.raises(bench.JournalError, match='committed report digest'):
+        bench.audit_journal(evidence=True)
+    ordered, published = bench.audit_journal(evidence=True, verify_published=False)
     launcher = runpy.run_path(str(bench.REPO / LAUNCHER))
     assert bench._json(launcher['independent_summary'](ordered)) == bench._json(published['summary'])
     audit = launcher['_audit_exact_payload']
+    original_journal, original_output = bench.JOURNAL.read_bytes(), bench.OUTPUT.read_bytes()
+    pinned_journal, pinned_payload = (hashlib.sha256(raw).hexdigest() for raw in (original_journal, original_output))
+    monkeypatch.setattr(bench, 'PINNED_JOURNAL_SHA256', pinned_journal)
+    monkeypatch.setattr(bench, 'PINNED_PAYLOAD_SHA256', pinned_payload)
+    assert bench.audit_journal(evidence=True)[1] == published
+    capsys.readouterr()
     audit()
+    assert pinned_payload in capsys.readouterr().out
+
+    # M1: the exact-payload audit never reopens the journal or payload after the authenticated read.
+    audit_globals = audit.__globals__
+    real_audit = audit_globals['audit_journal']
+
+    def audit_then_remove(**kwargs):
+        authenticated = real_audit(**kwargs)
+        bench.JOURNAL.unlink()
+        bench.OUTPUT.unlink()
+        return authenticated
+
+    audit_globals['audit_journal'] = audit_then_remove
+    try:
+        audit()
+        assert pinned_payload in capsys.readouterr().out
+        assert not bench.JOURNAL.exists() and not bench.OUTPUT.exists()
+        bench.JOURNAL.write_bytes(original_journal)
+        bench.OUTPUT.write_bytes(original_output)
+        launcher['main'](['--mode', 'audit'])
+        assert pinned_payload in capsys.readouterr().out
+    finally:
+        audit_globals['audit_journal'] = real_audit
+        bench.JOURNAL.write_bytes(original_journal)
+        bench.OUTPUT.write_bytes(original_output)
+    capsys.readouterr()
+
+    # H1: a self-consistent mutated journal and payload pair is rejected by the default pinned audit only.
+    mutated = deepcopy(journal)
+    mutated[0]['last_loss'] += 1.0
+    bench.JOURNAL.write_bytes(b''.join(bench._json(row) for row in [*mutated, metadata]))
+    summary = bench.audit_journal()
+    rebuilt = dict(metadata['run_metadata'], summary=summary,
+                   rows=sorted(mutated, key=lambda row: (row['seed'], ARMS.index(row['arm']))),
+                   journal_sha256=hashlib.sha256(bench.JOURNAL.read_bytes()).hexdigest())
+    bench.OUTPUT.write_bytes(bench._json(rebuilt))
+    with pytest.raises(bench.JournalError, match='committed report digest'):
+        bench.audit_journal(evidence=True)
+    with pytest.raises(bench.JournalError, match='committed report digest'):
+        audit()
+    assert bench.audit_journal(evidence=True, verify_published=False)[1] == rebuilt
+    # A pinned journal alone is not enough: the payload bytes must match their own digest.
+    bench.JOURNAL.write_bytes(original_journal)
+    with pytest.raises(bench.JournalError, match='payload SHA-256'):
+        bench.audit_journal(evidence=True)
+    bench.JOURNAL.write_bytes(original_journal)
+    bench.OUTPUT.write_bytes(original_output)
+
     changed_output = deepcopy(published)
     changed_output['summary']['arms'][ARMS[0]]['prose_bpb'] += 1
     bench.OUTPUT.write_bytes(bench._json(changed_output))
     with pytest.raises(ValidationError, match='payload differs'):
-        bench.audit_journal(evidence=True)
+        bench.audit_journal(evidence=True, verify_published=False)
     bench.OUTPUT.write_bytes(bench._json(published))
     with pytest.raises(FileExistsError):
         bench.run('held_out', 2, str(bench.OUTPUT), **kwargs)
@@ -1195,6 +1266,16 @@ def test_mock_run_publishes_complete_lock_bound_journal(monkeypatch, tmp_path, f
             bench.audit_journal()
     bench.JOURNAL.write_bytes(b''.join(bench._json(row) for row in [*journal[:-1], metadata]))
     with pytest.raises(ValidationError, match='missing or duplicating'):
+        bench.audit_journal()
+
+
+def test_recover_freeze_on_missing_root_raises_journal_error(monkeypatch, tmp_path):
+    root = tmp_path / 'absent'
+    monkeypatch.setattr(bench, 'ROOT', root)
+    monkeypatch.setattr(bench, 'LOCK', root / 'held_out_w55.lock')
+    with pytest.raises(bench.JournalError, match='cannot read the execution lock'):
+        bench.recover_freeze()
+    with pytest.raises(bench.JournalError):
         bench.audit_journal()
 
 

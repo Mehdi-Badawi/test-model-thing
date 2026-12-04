@@ -57,6 +57,8 @@ MAX_CONTROL_RECALL = 0.45
 _PATH_MAX = 4095
 HELDOUT_WORKERS = 2
 MAX_WALL_SECONDS = 2400
+PINNED_JOURNAL_SHA256 = '58ca318613a1fc457e87db42e610cea11de6628560dbc630e004a2c41cfda709'
+PINNED_PAYLOAD_SHA256 = 'bc2e41367248ae72220da4568ea973c8d6701f12575b340b32f6273431df3e1f'
 PROJECTION_SECONDS = 2150
 MAX_UPDATES = 1800
 HELDOUT_SECONDS = MAX_WALL_SECONDS
@@ -775,8 +777,8 @@ def decode_json(raw):
 
 
 def recover_freeze():
-    ensure_root(ROOT)
     try:
+        ensure_root(ROOT)
         _lstat_scan(LOCK, new=False)
         with LOCK.open('rb') as stream:
             info = os.fstat(stream.fileno())
@@ -1109,10 +1111,14 @@ def _verify_prereg_pins(freeze, pin):
             'preregistration at the freeze does not pin the locked evidence digests')
 
 
-def audit_journal(*, evidence=False):
-    """Verify the locked journal. Any stray fault is reported as a JournalError."""
+def audit_journal(*, evidence=False, verify_published=True):
+    """Verify the locked journal. Any stray fault is reported as a JournalError.
+
+    Evidence audits authenticate the journal and payload bytes against the committed report digests unless a
+    caller deliberately verifies a different (synthetic) journal with verify_published=False.
+    """
     try:
-        return _audit_journal(evidence=evidence)
+        return _audit_journal(evidence=evidence, verify_published=verify_published)
     except JournalError:
         raise
     except ValidationError as exc:
@@ -1122,7 +1128,7 @@ def audit_journal(*, evidence=False):
         raise JournalError(f'journal audit failed with {type(exc).__name__}') from exc
 
 
-def _audit_journal(*, evidence=False):
+def _audit_journal(*, evidence=False, verify_published=True):
     pin = recover_freeze()
     freeze = pin['freeze']
     verify_freeze_commit(freeze)
@@ -1155,6 +1161,9 @@ def _audit_journal(*, evidence=False):
     _verify_run_manifest(metadata, rows, baseline, freeze)
     if not evidence:
         return summary
+    if verify_published:
+        require(hashlib.sha256(raw).hexdigest() == PINNED_JOURNAL_SHA256,
+                'journal SHA-256 differs from the committed report digest')
     _lstat_scan(OUTPUT, new=False)
     try:
         with OUTPUT.open('rb') as stream:
@@ -1165,6 +1174,9 @@ def _audit_journal(*, evidence=False):
             raise JournalError('the held-out payload is not canonical JSON')
     except (ValidationError, OSError, ValueError, OverflowError, RecursionError) as exc:
         raise JournalError('cannot read the held-out payload') from exc
+    if verify_published:
+        require(hashlib.sha256(published_bytes).hexdigest() == PINNED_PAYLOAD_SHA256,
+                'payload SHA-256 differs from the committed report digest')
     ordered = sorted(rows, key=lambda row: (row['seed'], ARMS.index(row['arm'])))
     reconstructed = dict(metadata, rows=ordered, summary=summary, journal_sha256=hashlib.sha256(raw).hexdigest())
     require(_json(reconstructed) == published_bytes, 'held-out payload differs from pinned journal')
@@ -1384,8 +1396,12 @@ def run_benchmark(mode, workers, raw_output, *, controls, dev_artifact=None,
         rows.sort(key=lambda row: (row['seed'], ARMS.index(row['arm'])))
         summary = summarize(rows, seeds, settings, held_out=held_out,
                             expected_bytes=baseline['bytes'], freeze=freeze, baseline=baseline)
+        wall_seconds = time.perf_counter() - started
+        if held_out:
+            require(wall_seconds <= MAX_WALL_SECONDS,
+                    f'held-out run exceeded the {MAX_WALL_SECONDS} s wall-time cap')
         result = _build_payload(
-            mode, freeze, workers, seeds, settings, time.perf_counter() - started,
+            mode, freeze, workers, seeds, settings, wall_seconds,
             rows, summary, baseline, journal, train, corpus, scoring_records, excluded, control_sha, dev_sha,
         )
         if fd is not None:

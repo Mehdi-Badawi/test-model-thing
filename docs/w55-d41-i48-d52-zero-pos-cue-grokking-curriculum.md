@@ -1,6 +1,6 @@
 # Wave 55 report · D#41 × I#48 × D#52
 
-Wave 55 ran the preregistered protocol frozen at `9e3b057effe24b4f18e996a185af32597da04a4b`, a direct child of `a727d0f7bd3fee62075cf13c8da885d647fe8e66`. It reuses the Wave 53 exchangeable all-colon benchmark, which has no delimiter cue and no positional or grid cue. It tests whether a 100% label-free change reliably breaks the symmetry-breaking barrier: a longer scheduled horizon alone, an exchangeable lag curriculum, a normalized key-query read, or the curriculum with the normalized read. The key-blind controls capped colon-position and full-context predictors at 25.17% overall, 27.81% beyond-window and 27.81% for the cutoff-aware reader (4,096 episodes; ceilings 30%, 30% and 35%).
+Wave 55 ran the preregistered protocol frozen at `9e3b057effe24b4f18e996a185af32597da04a4b`, a direct child of `a727d0f7bd3fee62075cf13c8da885d647fe8e66`. It reuses the Wave 53 exchangeable all-colon benchmark, which has no delimiter cue and no positional or grid cue. It tests whether a 100% label-free change reliably breaks the symmetry-breaking barrier: a longer scheduled horizon alone, an exchangeable lag curriculum, a normalized key-query read, or the curriculum with the normalized read. The registered key-blind readers measured at most 25.17% overall, 27.81% beyond-window and 27.81% for the cutoff-aware reader (4,096 episodes; ceilings 30%, 30% and 35%). An eligible-binding majority-value reader reaches 31.28%, still below the 35% ceiling.
 
 **Headline.** No label-free arm passed Q1 or Q2. The curriculum raised mean beyond-window recall (45.51% for the curriculum, 48.27% for normkey + curriculum, against 33.38% for the horizon arm and 25.38% for pure GDN) and let more seeds break through, but the gains are not statistically distinguishable from zero: none of the 96 recall tests is Holm-significant. Seed-level behaviour stays bimodal. A seed either stays near the 25% floor or reaches 87–100% beyond-window recall, and 5 to 7 of 8 seeds still collapse below 40% for every label-free soft arm. The normalized key-query read alone did not help (34.32%, 7 of 8 collapses). The supervised in-place reference reached 62.75% with 1 of 8 collapses, below its 71.94% in Wave 53.
 
@@ -45,7 +45,7 @@ Beyond-window contrasts (mean difference in points, raw p, Holm p, wins/losses/t
 | Normkey − Horizon | +0.94 | 0.945 | 1 | 3/5/0 |
 | Normkey + curriculum − Horizon | +14.89 | 0.372 | 1 | 6/2/0 |
 | Normkey + curriculum − Curriculum | +2.76 | 0.825 | 1 | 3/5/0 |
-| Normkey + curriculum − Normkey | +13.95 | 0.424 | 1 | 6/2/0 |
+| Normkey + curriculum − Normkey | +13.95 | 0.423 | 1 | 6/2/0 |
 | Curriculum − Pure GDN | +20.13 | 0.078 | 1 | 5/2/1 |
 | Normkey − Pure GDN | +8.94 | 0.358 | 1 | 4/4/0 |
 | Normkey + curriculum − Pure GDN | +22.89 | 0.084 | 1 | 7/1/0 |
@@ -60,6 +60,7 @@ Prose BPB differences against pure GDN are +0.009 (curriculum), +0.023 (normkey)
 - **Q1 fails for all three treatments.** Mean beyond-window recall reached 60% for none (45.51%, 34.32%, 48.27%), no arm beat both pure GDN and the horizon arm with Holm p < 0.05, and collapsed seeds were 6, 7 and 5 of 8 (limit 3). Every treatment also fails the collapse-reduction gate (limit 60% of the horizon's 7, i.e. at most 4). The prose gate fails too: the unadjusted 95% upper bounds of the treatment minus pure GDN BPB difference are +0.068, +0.064 and +0.066, all at or above the +0.05 margin.
 - **Q2 fails for all three**, because Q2 requires Q1. The normkey − supervised lower bound (−50.6 points) is also far below the −10-point margin; the curriculum (−36.7) and normkey + curriculum (−45.0) bounds are too.
 - No label-free arm reached 75%, and all four soft arms exceeded the 30% key-blind ceiling in the mean, driven by breakthrough seeds. Only the supervised reference reached 60% (62.75%). It beat the held-out unigram by 1.218 BPB and the bigram by 0.453 BPB, so it is the only joint recall/prose pass.
+- **Contrasts are bundled recipes.** Each contrast compares preregistered bundled recipes, not isolated factors. Normkey changes the cosine read and the dev-selected write-gate offset (+0.4 against −1.2) together. Horizon uses 1,100 updates against Wave 53's 1,125 on a new cohort and schedule. The curriculum changes recall exposure from 1,399,200 to 876,048 input bytes at a fixed update count. The individual factor effects therefore remain unresolved.
 - **What the curriculum did.** It moved the mean up by 12 to 15 points over the horizon arm and raised the share of breakthrough seeds (2 of 8 for the curriculum, 2 of 8 at 100% plus three partial for normkey + curriculum, against 1 of 8 for the horizon arm). With eight bimodal seeds the effect cannot be separated from seed luck at α = 0.05.
 - **What the normalized read did.** On its own it did not help (+0.94 points over horizon). With the curriculum it was +2.76 points over the curriculum alone and +13.95 over normkey alone, both not significant.
 - **Dev did not predict held-out.** The normkey arm reached 79.3% on the dev seeds (two of three seeds above 98%), but 34.3% held out. The write gate (+0.4) was chosen on those same dev seeds, so the dev number is optimistic and the held-out number is the unbiased estimate.
@@ -67,4 +68,15 @@ Prose BPB differences against pure GDN are +0.009 (curriculum), +0.023 (normkey)
 
 ## Limitations
 
-The budget of 1,100 updates is below the 1,500–1,800 target, which did not fit the 2,150 s projection gate. The beyond-window pool excludes the last 24 bytes, which raises the key-blind ceiling above 25% mechanically (27.81%). Eight seeds cannot separate seed-level bimodality from a real improvement, and the Holm correction over 96 tests is demanding, so a modest curriculum benefit may exist that this design cannot detect. One normkey write gate and one curriculum schedule (hold 30%, ramp to 80%) were tried, so other schedules may behave differently. The causes of collapse were not diagnosed here. Wall times on Host R WSL1 depend on other jobs sharing the host; the held-out run was started when no other registered jobs were running.
+The budget of 1,100 updates is below the 1,500–1,800 target, which did not fit the 2,150 s projection gate. The beyond-window pool excludes the last 24 bytes, which raises the registered key-blind readers' measured beyond-window and cutoff-aware accuracy above 25% mechanically (27.81%; the eligible-binding majority-value reader reaches 31.28%, still below 35%). Eight seeds cannot separate seed-level bimodality from a real improvement, and the Holm correction over 96 tests is demanding, so a modest curriculum benefit may exist that this design cannot detect. One normkey write gate and one curriculum schedule (hold 30%, ramp to 80%) were tried, so other schedules may behave differently. The causes of collapse were not diagnosed here. Wall times on Host R WSL1 depend on other jobs sharing the host; the held-out run was started when no other registered jobs were running.
+
+## Verification
+
+The default `audit_journal(evidence=True)` and `--mode audit` now authenticate the raw journal and the canonical payload against the SHA-256 digests above before anything is rebuilt, and the exact-payload audit reuses that single authenticated read. The wall-time cap is also enforced in the publication path. In a fresh full-history WSL1 clone, `test/runtime/test_w55_zero_pos_cue_grokking_curriculum.py` reports `360 passed` under both `umask 0077` and `umask 0022`. `--mode audit` on the unchanged locked artifacts prints:
+
+```
+Byte-for-byte reconstruction SHA-256 bc2e41367248ae72220da4568ea973c8d6701f12575b340b32f6273431df3e1f
+Maximum absolute independent Student-t and Holm p-value error 9.07e-14
+```
+
+The held-out run was not repeated.
