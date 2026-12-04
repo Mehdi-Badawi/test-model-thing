@@ -10,15 +10,15 @@ The branch is one runnable tree that combines 69 audited topics across #1–#164
 
 ### #163 · W59 dense LM and memory-bottleneck objectives
 
-Audited commit `7c192e82b1d6c8c8e1e10911028f59b0b0ad8bcd` · APPROVED `9/10`, `0/0/0/0` · `58` targeted tests, `4,818 passed` VPS. [Standalone branch](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w59-d41-d49-i48-d52-dense-lm-mem-bottleneck)
+Commit `7c192e82b1d6c8c8e1e10911028f59b0b0ad8bcd` · `58` tests in `test/runtime/test_w59_dense_lm_mem_bottleneck.py`. [Standalone branch](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w59-d41-d49-i48-d52-dense-lm-mem-bottleneck)
 
 The primary arm failed the registered joint gate at `30.34%` beyond-window recall with `7/8` seeds below `40%`. On prose BPB, the paired 90% upper bound was `-0.114052` (Pass vs Pure) and `+0.067809` (Fail vs Sparse). Individually, seed `9997034` broke through at `71.71%` on `mem_bottleneck` and `69.72%` on `dense_mem_bottleneck`, while the supervised oracle reached `100.00%`. [Report](w59-d41-d49-i48-d52-dense-lm-mem-bottleneck.md) · [Preregistration](w59-d41-d49-i48-d52-dense-lm-mem-bottleneck-prereg.md)
 
 ### #164 · W60 decoupled recall-only memory bottleneck and lag curriculum
 
-Audited commit `787f209a7361f0780419ad336ddae84db233d0d6` · APPROVED `9.5/10`, `0/0/0/2` · `53` targeted tests, `4,813 passed` VPS. [Standalone branch](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w60-d41-d49-i48-d52-decoupled-mem-bottleneck-curriculum)
+Commit `787f209a7361f0780419ad336ddae84db233d0d6` · `53` tests in `test/runtime/test_w60_decoupled_mem_bottleneck_curriculum.py`. [Standalone branch](https://github.com/Mehdi-Badawi/test-model-thing/tree/feat/w60-d41-d49-i48-d52-decoupled-mem-bottleneck-curriculum)
 
-At `1,200` updates with `lambda_m = 1.0` and caps `(64, 88, 156)` in `1,791.04 s`, seed `9998056` achieved the first-ever unsupervised **`100.00%`** (`918/918`, `0%` Stale-4, `100%` Latest-2, `3.35989` prose BPB). Both prose 90% upper bounds passed (`-0.15317` vs Pure, `+0.04778` vs Baseline). Across all eight seeds, the primary arm failed the joint gate at `37.93%` mean due to `6/8` collapses below `40%`. Baseline seed `9998023` reached `77.49%` and the supervised oracle reached `100.00%`. [Report](w60-d41-d49-i48-d52-decoupled-mem-bottleneck-curriculum.md) · [Preregistration](w60-d41-d49-i48-d52-decoupled-mem-bottleneck-curriculum-prereg.md)
+Across all 8 seeds at `1,200` updates with `lambda_m = 1.0` and caps `(64, 88, 156)` in `1,791.04 s`, the primary arm failed the joint gate at `37.93%` mean beyond-window recall (`6/8` collapses `<40%`), while both 8-seed paired 90% prose BPB upper bounds passed (`-0.15317` vs Pure, `+0.04778` vs Baseline). Separately, single seed `9998056` reached **`100.00%`** (`918/918`, `0%` Stale-4, `100%` Latest-2, `3.35989` prose BPB), Baseline seed `9998023` reached `77.49%`, and the supervised oracle reached `100.00%`. [Report](w60-d41-d49-i48-d52-decoupled-mem-bottleneck-curriculum.md) · [Preregistration](w60-d41-d49-i48-d52-decoupled-mem-bottleneck-curriculum-prereg.md)
 
 ## Results from #159–#162
 
@@ -438,9 +438,7 @@ The 57-topic baseline added **276 targeted tests** (132 W47 and 144 W47B). The V
 
 For the 63-topic refresh, the six newly integrated test files recorded **1,508 passed, 0 failed, 0 skipped** on Host R Ubuntu WSL1 with the MLX CPU venv (Python 3.14.4) under each of `umask 0077` and `umask 0022`. The total is W52 (116) + W50 (188) + W49 (398) + W53 (358) + W54 (210) + W56 (238). The VPS Linux CPU certification of `e58ef9e9729b2bb5854ba57b4555a02e0a243709` recorded **4,760 passed**.
 
-For the 67-topic base at `3f6a1e772280d7d6f041d1ae430a49768311707f`, the native Linux VPS CPU certification recorded **5,802 passed, 2 skipped, 0 failed in 1412.65s** (`1,042 passed, 2 skipped` on the 4-wave subset; both skips are branch/environment-specific: W51's standalone freeze-ancestor check and W51's Host R `/var/tmp` payload check). On Host R Ubuntu WSL1 (where `/var/tmp` holds the locked W51 payload), the four wave test files—W51 (375), W55 (360), W58 (39) and W57 (270)—recorded **1,043 passed, 1 skipped, 0 failed** under each of `umask 0077` (`251.79s`) and `umask 0022` (`226.64s`). An ancestor-check compatibility skip guard at `test/runtime/test_w51_bpe_reshead_allcolon_s16.py:1453` runs W51's freeze check (`df4d45b1cd9f2f9af64191e60e3fed079302fa99`) on the standalone `feat/w51-d41-i48-d52-bpe-reshead-allcolon-s16` branch (`090de64b`) and skips it on the integrated showcase tree where `df4d45b1` is outside showcase ancestry.
-
-This 69-topic integration adds **111 targeted tests** (`58` W59 + `53` W60, bringing the total to **5,915** tests) and awaits independent cross-family VPS full Linux CPU certification.
+The `69`-topic branch integrates `#163 W59` (`58` tests) + `#164 W60` (`53` tests) = `111` newly added tests onto the `67`-topic tree (`5,915` total collected tests) and awaits independent cross-family VPS full Linux CPU certification. Two branch/environment-specific skip guards apply in `test/runtime/test_w51_bpe_reshead_allcolon_s16.py`: the W51 ancestor-check compatibility skip guard (`:1453` / `:1457`) runs W51's freeze check (`df4d45b1cd9f2f9af64191e60e3fed079302fa99`) on the standalone `feat/w51-d41-i48-d52-bpe-reshead-allcolon-s16` branch (`090de64b`) and skips it on the integrated showcase tree where `df4d45b1` is outside showcase ancestry, and the W51 `/var/tmp` payload environment skip (`:1641`) skips when run outside Host R.
 
 ```bash
 for mask in 0077 0022; do
