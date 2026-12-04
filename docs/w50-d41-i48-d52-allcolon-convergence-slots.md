@@ -2,6 +2,10 @@
 
 The single locked run completed 48 cells on Host R WSL1 in 2,162.80 seconds. It used three workers at nice 10, Python 3.14.4, MLX 0.32.5 on CPU, and 1,125 updates per cell. The freeze was `0c41d0d181dee1ee1cad745e8a226444695b118a`, a direct child of Showcase `3c28e2cd7ab53fa3931715945b63bc4e272bfb97`.
 
+All twelve writes per episode use the same `:` delimiter syntax. Keys (`A–H`) and values (`W–Z`) use disjoint byte alphabets. “All-colon” refers to the removal of the `:` versus `;` delimiter cue.
+
+The [episode generator](../src/tmt/runtime/w50_allcolon_convergence_slots.py#L221) inherits Wave 48’s 3-byte alignment grid. All 12 `K:V` bindings in an episode fall on one residue modulo 3 determined by the query lag (4,800/4,800 episodes per lag). The 12 unbound `W–Z` noise values are sampled across all three residues. This positional cue may aid write-offer filtering. Wave 53 tests the exchangeable zero-positional-cue setting.
+
 ## Development and freeze
 
 The [preregistration](w50-d41-i48-d52-allcolon-convergence-slots-prereg.md) records every development calibration. The original seed-11 recipe scored 58.33% for supervised S8 and 81.77% for S16 and projected 2,093.42 seconds. It failed the 80% supervised gate and the 1,800-second limit. The first amendment lowered the supervised threshold to 50%, set a 70% seed-11 S16 requirement and a 2,400-second cap, and added a three-seed S16 stability check. That recipe averaged 69.53% with a 26.82% result on seed 33, failing the zero-collapse rule.
@@ -193,7 +197,7 @@ Model weights, scans, logits, and floating-point stream state use MLX float32. H
 
 The independent audit reproduced the published JSON byte for byte and verified all 108 tests. The maximum absolute raw or Holm p-value error was `1.77e-13`. The six-arm targeted suite passed 188 cases under each of umasks 0077 and 0022 before freeze and after the held-out run.
 
-The earlier Host R full-suite optimizer-trace assertion reproduced on clean Showcase `3c28e2cd` (20 calls versus an expected maximum of two). Full Linux CPU suite verification for this wave is deferred to the VPS audit.
+The VPS Linux CPU full suite finished with 2,535 passed in 861.98s (0:14:21). The targeted suite finished with 188 passed under `umask 0077` (26.78s) and 188 passed under `umask 0022` (49.78s). The Host R WSL1 `test_optimizer_traces_once` failure also occurred on clean Showcase `3c28e2cd` (20 calls versus an expected maximum of two) and did not reproduce on VPS Linux.
 
 | Artifact | SHA-256 |
 | --- | --- |
