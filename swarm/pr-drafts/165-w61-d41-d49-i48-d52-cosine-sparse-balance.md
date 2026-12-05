@@ -1,0 +1,40 @@
+> **DRAFT FOR OWNER REVIEW — DO NOT OPEN ON `jrz97619761/test-model-thing` WITHOUT EXPLICIT APPROVAL**
+>
+> - **Fork Branch:** `Mehdi-Badawi/test-model-thing:feat/w61-d41-d49-i48-d52-cosine-sparse-balance` *(report `226cebf4b5831e66569afc8e72b60a5eea151193` on `origin`; certified final closure `ace4ed007c0a1a310e4c68243a6a3a89236c02c0` over `b9da0e3c25397ba1b264dbf3ec6d28eba77e35cf` on local VPS `fix/w61-closure2-b9da0e3c` pending external push/sync)* -> **Target:** `jrz97619761/test-model-thing:experiments`
+> - **Commit SHA:** `ace4ed007c0a1a310e4c68243a6a3a89236c02c0` *(2-commit closure `b9da0e3c -> ace4ed00` over held-out report `226cebf4b5831e66569afc8e72b60a5eea151193`, freeze `e12c7ad1bd74caea7d01f1df471608bd0eacaaf9`, certified Showcase base `e58ef9e9729b2bb5854ba57b4555a02e0a243709`; exact `0`-byte freeze diff on prereg & model vs `e12c7ad1`; exact `0`-byte diff on runner & report vs `b9da0e3c`; `0` `.local` emails; `0` `Co-Authored-By` trailers; `0` tracked `runs/` or `swarm/`)*
+> - **Cross-Family Audit Verdict:** **`APPROVED` (`10/10`, `0 Blocker / 0 Major / 0 Minor / 0 Info`)** (`VPS-REAUDIT2-CODEX-W61`, `mcp:f4bbf415-6148-4ad6-9b2e-7fb228f38ef9`, `codex/gpt-6.2-sol medium serviceTier=default`, **`4,840 passed, 0 failed, 0 skipped` in `20m 47s`** natively on Linux VPS CPU, `test/model/test_model.py::test_optimizer_traces_once 1 passed`, `umask 0077`: `80 passed`, `umask 0022`: `80 passed`, exact `controls_sha256`, verbatim `6/6` 64-char LF `sha256sum`; prior Host R held-out `--mode audit` exited `0` with max Holm error `8.33e-16`)
+
+# PR Title: `D#41 × D#49 × I#48 × D#52`: Cosine Read-Write Normalization & Sparse Slot Load-Balancing Over Soft-KV in Real `V = 1,025` BPE + Tied `ResHead` Under Zero Positional Cues (`1,200` Updates, `n = 8`)
+
+## Summary & Held-Out Results (`(9999001, 9999012, 9999023, 9999034, 9999045, 9999056, 9999067, 9999078)`, `n = 8`, `df = 7`, `1,858.16 s <= 2,400 s` vs `1,864.9 s` Projection, `1,200` Updates, `b_gate = -3.0`, `λ_bal = 1.0`, Lag Caps `(64, 88, 156)`)
+Wave 61 (`feat/w61-d41-d49-i48-d52-cosine-sparse-balance`) evaluates a true 2×2 factorial extending Wave 60's decoupled recall-only memory bottleneck and short-to-long lag curriculum `(64, 88, 156)` in real `V = 1,025` BPE (`3,374` UTF-8 bytes / `1,463` scored targets) across matched zero-position-cue architectures: Factor A (`cosine_read`: unit-norm Q/K + learnable softplus temperature starting at `4.0`, `+1` scalar param, `+0 B` state) and Factor B (`sparse_balance`: sparser admission bias `b_gate = -3.0` + Switch-style recall-only slot load-balance regularizer `L_bal` at `λ_bal = 1.0`, `+0` params):
+1. **Honest Recall Gate Failure (`8/8` Collapses `< 40%` Across All Label-Free Arms):** None of the unsupervised Soft-KV arms escaped the initial multiplicative saddle at `1,200` updates. Every non-oracle seed stayed in `22.02%–26.67%` beyond-window (`25–156`) recall: `pure_gdn_untied` `25.05%`, `reshead_soft_kv_s16_w60_ref` `24.73%`, `reshead_soft_kv_s16_cosine_read` `24.35%`, `reshead_soft_kv_s16_sparse_balance` `24.97%`, and `reshead_soft_kv_s16_cosine_sparse_balance` (primary) **`25.25%`** (`+0.53 pp` vs `w60_ref`, `raw p = 0.0884, Holm p = 1.0000`; `+0.20 pp` vs `pure_gdn_untied`, `Holm p = 1.0000`; `8/8` seeds collapsed `< 40%`). Meanwhile the supervised in-place oracle `sup_inplace_s16_reshead` scored **`100.00%`** beyond-window recall (`0.00%` Stale-4, `0/8` collapses, `+74.75 pp` vs primary, `Holm p = 0.0000`).
+2. **Both Prose Bounds Passed (`Holm p < 0.002` vs Pure GDN):** Paired one-sided 90% prose BPB upper bounds PASSED for the primary arm against both baselines (`-0.19930 BPB <= +0.05` vs `pure_gdn_untied` and `-0.01019 BPB <= +0.05` vs `w60_ref`). Mean prose BPB improved to **`3.39438`** on primary vs `3.43558` on `w60_ref` (`-0.04119 BPB`, `Holm p = 0.9195`) and `3.63661` on `pure_gdn_untied` (`-0.24223 BPB`, `t = -7.984, raw p = 0.0001, Holm p < 0.002` [`0.0010`]). This negative recall result directly isolated the value-readout & key-query saddles tested in Waves 62–64.
+
+### Held-Out Recall, Overwrite Selectivity, Prose & Untrained Controls (`n = 8`, `df = 7`, `3,374` Bytes / `1,463` BPE Targets)
+| Arm | Params | `16–24` | `25–64` | `65–104` | `105–156` | `25–156` | `Latest-4` | `Stale-4` | `Latest-2` | Prose BPB | Untrained Max |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `pure_gdn_untied` | `31,087` | `25.98%` | `25.95%` | `24.04%` | `24.99%` | `25.05%` | `25.17%` | `24.98%` | `50.17%` | `3.63661` | `28.99%` |
+| `reshead_soft_kv_s16_w60_ref` | `16,988` | `25.69%` | `24.73%` | `24.71%` | `24.70%` | `24.73%` | `24.66%` | `25.93%` | `49.90%` | `3.43558` | `32.04%` |
+| `reshead_soft_kv_s16_cosine_read` | `16,989` | `28.21%` | `24.00%` | `24.72%` | `24.51%` | `24.35%` | `25.22%` | `25.71%` | `50.46%` | `3.43292` | `32.04%` |
+| `reshead_soft_kv_s16_sparse_balance` | `16,988` | `24.39%` | `25.21%` | `24.54%` | `25.11%` | `24.97%` | `25.02%` | `25.66%` | `49.27%` | `3.41266` | `32.04%` |
+| `reshead_soft_kv_s16_cosine_sparse_balance` | `16,989` | `27.11%` | `25.29%` | `25.14%` | `25.39%` | `25.25%` | `25.49%` | `24.46%` | `50.00%` | `3.39438` | `32.04%` |
+| `sup_inplace_s16_reshead` | `16,988` | **`100.00%`** | **`100.00%`** | **`100.00%`** | **`100.00%`** | **`100.00%`** | **`100.00%`** | **`0.00%`** | **`100.00%`** | `3.40229` | `31.25%` |
+
+## Cross-Family Audit (`APPROVED`, `10/10`, `0/0/0/0`)
+- **Final Closure Verification (`VPS-REAUDIT2-CODEX-W61`):** `codex/gpt-6.2-sol medium serviceTier=default` verified exact ancestry (`e58ef9e9 -> e12c7ad1 -> 226cebf4 -> b9da0e3c -> ace4ed00`), `0`-byte freeze diff on prereg & model vs `e12c7ad1`, `0`-byte diff on runner & report vs `b9da0e3c`, closure of `_terminate_pool` (no early return after `terminate_workers()`, bounded grace join -> `kill_workers()`/`proc.kill()` -> reap -> `shutdown(wait=clean, cancel_futures=True)`, tested on both real SIGTERM-ignoring worker and simulated Python 3.14 pool) and `_verify_closure_lineage` (per-commit walk across `report..head` rejecting merges, empty commits, and intermediate prohibited edits+reverts), exact `controls_sha256` (`bfc8419cc18a5ba9dc31a25109d06e3d1b674791e3d6d0286d02beedbf14cb8b`), `80 passed` (`umask 0077` & `0022`), `test_optimizer_traces_once 1 passed`, and **`4,840 passed, 0 failed, 0 skipped` in `20m 47s`** natively on Linux VPS CPU.
+
+## Verified LF SHA-256 Manifest (`ace4ed007c0a1a310e4c68243a6a3a89236c02c0`)
+- **Freeze Commit:** `e12c7ad1bd74caea7d01f1df471608bd0eacaaf9` (parent `e58ef9e9729b2bb5854ba57b4555a02e0a243709`; held-out report `226cebf4b5831e66569afc8e72b60a5eea151193`; closure `b9da0e3c25397ba1b264dbf3ec6d28eba77e35cf -> ace4ed007c0a1a310e4c68243a6a3a89236c02c0`).
+- **Held-Out Artifacts (Host R untracked, `--mode audit` `exit 0`, Student-t & Holm max abs error `8.33e-16`):**
+  - `journal_sha256`: `2d4b42dfb990f61d20438a31581a1997d856168040a4274399c3004f3600c1bc`
+  - `payload_sha256`: `9c601e3acfe2735e38793018262d3f0447f04a600ea4e7e17f16e65ba9225aab`
+  - `controls_sha256`: `bfc8419cc18a5ba9dc31a25109d06e3d1b674791e3d6d0286d02beedbf14cb8b`
+  - `calibration_sha256`: `65358d6350c98cb9fd67817ffa53ddd9d08ef5c68493b09b669419318db939c4`
+- **Tracked HEAD Files (`ace4ed007c0a1a310e4c68243a6a3a89236c02c0`, verbatim `sha256sum`, `0` CR, `0` BOM):**
+  - `docs/w61-d41-d49-i48-d52-cosine-sparse-balance-prereg.md`: `911f2497f5216e2df924132ea0d5e17f5e8c6f7d0fde9597f1e53154e9fd3523` *(0B diff vs freeze)*
+  - `docs/w61-d41-d49-i48-d52-cosine-sparse-balance.md`: `a507bc0583ba5e4411475e59db53b1f09dbab64947efeec5e3156c937dbdb3cf`
+  - `scripts/run_w61_cosine_sparse_balance.py`: `b46cf446e4aa51a954ad79e04ae5615bbd55139f1c60deefee3489766f9254a`
+  - `src/tmt/model/w61_cosine_sparse_balance.py`: `ad07d01a1b6e4cb008aa03d7814f40d2dccfe58adf7f1040614841d7b36a1a9f` *(0B diff vs freeze)*
+  - `src/tmt/runtime/w61_cosine_sparse_balance.py`: `450bf481523893d8badcaa6b920a35577d4a82a5873989551a9ac80f0062963e`
+  - `test/runtime/test_w61_cosine_sparse_balance.py`: `80c4c9afe6613cc3395b3e082c1b323cdb5da7510d7fceadee9725164922c194`
