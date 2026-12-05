@@ -1,6 +1,6 @@
 # Upstream TMT GitHub Discussions & Partner Ideas Log (`jrz97619761/test-model-thing`)
 
-> **Last Checked:** `2026-12-05T18:14Z` (`2026-12-05 12:14 CST`, Wake #152) via strictly read-only GitHub GraphQL query on `jrz97619761/test-model-thing` (`DISCUSSIONS=9`, `OPEN_ISSUES=20`, `OPEN_PRS=1`, `defaultBranchRef: experiments @ 7e3d93afa0de7b8de59c4b4189180ddf479db074`; **`0` new upstream changes** since Wake #149; latest remains **`D#56`** [`15:41:09Z`], **`D#51`** [`12:49:50Z`], **`I#55`** [`07:06:18Z`], **`I#54`** [`06:42:35Z`], `D#41` [`2026-12-03T14:03:04Z`], & `PR#39` [`13:48:36Z`]; **`0` upstream writes**).
+> **Last Checked:** `2026-12-05T18:59Z` (`2026-12-05 12:59 CST`, Wake #153) via strictly read-only GitHub GraphQL query on `jrz97619761/test-model-thing` (`DISCUSSIONS=9`, `OPEN_ISSUES=20`, `OPEN_PRS=1`, `defaultBranchRef: experiments @ 7e3d93afa0de7b8de59c4b4189180ddf479db074`; **`0` new upstream changes** since Wake #149; latest remains **`D#56`** [`15:41:09Z`], **`D#51`** [`12:49:50Z`], **`I#55`** [`07:06:18Z`], **`I#54`** [`06:42:35Z`], `D#41` [`2026-12-03T14:03:04Z`], & `PR#39` [`13:48:36Z`]; **`0` upstream writes**).
 > **Policy:** **Strictly Read-Only Monitoring (Restored for Future Wakes).** Never post comments, open discussions, open PRs, or push to `upstream` (`jrz97619761/test-model-thing`) without explicit owner approval (the `2026-12-02T15:38:41Z–44Z` updates on `D#45`, `D#51`, and `D#41` were explicitly authorized by Mehdi). All continual-learning and architecture work we developed is unrestricted TMT work and is actively directed to test and advance our partners' ideas across the swarm.
 
 ---
@@ -98,7 +98,7 @@
      - `ProfessionalBeginner` (`13:50:28Z`, edited `13:50:50Z`): agreed to test with the AMD port, asked for specific test targets, and disclosed partial reliance on LLM/AI assistance.
      - `jrz97619761` (`13:53:10Z`): explicitly welcomed LLM-assisted testing/experimentation (*"you can use LLM support, I'm OK with that. as long as we can get some results and also some new ideas as to where to experiment next :)"*).
      - `ProfessionalBeginner` (`15:41:09Z`, new in Wake #149): acknowledged with *"alright!"*.
-   - **Alignment:** Strictly read-only monitoring; confirms our MLX-based PR draft stack (`#01–#172`, covering batching, benchmarking, RNN blocks, Titans) aligns directly with TMT's short-to-medium-term roadmap while keeping tests CPU-safe & backend-dispatch-clean (consistent with `W28` hardware-agnostic ops backend dispatch) and tracking `experiments` vs upcoming `PR#39` -> `stable` branch transition.
+   - **Alignment:** Strictly read-only monitoring; confirms our MLX-based PR draft stack (`#01–#172`, covering batching, benchmarking, RNN blocks, Titans) aligns directly with TMT's short-to-medium-term roadmap while keeping tests CPU-safe & backend-dispatch-clean (consistent with `W28` hardware-agnostic ops backend dispatch) and tracking `experiments` vs upcoming `PR#39` -> `stable` branch transition. Directly launching **Wave 72 `VPS-W72-CODEX-D56-D49-RNN-BLOCKS-TITANS-BENCHMARK` (`10014001..10014078`, `tmt0`, `gdn`, `minGRU`, `mamba2_ssd_lite`, `titans_neural_mem`, `gdn_titans_cms_hybrid`) ACTIVE ON VPS!**
 
 ---
 
