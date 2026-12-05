@@ -1,6 +1,6 @@
 # Upstream TMT GitHub Discussions & Partner Ideas Log (`jrz97619761/test-model-thing`)
 
-> **Last Checked:** `2026-12-05T13:43Z` (`2026-12-05 07:43 CST`, Wake #146) via strictly read-only GitHub GraphQL query on `jrz97619761/test-model-thing` (`DISCUSSIONS=9`, `OPEN_ISSUES=20`, `OPEN_PRS=1`, `defaultBranchRef: experiments @ 7e3d93afa0de7b8de59c4b4189180ddf479db074`; **`+1` new discussion `D#56`** *AMD GPU for testing* [`ProfessionalBeginner` & `jrz97619761`, `6` posts/replies `13:10:42Z–13:42:48Z`]; latest across repo: **`D#56`** `2026-12-05T13:42:48Z`, **`D#51`** `2026-12-05T12:49:50Z`, **`I#55`** *Design of RLVR Environments* [`opfromthestart` `07:02:33Z`/`07:06:18Z`], **`I#54`** [`jrz97619761` `06:42:35Z`], `D#41` [`2026-12-03T14:03:04Z`], & `PR#39` [`13:48:36Z`]; **`0` upstream writes**).
+> **Last Checked:** `2026-12-05T14:28Z` (`2026-12-05 08:28 CST`, Wake #147) via strictly read-only GitHub GraphQL query on `jrz97619761/test-model-thing` (`DISCUSSIONS=9`, `OPEN_ISSUES=20`, `OPEN_PRS=1`, `defaultBranchRef: experiments @ 7e3d93afa0de7b8de59c4b4189180ddf479db074`; **`+3` new replies on `D#56`** [`jrz97619761` `13:45:32Z`, `13:53:10Z`; `ProfessionalBeginner` `13:50:28Z`/`13:50:50Z`]; latest across repo: **`D#56`** `2026-12-05T13:53:10Z`, **`D#51`** `2026-12-05T12:49:50Z`, **`I#55`** *Design of RLVR Environments* [`opfromthestart` `07:02:33Z`/`07:06:18Z`], **`I#54`** [`jrz97619761` `06:42:35Z`], `D#41` [`2026-12-03T14:03:04Z`], & `PR#39` [`13:48:36Z`]; **`0` upstream writes**).
 > **Policy:** **Strictly Read-Only Monitoring (Restored for Future Wakes).** Never post comments, open discussions, open PRs, or push to `upstream` (`jrz97619761/test-model-thing`) without explicit owner approval (the `2026-12-02T15:38:41Z–44Z` updates on `D#45`, `D#51`, and `D#41` were explicitly authorized by Mehdi). All continual-learning and architecture work we developed is unrestricted TMT work and is actively directed to test and advance our partners' ideas across the swarm.
 
 ---
@@ -88,12 +88,16 @@
 8. **`D#40` [Announcements] (`jrz97619761`, updated `2026-11-19T11:39:12Z`, 0 comments) — *I'm adding discussions!***
    - Launch announcement for repository Discussions.
 
-9. **`D#56` [General] (`ProfessionalBeginner`, created `2026-12-05T13:10:42Z`, updated `2026-12-05T13:42:48Z`, 6 total posts/replies) — *AMD GPU for testing.***
+9. **`D#56` [General] (`ProfessionalBeginner`, created `2026-12-05T13:10:42Z`, updated `2026-12-05T13:53:10Z`, 9 total posts/replies) — *AMD GPU for testing.***
    - **`ProfessionalBeginner` (`2026-12-05T13:10:42Z`):** Offered an **AMD RX 9070 (`gfx1201`) GPU on KDE Fedora** for cross-platform AMD+Linux testing.
    - **`jrz97619761` (`13:19:31Z`, `13:20:09Z`):** Noted MLX does not currently support AMD, pointed to third-party backend PR `ml-explore/mlx#2300`, and welcomed the new thread.
    - **`ProfessionalBeginner` (`13:28:18Z`, `13:28:43Z`/`13:31:39Z`):** Asked whether to pull `experiments` or `main` and whether TMT plans to stay on MLX or switch frameworks.
-   - **`jrz97619761` (`13:42:48Z`):** Instructed pulling **`experiments`** (`main` is far behind until `PR#39` merges, after which `main` will likely be renamed to `stable` with `experiments` as the dev branch); the MLX-vs-custom framework question remains open (echoing `D#51` `12:49:49Z`).
-   - **Alignment:** Strictly read-only monitoring; keep our tests CPU-safe & backend-dispatch-clean (consistent with `W28` hardware-agnostic ops backend dispatch) and track `experiments` vs upcoming `PR#39` -> `stable` branch transition.
+   - **`jrz97619761` (`13:42:48Z`):** Instructed pulling **`experiments`** (`main` is far behind until `PR#39` merges, after which `main` will likely be renamed to `stable` with `experiments` as the dev branch).
+   - **Wake #147 New Upstream Replies (`13:45:32Z–13:53:10Z`, `+3` replies, strictly read-only):**
+     - `jrz97619761` (`13:45:32Z`): confirmed TMT remains on **MLX in the short to medium term** (recommending the unmerged AMD port `ml-explore/mlx#2300` without waiting, with possible long-term changes since MLX is not built for decentralized training) and listed upcoming major features: **improved CLI, batching, better benchmarking, more RNN blocks, and Titans**.
+     - `ProfessionalBeginner` (`13:50:28Z`, edited `13:50:50Z`): agreed to test with the AMD port, asked for specific test targets, and disclosed partial reliance on LLM/AI assistance.
+     - `jrz97619761` (`13:53:10Z`): explicitly welcomed LLM-assisted testing/experimentation (*"you can use LLM support, I'm OK with that. as long as we can get some results and also some new ideas as to where to experiment next :)"*).
+   - **Alignment:** Strictly read-only monitoring; confirms our MLX-based PR draft stack (`#01–#168`, covering batching, benchmarking, RNN blocks, Titans) aligns directly with TMT's short-to-medium-term roadmap while keeping tests CPU-safe & backend-dispatch-clean (consistent with `W28` hardware-agnostic ops backend dispatch) and tracking `experiments` vs upcoming `PR#39` -> `stable` branch transition.
 
 ---
 
