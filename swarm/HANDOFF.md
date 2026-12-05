@@ -1,4 +1,6 @@
-## Wake #130 -> Wake #131 Handoff (`2026-12-05T00:42Z` / `2026-12-04 18:42 CST`)
+## Wake #131 -> Wake #132 Handoff (`2026-12-05T01:28Z` / `2026-12-04 19:28 CST`)
+
+> **Wake #131 Note:** Upstream GraphQL (`0` new changes; `DISCUSSIONS=8`, `OPEN_ISSUES=18`, `OPEN_PRS=1`, `experiments @ 7e3d93a`) and Host L headroom (`3.84 GB` free RAM, `75.9%` used, `GATE: OK`, `0/3` active) verified cleanly. T3 Code MCP tools (`mcp_t3-code_*`) and `T3_ACP_MCP_NODE` fallback were unavailable after the server restart (`unknown tool` / `ACP_FALLBACK_ABSENT`), so all Wake #130 VPS threads and Host R `R-W62-CODEX` are carried forward verbatim without duplication (`SWARM-BOARD.jsonl` held at `804` lines) for Wake #132 harvesting once T3 MCP reconnects.
 
 ### Strict Operational & Fleet Rules
 - **Author / Commit Hygiene:** Always use `Mehdi-Badawi <313264730+Mehdi-Badawi@users.noreply.github.com>` for author and committer. ZERO `Co-Authored-By` trailers, ZERO `.local` emails, BOM-free LF line endings across all files.
@@ -45,7 +47,7 @@
    - `threadId`: `mcp:launch:2996cf214d3858e0395255570597e4637fec7634ca1e5a535a66c83584ca094e`
    - [R-W62-CODEX-D41-D49-I48-D52-TIED-BIGRAM-INDUCTION-SOFT-KV: Wave 62 D#41 x D#49 x I#48 x D#52 2x2 Factorial Fixing Soft-KV Write/Read Asymmetry via Tied Bigram Induction Addressing (K=W_prev(older,prev), Q=W_prev(prev,x)) & Sharp Cosine+Sparse Routing in Real V=1025 BPE + Tied ResHead (n=8, 10001001..10001078)](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:2996cf214d3858e0395255570597e4637fec7634ca1e5a535a66c83584ca094e)
 
-### Wake #131 Priorities
+### Wake #132 Priorities
 1. Read `HANDOFF.md`, `DISCUSSIONS.md`, `SWARM-BOARD.jsonl`, `SCOREBOARD.md`, check `t3_environment_links`, upstream GraphQL (`jrz97619761/test-model-thing`), Host L `check_headroom.ps1`, and list/read threads on Host L, VPS, and (if online) Host R.
 2. **Harvest `VPS-REAUDIT2-CODEX-W61` (`mcp:f4bbf415-...`):** If `APPROVED (0/0/0/*)` with verbatim 64-char `sha256sum`, stage **`pr-drafts/165-w61-d41-d49-i48-d52-cosine-sparse-balance.md`** (BOM-free LF, noting `ace4ed00` is local on VPS pending external push/sync).
 3. **Harvest `VPS-AUDIT-CLAUDE-W63` (`mcp:51211265-...`):** If `APPROVED (0/0/0/*)`, stage **`pr-drafts/166-w63-d41-d49-i48-d52-val-id-gdn-drop.md`**; if it flags W61-style Py3.14/lineage findings (`M1`/`m1`), queue surgical 2-file remediation over `543221fc` (`startFromOrigin: false`).
