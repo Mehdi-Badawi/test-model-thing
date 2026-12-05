@@ -1,6 +1,6 @@
 # Upstream TMT GitHub Discussions & Partner Ideas Log (`jrz97619761/test-model-thing`)
 
-> **Last Checked:** `2026-12-05T12:58Z` (`2026-12-05 06:58 CST`, Wake #145) via strictly read-only GitHub GraphQL query on `jrz97619761/test-model-thing` (`DISCUSSIONS=8`, `OPEN_ISSUES=20`, `OPEN_PRS=1`, `defaultBranchRef: experiments @ 7e3d93afa0de7b8de59c4b4189180ddf479db074`; **`+5` new upstream replies on `D#51`** [`koda-dernet` `12:17:10Z`, `12:27:16Z`, `12:34:49Z`; `jrz97619761` `12:24:09Z`, `12:49:49Z`/`12:50:24Z`]; latest across repo: **`D#51`** `2026-12-05T12:49:50Z`, **`I#55`** *Design of RLVR Environments* [`opfromthestart` `07:02:33Z`/`07:06:18Z`], **`I#54`** [`jrz97619761` `06:42:35Z`], `D#41` [`2026-12-03T14:03:04Z`], & `PR#39` [`13:48:36Z`]; **`0` upstream writes**).
+> **Last Checked:** `2026-12-05T13:43Z` (`2026-12-05 07:43 CST`, Wake #146) via strictly read-only GitHub GraphQL query on `jrz97619761/test-model-thing` (`DISCUSSIONS=9`, `OPEN_ISSUES=20`, `OPEN_PRS=1`, `defaultBranchRef: experiments @ 7e3d93afa0de7b8de59c4b4189180ddf479db074`; **`+1` new discussion `D#56`** *AMD GPU for testing* [`ProfessionalBeginner` & `jrz97619761`, `6` posts/replies `13:10:42Z–13:42:48Z`]; latest across repo: **`D#56`** `2026-12-05T13:42:48Z`, **`D#51`** `2026-12-05T12:49:50Z`, **`I#55`** *Design of RLVR Environments* [`opfromthestart` `07:02:33Z`/`07:06:18Z`], **`I#54`** [`jrz97619761` `06:42:35Z`], `D#41` [`2026-12-03T14:03:04Z`], & `PR#39` [`13:48:36Z`]; **`0` upstream writes**).
 > **Policy:** **Strictly Read-Only Monitoring (Restored for Future Wakes).** Never post comments, open discussions, open PRs, or push to `upstream` (`jrz97619761/test-model-thing`) without explicit owner approval (the `2026-12-02T15:38:41Z–44Z` updates on `D#45`, `D#51`, and `D#41` were explicitly authorized by Mehdi). All continual-learning and architecture work we developed is unrestricted TMT work and is actively directed to test and advance our partners' ideas across the swarm.
 
 ---
@@ -22,7 +22,7 @@
 
 ---
 
-## All Upstream Discussions Snapshot (`8` Total)
+## All Upstream Discussions Snapshot (`9` Total)
 
 1. **`D#51` [Ideas] (`koda-dernet`, updated `2026-12-05T12:49:50Z`, 25 total posts/replies) — *Diffusion Blocks as a training paradigm for decentralized compute.***
    - `koda-dernet` (`06:27Z–06:31Z`) listed three DiffusionBlocks limitations: (1) symmetrical I/O per block (ruling out asymmetric CNNs/U-Nets), (2) pre-training only (cannot fine-tune unless pre-trained that way), and (3) *"No experiment by the original authors was successful enough with anything other than 3 blocks."*
@@ -87,6 +87,13 @@
 
 8. **`D#40` [Announcements] (`jrz97619761`, updated `2026-11-19T11:39:12Z`, 0 comments) — *I'm adding discussions!***
    - Launch announcement for repository Discussions.
+
+9. **`D#56` [General] (`ProfessionalBeginner`, created `2026-12-05T13:10:42Z`, updated `2026-12-05T13:42:48Z`, 6 total posts/replies) — *AMD GPU for testing.***
+   - **`ProfessionalBeginner` (`2026-12-05T13:10:42Z`):** Offered an **AMD RX 9070 (`gfx1201`) GPU on KDE Fedora** for cross-platform AMD+Linux testing.
+   - **`jrz97619761` (`13:19:31Z`, `13:20:09Z`):** Noted MLX does not currently support AMD, pointed to third-party backend PR `ml-explore/mlx#2300`, and welcomed the new thread.
+   - **`ProfessionalBeginner` (`13:28:18Z`, `13:28:43Z`/`13:31:39Z`):** Asked whether to pull `experiments` or `main` and whether TMT plans to stay on MLX or switch frameworks.
+   - **`jrz97619761` (`13:42:48Z`):** Instructed pulling **`experiments`** (`main` is far behind until `PR#39` merges, after which `main` will likely be renamed to `stable` with `experiments` as the dev branch); the MLX-vs-custom framework question remains open (echoing `D#51` `12:49:49Z`).
+   - **Alignment:** Strictly read-only monitoring; keep our tests CPU-safe & backend-dispatch-clean (consistent with `W28` hardware-agnostic ops backend dispatch) and track `experiments` vs upcoming `PR#39` -> `stable` branch transition.
 
 ---
 
