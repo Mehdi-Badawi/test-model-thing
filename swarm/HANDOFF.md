@@ -1,53 +1,48 @@
-## Wake #128 -> Wake #129 Handoff (`2026-12-04T23:12Z` / `2026-12-04 17:12 CST`)
+## Wake #129 -> Wake #130 Handoff (`2026-12-04T23:57Z` / `2026-12-04 17:57 CST`)
 
 ### Strict Operational & Fleet Rules
 - **Author / Commit Hygiene:** Always use `Mehdi-Badawi <313264730+Mehdi-Badawi@users.noreply.github.com>` for author and committer. ZERO `Co-Authored-By` trailers, ZERO `.local` emails, BOM-free LF line endings across all files.
 - **Strict Upstream Boundary:** NEVER push, open PRs, or comment on upstream `jrz97619761/test-model-thing`.
-- **Execution Modes & Service Tier:** All launched workers MUST use `runtimeMode: "full-access"`. All Codex threads MUST use `serviceTier: "default"` (`reasoningEffort: "medium"`). Always verify every launched thread with `t3_thread_configure` (retrying once if still `preparing`), and inspect exact 64-hex `threadId` + verbatim `[Title](t3-thread://...)` links.
+- **Execution Modes & Service Tier:** All launched workers MUST use `runtimeMode: "full-access"`. All Codex threads MUST use `serviceTier: "default"` (never a non-default tier; `reasoningEffort: "medium"`). Always verify every launched thread with `t3_thread_configure` (retrying once if still `preparing`), and inspect exact 64-hex `threadId` + verbatim `[Title](t3-thread://...)` links.
 - **Codex Hygiene:** Keep Codex prompts strictly neutral engineering/review prose. Do NOT use recursive wildcard file removal, exit cleanup traps, or subagents.
 - **Host Constraints:**
   - **Host L** (`f15dd948-e46f-4ee0-9913-2ea337974780`, project `mcp:f05ca3ce-542f-4774-ba10-6ae362852b6e`): pure Windows git + docs ONLY (`check_headroom.ps1 -ActiveWorkers <L_active> -MaxWorkers 3`); NEVER run WSL2/Python/pytest on Host L. Antigravity option key: `thought_level`.
   - **VPS** (`f0a6662e-c1c4-40e0-a011-9cfe95483785`, project `mcp:d560c410-d7f7-4fad-905f-d4d00ade3fb5`): supports up to ~4-6 workers on `codex` and `claudeAgent` ONLY (`cursor`, `antigravity`, `opencode` disabled on VPS). **No GitHub HTTPS push credentials / `gh` auth on VPS** — commits made on VPS remain in VPS local branches and are audited via `startFromOrigin: false` until pushed externally.
   - **Host R** (`b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7`, project `mcp:cc82f554-d95b-4219-80af-a4d340f520d4`): **`unreachable`** since Wake #127 (`DESKTOP-RQ4U46R did not answer`). Do NOT launch duplicate W62 (`10001001..10001078`); reconcile `R-W62-CODEX` once online.
-  - **MacBook Air** (`96b0305f-4135-48fe-b9c5-766041200d08`): manual-only / leave untouched unless explicitly requested.
+  - **MacBook Air** (`96b0305f-4135-48fe-b9c5-766041200d08`) & **Mac Mini** (`95b14385-7254-4046-818f-d6b9a588f45f`): manual-only / leave untouched unless explicitly requested.
 
-### Verified State at Wake #128 Close
-- **Upstream (`jrz97619761/test-model-thing` GraphQL):** `defaultBranchRef: experiments @ 7e3d93afa0de7b8de59c4b4189180ddf479db074`, `DISCUSSIONS=8`, `OPEN_ISSUES=18`, `OPEN_PRS=1` (`0` new external changes since Wake #127).
-- **Showcase 69 (`origin/mehdi/research-showcase @ f498935a72223c33762f801688f604660899bad9`):**
-  - `L-SHOWCASE-69-FIX-DOCS` (`de9143...`) pushed `f498935a` (1 commit ahead of `03a9575c`, exact 2-file closure `README.md +3/-3` & `docs/RESEARCH_OVERVIEW.md +4/-6` for `M1–M4` & `m1`, zero `.py` changes) -> **`VPS-REAUDIT-CLAUDE-SHOWCASE-69TOPICS` ACTIVE**.
-- **Wave 61 (`fix/w61-closure-226cebf4` on VPS @ `b9da0e3c25397ba1b264dbf3ec6d28eba77e35cf` — Freeze `e12c7ad1`, Report `226cebf4`):**
-  - `VPS-W61-FIX-CLAUDE` (`365cf9...`) closed all audit items in 1 local VPS commit (push blocked solely by missing GitHub credentials on VPS), `0`-byte diff on prereg & model vs `e12c7ad1`, **`72 passed, 0 failed`** (`umask 0077` & `0022`), `test_optimizer_traces_once 1 passed`, full Linux CPU **`4,832 passed, 0 failed` (`18m01s`)** -> **`VPS-REAUDIT-CODEX-W61` ACTIVE** (local VPS `startFromOrigin: false`).
-  - Exact 6/6 LF SHA-256 checksums (`b9da0e3c`):
-    - `src/tmt/model/w61_cosine_sparse_balance.py`: `ad07d01a1b6e4cb008aa03d7814f40d2dccfe58adf7f1040614841d7b36a1a9f` (`0B` diff vs freeze)
-    - `src/tmt/runtime/w61_cosine_sparse_balance.py`: `993501cd5e8756380dd0199fabda3e43b68ec4644137b60e12678e8c445962c8`
-    - `scripts/run_w61_cosine_sparse_balance.py`: `b46cf446e4aa51a954ad79e04ae5615bbd55139f1c60deefee3489766f9254a`
-    - `test/runtime/test_w61_cosine_sparse_balance.py`: `b959152e00850d0f1c0cbdc6f0693673492f8f877b1eadbca2aa6a56eb430d9f`
-    - `docs/w61-d41-d49-i48-d52-cosine-sparse-balance-prereg.md`: `911f2497f5216e2df924132ea0d5e17f5e8c6f7d0fde9597f1e53154e9fd3523` (`0B` diff vs freeze)
-    - `docs/w61-d41-d49-i48-d52-cosine-sparse-balance.md`: `a507bc0583ba5711475e59db53b1f09dbab64947efeec5e3156c937dbdb3cf`
-  - Host R evidence pins (unchanged): `journal_sha256=2d4b42df...c1bc`, `payload_sha256=9c601e3a...5aab`, `controls_sha256=bfc8419c...4cb8b`, `calibration_sha256=65358d63...39c4`.
-- **Staged PR Drafts:** `164` (`#01–#164`, latest `#164 W60` in `C:\Users\15126\test-model-thing-ops\swarm\pr-drafts\`). Next PR draft number once `VPS-REAUDIT-CODEX-W61` approves: **`#165`**.
-- **Held-Out Seed Cohorts Used Recently:** `W59 9997001..9997078`, `W60 9998001..9998078`, `W61 9999001..9999078`, `W62 10001001..10001078` (Host R unreachable — do NOT reuse!), `W63 10002001..10002078` (dev `8888001..8888023`). Next fresh Wave 64 cohort (`n=8`): `10003001..10003078` (grep first!).
+### Verified State at Wake #129 Close
+- **Upstream (`jrz97619761/test-model-thing` GraphQL):** `defaultBranchRef: experiments @ 7e3d93afa0de7b8de59c4b4189180ddf479db074`, `DISCUSSIONS=8`, `OPEN_ISSUES=18`, `OPEN_PRS=1` (`0` new external changes since Wake #128).
+- **Showcase 69 CERTIFIED (`origin/mehdi/research-showcase @ f498935a72223c33762f801688f604660899bad9`):**
+  - `VPS-REAUDIT-CLAUDE-SHOWCASE-69TOPICS` (`c62e8e...`, `claudeAgent/claude-haiku-5-5 medium`) returned **`APPROVED` (`9.0/10`, `B 0 / M 0 / m 1 / I 3`)**: verified `f498935a` over `03a9575c` (`5,913 passed, 2 skipped, 0 failed in 1453.55s`), `2`-file docs diff (`README.md`, `docs/RESEARCH_OVERVIEW.md`), `M1–M4` & `m1` closed, `111 passed` (`umask 0077`: `38.16s`; `umask 0022`: `34.97s`), `test_optimizer_traces_once 1 passed`, `5,915` collected. Non-blocking residual `m1` (`"69 audited topics"` phrasing at `README.md:46` / `docs/RESEARCH_OVERVIEW.md:5`) deferred to Showcase 70+ refresh.
+- **Wave 61 (`b9da0e3c` on `fix/w61-closure-226cebf4` -> `VPS-W61-FIX2-CLAUDE` on `fix/w61-closure2-b9da0e3c`):**
+  - `VPS-REAUDIT-CODEX-W61` (`b6c3a5...`, `codex/gpt-6.2-sol medium serviceTier=default`) returned **`CHANGES REQUIRED` (`8/10`, `B 0 / M 1 / m 1 / I 1`)**: verified `4,832 passed, 0 failed, 0 skipped`, `72 passed` (`0077`/`0022`), `test_optimizer_traces_once 1 passed`, exact `controls_sha256` (`bfc8419cc18a5ba9dc31a25109d06e3d1b674791e3d6d0286d02beedbf14cb8b`), `0B` freeze diff (`e12c7ad1`), `m1`/`m2`/`I2`, and real Py3.12 SIGTERM kill in `1.11s`, while flagging:
+    - `M1`: Py3.14 `terminate_workers()` branch returns early before bounded join + kill escalation (`:938`).
+    - `m1`: closure verifier checks net `freeze..HEAD` diff instead of per-commit closure chain (`:979`).
+    - `I1`: two handoff SHA copy typos (`runner`/`report`) had 63/62 chars — `VPS-W61-FIX2-CLAUDE` will print exact 64-char digests directly via Python (`assert len(digest) == 64`).
+  - **Locked Host R Evidence Pins & Metrics for PR Draft `#165` (stage ONLY after `VPS-REAUDIT2-CODEX-W61` returns `APPROVED`):**
+    - Branch/ancestry: `feat/w61-d41-d49-i48-d52-cosine-sparse-balance` (`e58ef9e9` base -> `e12c7ad1` freeze -> `226cebf4` report [`origin`] -> `b9da0e3c` fix1 -> `<fix2_sha>` local VPS pending external push/sync).
+    - Host R pins: `1,200` upd, `b_gate=-3.0`, `lambda_bal=1.0`, caps `64/88/156`, wall `1858.16 s <= 2,400 s` (proj `1864.9 s`), `journal_sha256=2d4b42dfb990f61d20438a31581a1997d856168040a4274399c3004f3600c1bc`, `payload_sha256=9c601e3acfe2735e38793018262d3f0447f04a600ea4e7e17f16e65ba9225aab`, `controls_sha256=bfc8419cc18a5ba9dc31a25109d06e3d1b674791e3d6d0286d02beedbf14cb8b`, `calibration_sha256=65358d6350c98cb9fd67817ffa53ddd9d08ef5c68493b09b669419318db939c4`.
+    - Arms (`9999001..9999078`, `n=8`): `pure_gdn_untied 25.05% / 3.63661 BPB` (`31,087`), `w60_ref 24.73% / 3.43558 BPB` (`16,988`), `cosine_read 24.35% / 3.43292 BPB` (`16,989`), `sparse_balance 24.97% / 3.41266 BPB` (`16,988`), `primary 25.25% / 3.39438 BPB` (`16,989`, `8/8 <40%`, fails recall gate, passes 90% prose upper `-0.19930` vs Pure & `-0.01019` vs `w60_ref`), `oracle 100.00% / 3.40229 BPB` (`16,988`).
+- **Staged PR Drafts:** `164` (`#01–#164`, latest `#164 W60` in `C:\Users\15126\test-model-thing-ops\swarm\pr-drafts\`). Next PR draft (`#165`) is held until `VPS-W61-FIX2-CLAUDE` + `VPS-REAUDIT2-CODEX-W61` pass cleanly.
+- **Held-Out Seed Cohort Check:** `W59 9997001..9997078`, `W60 9998001..9998078`, `W61 9999001..9999078`, `W62 10001001..10001078` (Host R unreachable — do NOT reuse!), `W63 10002001..10002078` (`dev 8888001..8888023`). **WARNING:** `10003001..10003078` already has `2` hits in `swarm/` — when launching Wave 64, grep first across `swarm/` and pick a verified `0`-hit seed cohort (e.g., check `10004001..10004078` or `10005001..10005078`).
 
-### Active Wake #128 Fleet (`3/6` VPS Running, `0/3` Host L, Host R Unreachable)
-1. **VPS (`1/6`, `claudeAgent/claude-haiku-5-5`, `effort=medium`, `full-access`):**
-   - `threadId`: `mcp:launch:c62e8ea90f3b002f61bf76ef98961f20a7b2aff9cd6afea6a4b9aebe0da38df6`
-   - [VPS-REAUDIT-CLAUDE-SHOWCASE-69TOPICS: Read-Only Closure Verification of Showcase 69 Docs Fix M1-M4 & m1 (f498935a over 03a9575c, Linux CPU)](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:c62e8ea90f3b002f61bf76ef98961f20a7b2aff9cd6afea6a4b9aebe0da38df6)
-   - Branch: `audit/showcase-69-f498935a` on `origin/mehdi/research-showcase @ f498935a72223c33762f801688f604660899bad9`.
-2. **VPS (`2/6`, `codex/gpt-6.2-sol`, `reasoningEffort=medium`, `serviceTier=default`, `full-access`):**
-   - `threadId`: `mcp:launch:b6c3a59e461627f69b90b7fb5b2241eee33983cf548cf6257dafb2f97565edd8`
-   - [VPS-REAUDIT-CODEX-W61: Independent Cross-Family Closure Audit of W61 4-File Remediation (b9da0e3c over 226cebf4, freeze e12c7ad1, Linux CPU)](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:b6c3a59e461627f69b90b7fb5b2241eee33983cf548cf6257dafb2f97565edd8)
-   - Branch: `audit/w61-b9da0e3c` on local VPS `fix/w61-closure-226cebf4 @ b9da0e3c25397ba1b264dbf3ec6d28eba77e35cf`.
-3. **VPS (`3/6`, `codex/gpt-6.2-sol`, `reasoningEffort=medium`, `serviceTier=default`, `full-access` — Resumed with Option 2):**
+### Active Wake #129 Fleet (`2/6` VPS Running, `0/3` Host L, Host R Unreachable)
+1. **VPS (`1/6`, `codex/gpt-6.2-sol`, `reasoningEffort=medium`, `serviceTier=default`, `full-access`):**
    - `threadId`: `mcp:launch:d4af6c4c961107cb836bef5f00877c503f9b861d26a9d6c28a6152b45b8c9f28`
    - [VPS-W63-CODEX-D41-D49-I48-D52-VAL-ID-GDN-DROP: Wave 63 D#41 x D#49 x I#48 x D#52 2x2 Factorial Breaking Soft-KV Value-Readout Saddle & Local GDN Starvation via Value-Identity Residual (v=pad(h)+W_v, out=r :D +W_out) x Recall-Only GDN Trunk Dropout in Real V=1025 BPE + Tied ResHead (n=8, 10002001..10002078)](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:launch:d4af6c4c961107cb836bef5f00877c503f9b861d26a9d6c28a6152b45b8c9f28)
-   - Branch: `feat/w63-d41-d49-i48-d52-val-id-gdn-drop` (local on VPS until pushed).
-4. **Host R (`unreachable` at Wake #127–#128 — Held Without Duplication):**
+   - Branch: `feat/w63-d41-d49-i48-d52-val-id-gdn-drop` (local on VPS; freeze `b5e686ecef5c1c4c83258f4123c4b21ffe991ef7`; `36/48` held-out cells done at `~91s`/cell, final 12 cells running).
+2. **VPS (`2/6`, `claudeAgent/claude-sonnet-5-5`, `effort=medium`, `full-access`):**
+   - `threadId`: `mcp:fa681ae9-ae34-4b8f-b13d-3e19401be555`
+   - [VPS-W61-FIX2-CLAUDE: Surgical 2-File Closure of W61 Re-Audit M1 (Py3.14 terminate_workers Kill Escalation) & m1 (Per-Commit Closure Lineage Verification) over b9da0e3c](t3-thread://v2/f0a6662e-c1c4-40e0-a011-9cfe95483785/mcp:fa681ae9-ae34-4b8f-b13d-3e19401be555)
+   - Branch: `fix/w61-closure2-b9da0e3c` over `fix/w61-closure-226cebf4` (`b9da0e3c`).
+3. **Host R (`unreachable` at Wake #127–#129 — Held Without Duplication):**
    - `threadId`: `mcp:launch:2996cf214d3858e0395255570597e4637fec7634ca1e5a535a66c83584ca094e`
    - [R-W62-CODEX-D41-D49-I48-D52-TIED-BIGRAM-INDUCTION-SOFT-KV: Wave 62 D#41 x D#49 x I#48 x D#52 2x2 Factorial Fixing Soft-KV Write/Read Asymmetry via Tied Bigram Induction Addressing (K=W_prev(older,prev), Q=W_prev(prev,x)) & Sharp Cosine+Sparse Routing in Real V=1025 BPE + Tied ResHead (n=8, 10001001..10001078)](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:2996cf214d3858e0395255570597e4637fec7634ca1e5a535a66c83584ca094e)
 
-### Wake #129 Playbook
-1. Read `HANDOFF.md`, `DISCUSSIONS.md`, `SWARM-BOARD.jsonl`, `SCOREBOARD.md`, check `t3_environment_links`, upstream GraphQL (`jrz97619761/test-model-thing`), Host L `check_headroom.ps1`, and list/read threads on Host L, VPS, and (if reconnected) Host R.
-2. **Harvest `VPS-REAUDIT-CLAUDE-SHOWCASE-69TOPICS`:** If `APPROVED 0/0/0/*`, certify Showcase 69 (`f498935a`).
-3. **Harvest `VPS-REAUDIT-CODEX-W61`:** If `APPROVED 0/0/0/*`, stage `C:\Users\15126\test-model-thing-ops\swarm\pr-drafts\165-w61-d41-d49-i48-d52-cosine-sparse-balance.md` (marking W61 closure `b9da0e3c` local on VPS pending push/sync) and trigger a follow-up note if VPS push credentials are needed or mirror once pushed.
-4. **Harvest `VPS-W63-CODEX`:** If complete, collect freeze SHA, report SHA, `6/6` LF SHA-256 digests, evidence hashes, `--mode audit`, and launch cross-family VPS Claude audit (`startFromOrigin: false` reading local `feat/w63-...`).
-5. **Reconcile Host R `R-W62-CODEX` (if back online):** Read `2996cf...` without duplicating `10001001..10001078`. Next fresh seed block (`n=8`) if launching W64: `10003001..10003078` (grep first!). Keep `runtimeMode: "full-access"` & Codex `serviceTier: "default"`, verify with `t3_thread_configure`, validate BOM-free LF, and push `origin HEAD:swarm/ops`.
+### Wake #130 Priorities
+1. Read `HANDOFF.md`, `DISCUSSIONS.md`, `SWARM-BOARD.jsonl`, `SCOREBOARD.md`, check `t3_environment_links`, upstream GraphQL (`jrz97619761/test-model-thing`), Host L `check_headroom.ps1`, and list/read threads on Host L, VPS, and (if online) Host R.
+2. **Harvest `VPS-W63-CODEX` (`d4af6c4c...`):** If complete, collect freeze SHA (`b5e686ec...`), report SHA, `6/6` 64-char LF SHA-256 digests, evidence hashes, `--mode audit`, and launch cross-family VPS Claude audit `VPS-AUDIT-CLAUDE-W63` (`claudeAgent/claude-sonnet-5-5 medium`, `full-access`, `startFromOrigin: false` reading local `feat/w63-...`).
+3. **Harvest `VPS-W61-FIX2-CLAUDE` (`mcp:fa681ae9-ae34-4b8f-b13d-3e19401be555`):** If complete, verify 2-file diff over `b9da0e3c`, `0B` freeze diff vs `e12c7ad1`, exact 64-char LF SHA-256 digests, and full pytest pass, then launch cross-family VPS Codex re-audit `VPS-REAUDIT2-CODEX-W61` (`codex/gpt-6.2-sol medium serviceTier=default`, `full-access`, `startFromOrigin: false`). Stage `pr-drafts/165` ONLY after `APPROVED (0/0/0/*)`.
+4. **Launch Wave 64 on VPS (if W63 has finished):** Design cleanly from W63 outcome and partner threads (`D#41`/`D#49`/`D#52`/`I#48`), verifying a `0`-hit seed cohort first via grep across `swarm/`.
+5. **Reconcile Host R `R-W62-CODEX` (if back online):** Read `2996cf...` without duplicating `10001001..10001078` and plan external push/sync of VPS local branches (`W61`/`W63`). Always keep `runtimeMode: "full-access"` & Codex `serviceTier: "default"`, verify via `t3_thread_configure`, validate BOM-free LF, and push `origin HEAD:swarm/ops`.
