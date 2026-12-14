@@ -1,0 +1,49 @@
+> **DRAFT FOR OWNER REVIEW — DO NOT OPEN ON `jrz97619761/test-model-thing` WITHOUT EXPLICIT APPROVAL**
+>
+> - **Fork Branch:** `Mehdi-Badawi/test-model-thing:feat/w95-pr63-i61-d41-surprisal-batching-interleaved-replay` *(local on Host R `DESKTOP-RQ4U46R` `C:\Users\hbada\.t3\worktrees\test-model-thing\feat-w95-pr63-i61-d41-s-d1618cc0d65690c0` pending external push/sync)* -> **Target:** `jrz97619761/test-model-thing:dev`
+> - **Commit SHA:** `5f2a36f7137589bf1248cdf486dcff1fa200faea` *(report-only commit in `docs/w95-pr63-i61-d41-surprisal-batching-interleaved-replay.md` over immutable freeze `c5fcb5a578c39bd33b328823fb922f412931903d` & certified base `e58ef9e9729b2bb5854ba57b4555a02e0a243709`; `0`-byte diff under `src/`, `test/`, `scripts/` between freeze and `HEAD`; `scripts/w95_preregistration.md` & JSON byte-identical between freeze and `HEAD`; `STATUS_LEN=0` before and after testing; `0` seed collisions across `8923001,8923012,8923023` & `10037001..10037078` on base `e58ef9e9`)*
+> - **Experiment Worker (`claudeAgent/claude-sonnet-5-5`, `effort: medium`, `full-access`, completed `2026-12-11T20:15:09.209Z`, settled Wake #295 `seq 1269960`):**
+>   [R-W95-CLAUDE-PR63-I61-D41-SURPRISAL-BATCHING-INTERLEAVED-REPLAY: Wave 95 PR#63 x I#61 x D#41 2x4 Factorial Testing Surprisal-Weighted Batching & Interleaved Replay on tmt0_pscan vs mamba_diag_pscan Closing W94 Batched Plasticity & FLOPs Gap (n=8, 10037001..10037078)](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:39e40951-d0f1-44f0-be26-f598df3b16d2)
+> - **Independent Cross-Family Audit (`codex/gpt-6.2-sol`, `reasoningEffort: medium`, `serviceTier: default`, `full-access`, completed `2026-12-14T05:37:54.873Z`, settled Wake #352):**
+>   [R-AUDIT-CODEX-W95: Independent Cross-Family Code, Method, Statistical, FLOPs & Full WSL1 Pytest Audit of Wave 95 Surprisal-Weighted Batching & Interleaved Replay (5f2a36f7, freeze c5fcb5a5)](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:673c51b2c9467678c67ad2885df5b31952c029f59d7c74dace80055dcbb4f560)
+> - **Audit Verdict:** **`PASS WITH FINDINGS` (`8.5/10` — `0 Blocker / 0 Major / 3 Minor / 1 Info`; `51 passed` focused both umasks [`35.03 s` `0077`, `18.69 s` `0022`]; `4,809 passed, 1 skipped, 1 failed, 1 warning in 963.02 s` full WSL1 CPU pytest reproducing author run 2's sole failure traced to Wave 33 `tmt.__path__` prepend [`m1`]; `4/4 SHA256SUMS OK` before & after — PR Draft `#201` UNBLOCKED)**
+
+# PR Title: `PR#63 × I#61 × D#41`: Wave 95 `2 × 4` Factorial Testing Surprisal-Weighted Batching & Interleaved Replay on `tmt0_pscan` vs `mamba_diag_pscan` (`n = 8`)
+
+## 1. Summary & Registered `2 × 4` Factorial Study (`10037001..10037078`, `n = 8`, `64` Held-Out Cells)
+
+Evaluates whether surprisal-weighted gradient batching or interleaved Phase 1 replay closes the multi-stream batching (`B = 16` vs `B = 1` online) FLOPs-to-target and regime-shift plasticity gap observed in Wave 94 across `tmt0_pscan` and `mamba_diag_pscan` at strictly matched capacity (`8,785` trainable parameters, `4,368` dense MACs/transition, `26,208` training dense FLOPs/transition). Every arm consumes `12,288` Phase 1 transitions (`322,043,904` dense FLOPs) and `8,192` Phase 2 transitions (`214,695,936` dense FLOPs) across `640` (`B = 1`) vs `40` (`B = 16`) optimizer updates, with pre-freeze development (`8923001, 8923012, 8923023`, gate relaxed pre-freeze to pooled crossing variance at target `6.85 BPB` -> `24/24` dev cells crossed, `234 s` projected) and `64/64` held-out cells crossing the `6.85 BPB` target.
+
+**Headline empirical findings (`10/40` Holm rejections at `df = 7, alpha = 0.05`):**
+- **`B = 16` Wall-Time Throughput Speedup vs `B = 1` Dense FLOPs Cost:** All `10` surviving Holm rejections (`df = 7`) compare `B = 16` (`uniform` or `interleaved replay`) against `B = 1` online (`FLOPs +6.79e7`, `p_holm = 0.00035`; wall-time throughput `+36.8 kB/s`, `p_holm ~ 1e-12`), reflecting `~3.0x` higher batched byte throughput (`~54.8–56.0` vs `~18.6 kB/s`) paired with `~5.0–5.7x` higher modeled dense FLOPs to reach target (`~80.5–85.5M` vs `14.3–15.9M` FLOPs; `15,934,464` vs `80,510,976–83,026,944` on a common 512-transition checkpoint grid).
+- **Honest Null Results on Surprisal Weighting, Interleaved Replay, and Architecture Main Effects (`p_holm = 1.0`):** Neither surprisal-weighted lane averaging nor interleaved Phase 1 replay produced a Holm-significant improvement over uniform `B = 16` batching (`0` Holm rejections), and `0` architecture (`tmt0_pscan` vs `mamba_diag_pscan`) contrasts survived Holm correction.
+
+### A. Held-Out `8`-Arm Results (`n = 8`, `10037001..10037078`)
+
+| Arm | Batch `B` | Dense FLOPs to Target | Target Eval Ref | Throughput (`kB/s`) | Phase 1 Prose BPB | Phase 2 Python BPB | Phase 2 Gain | Phase 1 Retention / Forgetting |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `tmt0 online` | `1` | `15.9M` | `4.09` | `18.56` | `4.632` | `5.383` | `0.577` | `-0.232` |
+| `tmt0 uniform` | `16` | `80.5M` | `6.87` | `55.93` | `5.305` | `5.705` | `0.111` | `-0.374` |
+| `tmt0 weighted` | `16` | `80.5M` | `6.83` | `55.77` | `5.284` | `5.671` | `0.129` | `-0.386` |
+| `tmt0 replay` | `16` | `80.5M` | `7.15` | `54.78` | `5.284` | `5.636` | `0.163` | `-0.384` |
+| `mamba online` | `1` | `14.3M` | `3.67` | `18.62` | `4.638` | `5.393` | `0.568` | `-0.241` |
+| `mamba uniform` | `16` | `85.5M` | `7.31` | `55.58` | `5.311` | `5.714` | `0.107` | `-0.367` |
+| `mamba weighted` | `16` | `80.5M` | `6.77` | `56.04` | `5.289` | `5.711` | `0.094` | `-0.371` |
+| `mamba replay` | `16` | `80.5M` | `6.82` | `56.01` | `5.289` | `5.670` | `0.136` | `-0.371` |
+
+### B. Audit Findings (`B0 / M0 / m3 / I1`, `8.5/10`) & Scope Limitations
+
+- **Minor (`m1` — `scripts/w33_pipeline_byzantine_run.py:128`, `test/runtime/test_w33_pipeline_byzantine.py:172`, `test/runtime/test_w95_surprisal_batching_interleaved_replay.py:440`):** Three earlier Wave 33 test invocations prepend the same canonical `src` directory onto `sys.path`, expanding `tmt.__path__` from 1 to 4 identical entries and causing `test_tmt_namespace_resolves_inside_this_worktree` to fail in full-suite order (reproduced in a 7-test sequence; `51/51` focused pass; `tmt.model` continues resolving inside the Wave 95 worktree).
+- **Minor (`m2` — `docs/w95-pr63-i61-d41-surprisal-batching-interleaved-replay.md:8`, `scripts/w95_preregistration.md:21`):** The final report (added at `HEAD`) omits the pre-freeze dev-gate relaxation history (from within-arm to pooled crossing variance) that is preserved in the byte-identical frozen `scripts/w95_preregistration.md` and JSON manifest.
+- **Minor (`m3` — `docs/w95-pr63-i61-d41-surprisal-batching-interleaved-replay.md:12`, `src/tmt/runtime/w95_protocol.py:63`, `src/tmt/model/w95_online.py:65`):** Reported FLOPs capture the modeled dense recurrence, normalization, loss, and optimizer steps while omitting lane-weight normalization, batch reductions, warm-up, and evaluation overhead outside that modeled total.
+- **Informational (`I1` — `docs/w95-pr63-i61-d41-surprisal-batching-interleaved-replay.md:21`, `:170`):** `B = 1` vs `B = 16` estimates compare complete regimes whose learning rate, optimizer update cadence (`640` vs `40`), state handling, and checkpoint spacing vary together. On a common `512`-transition checkpoint grid, descriptive mean dense cost to target was `15,934,464` FLOPs for online `B = 1` vs `80,510,976–83,026,944` FLOPs across `B = 16` regimes.
+- **Follow-Up Action:** Wave 101 tests whether batch-scaled AdamW + truncated BPTT (`K = 32`) on a strictly common `512`-transition checkpoint grid closes this `~5x` `B = 16` FLOPs and regime-shift plasticity gap while baking in `m1`–`m3` fixes.
+
+---
+
+## 2. Independent Cross-Family Audit & Full WSL1 CPU Verification (`8.5/10`, `4,809 passed` in `963.02 s`)
+
+- **Auditor:** `[R-AUDIT-CODEX-W95](t3-thread://v2/b3887ae7-c5d7-40d5-b5e2-3636d09bcfc7/mcp:launch:673c51b2c9467678c67ad2885df5b31952c029f59d7c74dace80055dcbb4f560)` (`codex/gpt-6.2-sol medium`, `serviceTier: default`, `full-access`, completed `2026-12-14T05:37:54.873Z`, settled Wake #352).
+- **Provenance & Integrity:** `HEAD = 5f2a36f7137589bf1248cdf486dcff1fa200faea`, freeze `c5fcb5a578c39bd33b328823fb922f412931903d`, base `e58ef9e9729b2bb5854ba57b4555a02e0a243709`; `0 B` diff under `src/`, `test/`, `scripts/` since freeze; `0` seed collisions on base `e58ef9e9` across full dev/held-out ranges; `STATUS_LEN = 0` and `4/4 SHA256SUMS OK` (`4ddcd1d5120a8ec101b0806d27f60d9321ea0dbecbf31d71ed0766a05f534498`) before and after. *(Audit execution note: first pytest attempt inherited global Git overrides via `test/runtime/test_w42_swa_nondegen.py:255` creating one local synthetic commit, stopped at `2,835 passed` / `749.10 s`, cleanly restored from pre-test reflog `HEAD = 5f2a36f7...`, and rerun cleanly with directory-scoped Git wrapper.)*
+- **Causality, Replay & Statistics:** Exact causal gradient masking (`0` future leakage in both architectures), `6` corpus pool hashes, `209` disjoint windows, `1,078` unique lane IDs/keys, and both phase schedule hashes verified across all `88` dev/held-out cells; `--mode audit --verify-report true` exited `0` (`0` BPB drift, all `64` cell fingerprints matched at both saved stages); negative missing-evidence audit exited `2`; `scripts/w95_recompute.py` max diff `5.11e-15`; independent stdlib Simpson `t(7)` integration reproduced all `40` paired contrasts (`max |ΔHolm p| = 2.55e-15`).
+- **WSL1 Linux CPU Pytest (`/root/tmt-venv-cpu/bin/python`):** Focused `51 passed` under `umask 0077` (`35.03 s`) and `umask 0022` (`18.69 s`); full suite in normal collection order (`nice -n 10`) **`4,809 passed, 1 skipped, 1 failed, 1 warning in 963.02 s`** (matching author run 2 `1,291.67 s`, sole failure `m1` isolated to Wave 33 `sys.path` prepends).
